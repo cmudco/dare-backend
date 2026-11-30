@@ -93,7 +93,7 @@ class WalkResult:
     connection_note: str = ""
 
 
-GraphLoader = Callable[[Optional[int], Sequence[int]], WalkGraph]
+GraphLoader = Callable[[Optional[int], Sequence[int], Sequence[int]], WalkGraph]
 EntityResolver = Callable[[Optional[int], Iterable[str], WalkGraph], Dict[str, int]]
 ChunkLoader = Callable[[Iterable[ChunkKey], Optional[int]], Dict[ChunkKey, WalkChunk]]
 
@@ -240,11 +240,12 @@ class GraphWalker:
         pool: List[RetrievedChunk],
         user_id: Optional[int],
         file_ids: Sequence[int],
+        graph_ids: Sequence[int],
         query_entities: Sequence[str],
         connect: bool = False,
     ) -> WalkResult:
         started = time.monotonic()
-        graph = self._load_graph(user_id, file_ids)
+        graph = self._load_graph(user_id, file_ids, graph_ids)
         network = build_graph(graph)
         resolved = self._resolve(user_id, query_entities, graph)
         names = {

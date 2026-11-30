@@ -15,17 +15,20 @@ MAX_PASSAGE_NAMES = 8
 def load_facts(
     user_id: Optional[int],
     file_ids: Sequence[int],
+    graph_ids: Sequence[int],
     names: Iterable[str],
     passages: Sequence[Tuple[str, int]] = (),
 ) -> List[StoredFact]:
-    """Connections of the named entities, then of the entities those reach.
+    """Connections of the named entities in the picked graphs, then of those they reach.
 
     ``passages`` are the retrieved (file id, chunk index) pairs, best first. A
     name they mention but the question does not, such as the investigator a
     passage introduces, brings its own connections so the chain can continue.
     """
     rows = list(
-        EntityRelation.objects.filter(graph__user_id=user_id, file_id__in=file_ids)
+        EntityRelation.objects.filter(
+            graph__user_id=user_id, graph_id__in=graph_ids, file_id__in=file_ids
+        )
         .values_list(
             "chunk_id",
             "subject_id",

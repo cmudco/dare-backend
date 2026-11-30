@@ -18,8 +18,10 @@ from knowledge_graph.models import ClusterAlias, EntityCluster, EntityRelation
 ChunkKey = Tuple[str, int]
 
 
-def load_walk_graph(user_id: Optional[int], file_ids: Sequence[int]) -> WalkGraph:
-    """Chunks, entity links, pointers and typed facts, all scoped to the user."""
+def load_walk_graph(
+    user_id: Optional[int], file_ids: Sequence[int], graph_ids: Sequence[int]
+) -> WalkGraph:
+    """Chunks, entity links and pointers of the files; typed facts of the picked graphs."""
     aliases = dict(
         ClusterAlias.objects.filter(user_id=user_id).values_list("key", "cluster_id")
     )
@@ -73,7 +75,7 @@ def load_walk_graph(user_id: Optional[int], file_ids: Sequence[int]) -> WalkGrap
             probability=row["probability"],
         )
         for row in EntityRelation.objects.filter(
-            graph__user_id=user_id, file_id__in=file_ids
+            graph__user_id=user_id, graph_id__in=graph_ids, file_id__in=file_ids
         ).values("subject_id", "object_id", "label__name", "probability")
     ]
     return WalkGraph(

@@ -270,6 +270,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "selected_embedding_ids",
             "selected_file_ids",
             "selected_library_ids",
+            "selected_graph_ids",
             "feedback_auto_prompt_count",
             "feedback_last_prompt_message_count",
             "feedback_last_prompt_timestamp",

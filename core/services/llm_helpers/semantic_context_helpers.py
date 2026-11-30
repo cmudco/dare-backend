@@ -85,6 +85,7 @@ async def add_semantic_context_to_messages(
     message_obj: Optional[Any] = None,
     workflow_run_step_obj: Optional[Any] = None,
     recent_turns: Sequence[str] = (),
+    graph_ids: Sequence[int] = (),
 ) -> List[str]:
     """
     Add semantic search results to messages array.
@@ -105,6 +106,7 @@ async def add_semantic_context_to_messages(
         embedding_ids: Direct file IDs
         tag_ids: Tag IDs for file lookup
         folder_ids: Folder IDs for file lookup
+        graph_ids: Knowledge graphs whose relationships retrieval may use
         user_id: Current user ID
         file_owner_id: File owner ID for shared boards
         is_socratic_mode: Whether Socratic mode is enabled
@@ -168,6 +170,7 @@ async def add_semantic_context_to_messages(
                 failures,
                 recent_turns,
                 force_graph=rag_mode == RagMode.GRAPH,
+                graph_ids=graph_ids,
             )
             context = "\n\n".join(blocks)
         else:
@@ -274,6 +277,7 @@ def run_document_search(
     target: Optional[Any],
     recent_turns: Sequence[str] = (),
     force_graph: bool = False,
+    graph_ids: Sequence[int] = (),
 ) -> List[str]:
     """Advanced-mode document retrieval: the library pipeline, pointed at files.
 
@@ -288,6 +292,7 @@ def run_document_search(
         query=query,
         top_k=max_context_snippets,
         file_ids=tuple(file_ids),
+        graph_ids=tuple(graph_ids),
         user_id=vector_user_id,
         payer_user_id=payer_user_id,
         payer_bot_id=payer_bot_id,
@@ -324,6 +329,7 @@ async def _search_documents_for_query(
     failures: Optional[List[str]] = None,
     recent_turns: Sequence[str] = (),
     force_graph: bool = False,
+    graph_ids: Sequence[int] = (),
 ) -> List[str]:
     """Async wrapper — document search touches the ORM and opens vector clients.
 
@@ -344,6 +350,7 @@ async def _search_documents_for_query(
             target,
             recent_turns,
             force_graph,
+            graph_ids,
         )
     except Exception as exc:
         logger.exception("Document context retrieval failed: %s", exc)

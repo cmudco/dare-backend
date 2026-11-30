@@ -290,6 +290,7 @@ async def build_standard_messages(
             tag_ids=request.context.tag_ids,
             folder_ids=request.context.folder_ids,
             library_ids=request.context.library_ids,
+            graph_ids=request.context.graph_ids,
             user_id=user_id,
             payer_bot_id=(
                 request.conversation.bot_id
