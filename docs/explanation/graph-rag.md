@@ -261,7 +261,7 @@ chunks never replace direct search results, and each one shows the path that rea
 If search already found every chunk the walk can reach, the trace shows **no new chunks**. Small
 selections do this often.
 
-**Stored connections reach the model on both routes.** When the selected files have stated
+**Stored connections reach the model on both routes.** When a graph picked in the chat has stated
 relationships, the ones about the names in the question are added to the context as a short list:
 those joining two asked names first, then those about one name, then one step further. Each line
 names its file and page. The list is capped, and the model is told it is incomplete, so a missing
@@ -274,8 +274,10 @@ If the graph step fails, the answer still uses the search results and the trace 
 In Postgres, as ordinary rows beside your documents: which entity appears in which chunk, which
 spellings belong together, and which relationships were stated. For each routed question, DARE reads
 the rows for the selected files, builds the graph in memory, walks it, and discards it. There's no
-graph database to run. Once stated relationships are built, chat uses them whenever those files are
-selected.
+graph database to run. Names belong to your files, so every graph over the same files shares them.
+Stated relationships belong to one graph: a chat uses them only for the graphs picked in its Graphs
+tab (saved as `selected_graph_ids`), so a names-only graph never borrows another graph's
+relationships, and files ticked without a graph get none.
 
 ## 8. Costs
 

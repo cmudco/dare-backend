@@ -70,9 +70,11 @@ class FakeWalker:
     def __init__(self, hops):
         self.hops = hops
         self.calls = []
+        self.graph_ids = []
 
-    def walk(self, pool, user_id, file_ids, query_entities, connect=False):
+    def walk(self, pool, user_id, file_ids, graph_ids, query_entities, connect=False):
         self.calls.append(tuple(query_entities))
+        self.graph_ids.append(tuple(graph_ids))
         return WalkResult(pool=pool, hops=self.hops, nodes=5, edges=4)
 
 
@@ -85,13 +87,14 @@ class FakeExpander:
         return []
 
 
-def pipeline(plan, pool, walker, expander=None):
+def pipeline(plan, pool, walker, expander=None, fact_loader=None):
     return RetrievalPipeline(
         retriever=FakeRetriever(pool),
         analyzer=FakeAnalyzer(plan),
         reranker=FakeReranker(),
         walker=walker,
         expander=expander,
+        fact_loader=fact_loader,
     )
 
 
@@ -106,6 +109,22 @@ class RouterTests(SimpleTestCase):
         pipeline(plan, [chunk(1)], walker, expander).run(REQUEST)
         self.assertEqual(walker.calls, [("MAPPA",)])
         self.assertFalse(expander.called)
+
+    def test_only_the_picked_graphs_reach_the_walk_and_stored_connections(self):
+        walker = FakeWalker([])
+        asked = []
+        plan = QueryPlan(route="graph", query_entities=("MAPPA",))
+        pipeline(
+            plan,
+            [chunk(1)],
+            walker,
+            fact_loader=lambda user, files, graphs, names, passages: asked.append(
+                graphs
+            )
+            or [],
+        ).run(replace(REQUEST, graph_ids=(9,)))
+        self.assertEqual(walker.graph_ids, [(9,)])
+        self.assertEqual(asked, [(9,)])
 
     def test_direct_route_keeps_the_one_hop_expand(self):
         walker = FakeWalker([])

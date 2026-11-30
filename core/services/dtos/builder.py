@@ -124,6 +124,7 @@ class LLMQueryRequestBuilder:
             tag_ids=message_data.get("tag_ids", []),
             folder_ids=message_data.get("folder_ids", []),
             library_ids=message_data.get("library_ids", []),
+            graph_ids=message_data.get("graph_ids", []),
             referenced_conversation_ids=message_data.get(
                 "referenced_conversation_ids", []
             ),

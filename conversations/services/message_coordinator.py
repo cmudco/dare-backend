@@ -92,7 +92,14 @@ from users.utils import should_run_learning_progress
 logger = logging.getLogger(__name__)
 
 # Message fields that attach the user's documents to a turn.
-SOURCE_KEYS = ("file_ids", "embedding_ids", "tag_ids", "folder_ids", "library_ids")
+SOURCE_KEYS = (
+    "file_ids",
+    "embedding_ids",
+    "tag_ids",
+    "folder_ids",
+    "library_ids",
+    "graph_ids",
+)
 
 BOT_OWNER_ALLOWANCE_USED = _(
     "This bot's owner has used their AI gateway allowance. Ask them to raise it."
@@ -884,6 +891,7 @@ class MessageCoordinator:
                 tag_ids=tuple(request.context.tag_ids or ()),
                 folder_ids=tuple(request.context.folder_ids or ()),
                 library_ids=tuple(request.context.library_ids or ()),
+                graph_ids=tuple(request.context.graph_ids),
                 user_id=self.user.id if self.user else None,
                 payer_bot_id=self.conversation.bot_id if self.user is None else None,
                 file_owner_id=request.context.file_owner_id,

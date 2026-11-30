@@ -48,7 +48,13 @@ class StoredFact:
 
 
 FactLoader = Callable[
-    [Optional[int], Sequence[int], Sequence[str], Sequence[Tuple[str, int]]],
+    [
+        Optional[int],
+        Sequence[int],
+        Sequence[int],
+        Sequence[str],
+        Sequence[Tuple[str, int]],
+    ],
     List[StoredFact],
 ]
 

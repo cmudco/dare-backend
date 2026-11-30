@@ -176,7 +176,7 @@ class FactLoaderTests(TestCase):
             ],
         )
         EntityClusterService.sync_user(self.user)
-        graph = KnowledgeGraph.objects.create(user=self.user, name="g")
+        self.graph = graph = KnowledgeGraph.objects.create(user=self.user, name="g")
         for file, subject, name, target in (
             (self.one, "hayao miyazaki", "directed", "spirited away"),
             (self.two, "spirited away", "won", "golden bear"),
@@ -195,7 +195,9 @@ class FactLoaderTests(TestCase):
         return ClusterAlias.objects.get(user=self.user, key=key).cluster_id
 
     def test_named_entity_brings_its_connections_and_the_next_step(self):
-        facts = load_facts(self.user.id, [self.one.id, self.two.id], ["Miyazaki"])
+        facts = load_facts(
+            self.user.id, [self.one.id, self.two.id], [self.graph.id], ["Miyazaki"]
+        )
         self.assertEqual(
             [(f.subject, f.relation, f.object, f.file_name, f.step) for f in facts],
             [
@@ -208,6 +210,7 @@ class FactLoaderTests(TestCase):
         facts = load_facts(
             self.user.id,
             [self.one.id, self.two.id],
+            [self.graph.id],
             ["Miyazaki"],
             [(str(self.two.id), 0)],
         )
@@ -221,12 +224,32 @@ class FactLoaderTests(TestCase):
 
     def test_unselected_file_and_other_user_stay_out(self):
         self.assertEqual(
-            len(load_facts(self.user.id, [self.one.id], ["Spirited Away"])), 1
+            len(
+                load_facts(
+                    self.user.id, [self.one.id], [self.graph.id], ["Spirited Away"]
+                )
+            ),
+            1,
         )
         stranger = User.objects.create_user(email="x@dare.test", password="x")
         self.assertEqual(
-            load_facts(stranger.id, [self.one.id, self.two.id], ["Miyazaki"]), []
+            load_facts(
+                stranger.id, [self.one.id, self.two.id], [self.graph.id], ["Miyazaki"]
+            ),
+            [],
         )
+
+    def test_a_graph_over_the_same_files_does_not_borrow_relationships(self):
+        names_only = KnowledgeGraph.objects.create(user=self.user, name="names")
+        files = [self.one.id, self.two.id]
+        self.assertEqual(
+            load_facts(self.user.id, files, [names_only.id], ["Miyazaki"]), []
+        )
+        walk = load_walk_graph(self.user.id, files, [names_only.id])
+        self.assertEqual(list(walk.relations), [])
+        self.assertTrue(walk.links)
+        picked = load_walk_graph(self.user.id, files, [self.graph.id])
+        self.assertEqual(len(picked.relations), 2)
 
 
 class LabelOperationTests(TestCase):
@@ -497,12 +520,12 @@ class TenantIsolationTests(TestCase):
 
     def test_walk_loader_never_returns_another_users_rows(self):
         EntityClusterService.sync_user(self.owner)
-        graph = load_walk_graph(self.other.id, [self.file.id])
+        graph = load_walk_graph(self.other.id, [self.file.id], [])
         self.assertEqual(list(graph.links), [])
 
     def test_query_entity_resolution_is_scoped_to_selected_files(self):
         EntityClusterService.sync_user(self.owner)
-        graph = load_walk_graph(self.owner.id, [self.file.id])
+        graph = load_walk_graph(self.owner.id, [self.file.id], [])
         self.assertEqual(
             set(resolve_query_entities(self.owner.id, ["Studio Mappa"], graph)),
             {"Studio Mappa"},
