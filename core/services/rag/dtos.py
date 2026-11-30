@@ -116,6 +116,7 @@ class RetrievalRequest:
     top_k: int = 6
     library_ids: Tuple[int, ...] = ()
     file_ids: Tuple[int, ...] = ()
+    graph_ids: Tuple[int, ...] = ()  # only these graphs' relationships are used
     user_id: Optional[int] = None  # document/vector ownership boundary
     payer_user_id: Optional[int] = None  # wallet owner for query analysis
     payer_bot_id: Optional[int] = None  # public bot whose owner funds analysis

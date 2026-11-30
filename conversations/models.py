@@ -646,6 +646,11 @@ class Conversation(BaseModel):
         blank=True,
         help_text="List of selected shared-library IDs for this conversation.",
     )
+    selected_graph_ids = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Knowledge graphs picked for this conversation; only their relationships are used.",
+    )
     learning_metadata = models.JSONField(
         default=dict,
         blank=True,
@@ -811,6 +816,9 @@ class Conversation(BaseModel):
                     self.selected_library_ids.copy()
                     if self.selected_library_ids
                     else []
+                ),
+                selected_graph_ids=(
+                    self.selected_graph_ids.copy() if self.selected_graph_ids else []
                 ),
                 # Track original file owner for cross-user vector search
                 file_owner_id=file_owner_id,

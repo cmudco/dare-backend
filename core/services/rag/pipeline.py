@@ -125,6 +125,7 @@ class RetrievalPipeline:
                     pool,
                     request.user_id,
                     request.file_ids,
+                    request.graph_ids,
                     plan.query_entities if plan else (),
                     connect=bool(plan) and plan.asks_connection,
                 )
@@ -246,6 +247,7 @@ class RetrievalPipeline:
                     self.fact_loader(
                         request.user_id,
                         request.file_ids,
+                        request.graph_ids,
                         plan.query_entities,
                         passages,
                     ),
@@ -512,11 +514,11 @@ def _load_entity_hops(keys, user_id, file_ids):
     return DocumentMapService.load_entity_hops(keys, user_id, file_ids)
 
 
-def _load_facts(user_id, file_ids, names, passages):
+def _load_facts(user_id, file_ids, graph_ids, names, passages):
     # Local import: the loader pulls in Django models at import time.
     from knowledge_graph.services.fact_loader import load_facts
 
-    return load_facts(user_id, file_ids, names, passages)
+    return load_facts(user_id, file_ids, graph_ids, names, passages)
 
 
 def _graph_walker() -> GraphWalker:
