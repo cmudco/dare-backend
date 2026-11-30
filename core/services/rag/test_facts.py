@@ -57,5 +57,27 @@ class FactsBlockTests(SimpleTestCase):
             ],
         )
 
+    def test_passage_names_keep_a_share_and_take_turns(self):
+        hub = [fact("Luffy", "met", f"Pirate {n}") for n in range(200)]
+        kim = [
+            StoredFact("Kim", "worked_for", "SDNY", "kim.pdf", passage_name="Kim"),
+            StoredFact("Kim", "worked_for", "Cleary", "kim.pdf", passage_name="Kim"),
+        ]
+        ytl = [
+            StoredFact(
+                "Yeoh", "founded", "YTL", "ytl.pdf", passage_name="YTL", passage_rank=1
+            )
+        ]
+        lines = facts_block([*hub, *kim, *ytl]).splitlines()
+        start = lines.index("About names the passages mention:")
+        self.assertEqual(
+            lines[start + 1 :],
+            [
+                "- Kim | worked for | Cleary (kim.pdf)",
+                "- Yeoh | founded | YTL (ytl.pdf)",
+                "- Kim | worked for | SDNY (kim.pdf)",
+            ],
+        )
+
     def test_nothing_stored_adds_nothing(self):
         self.assertEqual(facts_block([]), "")

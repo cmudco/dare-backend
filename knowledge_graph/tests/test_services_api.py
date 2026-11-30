@@ -204,6 +204,21 @@ class FactLoaderTests(TestCase):
             ],
         )
 
+    def test_passage_names_bring_their_connections(self):
+        facts = load_facts(
+            self.user.id,
+            [self.one.id, self.two.id],
+            ["Miyazaki"],
+            [(str(self.two.id), 0)],
+        )
+        self.assertEqual(
+            [(f.subject, f.relation, f.object, f.step, f.passage_name) for f in facts],
+            [
+                ("Hayao Miyazaki", "directed", "Spirited Away", 1, ""),
+                ("Spirited Away", "won", "Golden Bear", 2, "Golden Bear"),
+            ],
+        )
+
     def test_unselected_file_and_other_user_stay_out(self):
         self.assertEqual(
             len(load_facts(self.user.id, [self.one.id], ["Spirited Away"])), 1

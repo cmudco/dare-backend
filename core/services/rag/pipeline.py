@@ -41,6 +41,8 @@ KeepHook = Optional[Callable[[int, RetrievedChunk], None]]
 # routed to the graph can only gain context.
 GRAPH_EVIDENCE_SEATS = 6
 RERANK_BLEND_FLOOR = 0.05
+# Passages whose names bring stored connections: the first hop of a chain.
+FACT_PASSAGES = 4
 
 
 class RetrievalPipeline:
@@ -156,20 +158,6 @@ class RetrievalPipeline:
             expand_applied = True
         candidates = [*pool, *expanded]
 
-        # 2c) What the knowledge graph already holds about the names asked
-        # about. A direct question needs it as much as a graph-routed one.
-        fact_note = ""
-        if self.fact_loader is not None and request.file_ids and plan:
-            try:
-                fact_note = facts_block(
-                    self.fact_loader(
-                        request.user_id, request.file_ids, plan.query_entities
-                    ),
-                    question=f"{request.query} {plan.rewritten_query}",
-                )
-            except Exception:
-                logger.exception("Stored connections could not be loaded")
-
         # 3) Rerank for true relevance (keep a wider set if MMR will trim further).
         # The cross-encoder scores every direct hit and graph hop before the
         # evidence guard below decides which items may spend a result slot.
@@ -244,6 +232,27 @@ class RetrievalPipeline:
             final, on_keep=record_kept, citations=request.citations
         )
         final = kept
+
+        # 5b) What the knowledge graph already holds about the names asked
+        # about, and about the names the best passages bring in. A direct
+        # question needs it as much as a graph-routed one.
+        fact_note = ""
+        if self.fact_loader is not None and request.file_ids and plan:
+            passages = [
+                (chunk.file_id, chunk.chunk_index) for chunk in final if chunk.file_id
+            ][:FACT_PASSAGES]
+            try:
+                fact_note = facts_block(
+                    self.fact_loader(
+                        request.user_id,
+                        request.file_ids,
+                        plan.query_entities,
+                        passages,
+                    ),
+                    question=f"{request.query} {plan.rewritten_query}",
+                )
+            except Exception:
+                logger.exception("Stored connections could not be loaded")
 
         # 6) Confidence describes only the evidence that fits in the context.
         grounding_threshold = self.reranker.grounding_threshold()
@@ -503,11 +512,11 @@ def _load_entity_hops(keys, user_id, file_ids):
     return DocumentMapService.load_entity_hops(keys, user_id, file_ids)
 
 
-def _load_facts(user_id, file_ids, names):
+def _load_facts(user_id, file_ids, names, passages):
     # Local import: the loader pulls in Django models at import time.
     from knowledge_graph.services.fact_loader import load_facts
 
-    return load_facts(user_id, file_ids, names)
+    return load_facts(user_id, file_ids, names, passages)
 
 
 def _graph_walker() -> GraphWalker:
