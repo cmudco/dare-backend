@@ -202,7 +202,7 @@ class LLMService:
 
         tools_start = time.monotonic()
         all_tools = await self.tool_fetcher.get_all_tools(request, llm, None)
-        llm_tools = self._append_web_tools(request, llm, all_tools)
+        llm_tools = self._append_web_tools(request, llm, all_tools, ai_service)
         if sandbox_scope:
             llm_tools = [
                 *(llm_tools or []),
@@ -292,13 +292,13 @@ class LLMService:
         None when it is off.
 
         Only OpenAI and Anthropic called directly run one; a LiteLLM route is a
-        CustomLLMService.
+        CustomLLMService, and Claude on Vertex has no Files API to load it.
         """
         if not request.requires_code_sandbox():
             return None
         if isinstance(ai_service, OpenAIService) and ai_service.base_url is None:
             provider = OPENAI_PROVIDER
-        elif isinstance(ai_service, ClaudeService):
+        elif isinstance(ai_service, ClaudeService) and not ai_service.on_vertex:
             provider = ANTHROPIC_PROVIDER
         else:
             return None
@@ -482,7 +482,7 @@ class LLMService:
             litellm_model_ref=request.litellm_model_ref,
         )
 
-        llm_tools = self._append_web_tools(request, llm, tools)
+        llm_tools = self._append_web_tools(request, llm, tools, ai_service)
 
         if request.generation.structured_spec:
             # Structured output (non-streaming)
@@ -616,6 +616,7 @@ class LLMService:
         request: LLMQueryRequest,
         llm: LLM,
         tools: Optional[List[Dict]],
+        ai_service: Any,
     ) -> Optional[List[Dict]]:
         """Append the enabled provider-native web tools to a turn's tool list.
 
@@ -628,7 +629,11 @@ class LLMService:
         combined = list(tools or [])
         if request.requires_web_search():
             combined += self._get_web_search_tools(llm)
-        if request.requires_web_fetch():
+        # Vertex serves Claude without the web fetch tool.
+        claude_on_vertex = (
+            isinstance(ai_service, ClaudeService) and ai_service.on_vertex
+        )
+        if request.requires_web_fetch() and not claude_on_vertex:
             combined += self._get_web_fetch_tools(llm)
         return combined or None
 

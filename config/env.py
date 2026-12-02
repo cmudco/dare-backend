@@ -2,6 +2,7 @@ import os
 from decimal import Decimal
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -94,13 +95,50 @@ CLAUDE_API_KEY = env("CLAUDE_API_KEY", default="")
 GEMINI_API_KEY = env("GEMINI_API_KEY", default="")
 OLLAMA_HOST = env("OLLAMA_HOST", default="http://localhost:11434")
 
-# Embeddings: any OpenAI-compatible /v1/embeddings endpoint. Documents and
-# queries must share one model, so changing these means re-embedding.
+# Embeddings: an OpenAI-compatible /v1/embeddings endpoint ("openai") or Vertex AI
+# ("vertexai"). Documents and queries must share one model, so changing these
+# means re-embedding.
+EMBEDDING_PROVIDER = env("EMBEDDING_PROVIDER", default="openai")
+if EMBEDDING_PROVIDER not in ("openai", "vertexai"):
+    raise ImproperlyConfigured(
+        f"EMBEDDING_PROVIDER must be 'openai' or 'vertexai', not {EMBEDDING_PROVIDER!r}."
+    )
+_VERTEX_EMBEDDINGS = EMBEDDING_PROVIDER == "vertexai"
 EMBEDDING_BASE_URL = env("EMBEDDING_BASE_URL", default="") or None
-EMBEDDING_API_KEY = env("EMBEDDING_API_KEY", default="") or OPENAI_API_KEY
-EMBEDDING_MODEL = env("EMBEDDING_MODEL", default="text-embedding-3-large")
+EMBEDDING_API_KEY = env("EMBEDDING_API_KEY", default="") or (
+    "" if _VERTEX_EMBEDDINGS else OPENAI_API_KEY
+)
+EMBEDDING_MODEL = env(
+    "EMBEDDING_MODEL",
+    default="gemini-embedding-001" if _VERTEX_EMBEDDINGS else "text-embedding-3-large",
+)
 EMBEDDING_DIMENSIONS = env.int("EMBEDDING_DIMENSIONS", default=3072)
-MEMORY_EMBEDDING_MODEL = env("MEMORY_EMBEDDING_MODEL", default="text-embedding-3-small")
+MEMORY_EMBEDDING_MODEL = env(
+    "MEMORY_EMBEDDING_MODEL",
+    default="gemini-embedding-001" if _VERTEX_EMBEDDINGS else "text-embedding-3-small",
+)
+
+# Google Cloud for Vertex AI. Without a credentials file, Application Default
+# Credentials are used (e.g. the VM's attached service account).
+GOOGLE_APPLICATION_CREDENTIALS = env("GOOGLE_APPLICATION_CREDENTIALS", default="")
+GOOGLE_CLOUD_PROJECT = env("GOOGLE_CLOUD_PROJECT", default="")
+GOOGLE_CLOUD_LOCATION = env("GOOGLE_CLOUD_LOCATION", default="us-central1")
+# Chat on Vertex. The global endpoint serves every current Claude and Gemini
+# model at list price; regional endpoints cost 10% more.
+VERTEX_CHAT_LOCATION = env("VERTEX_CHAT_LOCATION", default="global")
+# Providers whose platform-paid chat runs on Vertex AI instead of an API key.
+# Users' own keys still go to the provider directly.
+VERTEX_PROVIDERS = env.list("VERTEX_PROVIDERS", default=[])
+_unknown_vertex = set(VERTEX_PROVIDERS) - {"claude", "gemini"}
+if _unknown_vertex:
+    raise ImproperlyConfigured(
+        f"VERTEX_PROVIDERS accepts 'claude' and 'gemini', not {sorted(_unknown_vertex)}."
+    )
+if (_VERTEX_EMBEDDINGS or VERTEX_PROVIDERS) and not GOOGLE_CLOUD_PROJECT:
+    raise ImproperlyConfigured(
+        "Vertex AI (EMBEDDING_PROVIDER=vertexai or VERTEX_PROVIDERS) needs "
+        "GOOGLE_CLOUD_PROJECT."
+    )
 
 # Audio transcription: any OpenAI-compatible /v1/audio/transcriptions endpoint.
 TRANSCRIPTION_BASE_URL = env("TRANSCRIPTION_BASE_URL", default="") or None
