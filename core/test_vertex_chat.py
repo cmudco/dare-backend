@@ -88,7 +88,7 @@ class VertexClientTests(SimpleTestCase):
         with patch.multiple(env, **VERTEX):
             service = ClaudeService(llm("claude", "claude-sonnet-5-5"), "sk-own")
 
-        self.assertFalse(service.on_vertex)
+        self.assertTrue(service.supports_web_fetch)
         self.assertNotIsInstance(service.client, anthropic.AsyncAnthropicVertex)
 
     @patch("core.helpers.vertex.genai.Client")

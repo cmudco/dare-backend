@@ -11,14 +11,11 @@ import json
 import logging
 from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
-from django.core.exceptions import SynchronousOnlyOperation
 from google import genai
 from google.genai import types
 
-from config import env
 from conversations.models import LLM
-from core.helpers import vertex
-from core.services.api_key_service import get_provider_api_key_sync
+from core.helpers import provider_clients
 from core.services.dtos.stream_event_dto import LLMStreamEvent
 from core.services.llm_utils import (
     GeminiErrorHandler,
@@ -48,23 +45,15 @@ class GeminiService:
     THINKING_ALLOWANCE = {"low": 4000, "medium": 12000, "high": 24000, "xhigh": 32000}
     OUTPUT_TOKEN_LIMIT = 65536
 
-    def __init__(self, llm: LLM, api_key: Optional[str] = None):
+    def __init__(self, llm: LLM, api_key: Optional[str]):
         """
         Initialize Gemini service.
 
         Args:
             llm: LLM model instance with configuration
-            api_key: Optional API key override. If not provided, uses provider key resolution
+            api_key: The resolved key; None for a platform call served by Vertex AI
         """
-        # Use provided key or fetch from provider key service
-        if api_key is None:
-            try:
-                api_key = get_provider_api_key_sync(llm.provider)
-            except SynchronousOnlyOperation:
-                api_key = getattr(env, "GEMINI_API_KEY", None)
-
         self.api_key = api_key
-        self.on_vertex = api_key is None and vertex.serves(llm.provider)
         self._client = None
         self.model_identifier = llm.identifier
         self.is_reasoning = llm.is_reasoning
@@ -79,11 +68,7 @@ class GeminiService:
         by creating the client on first use rather than during __init__.
         """
         if self._client is None:
-            self._client = (
-                vertex.gemini_client()
-                if self.on_vertex
-                else genai.Client(api_key=self.api_key)
-            )
+            self._client = provider_clients.gemini_client(self.api_key)
         return self._client
 
     @property

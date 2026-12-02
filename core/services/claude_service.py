@@ -10,12 +10,9 @@ import logging
 from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
 from anthropic import AsyncAnthropic
-from django.core.exceptions import SynchronousOnlyOperation
 
-from config import env
 from conversations.models import LLM
-from core.helpers import vertex
-from core.services.api_key_service import get_provider_api_key_sync
+from core.helpers import provider_clients
 from core.services.code_sandbox import (
     ANTHROPIC_CODE_EXECUTION_TOOL,
     ANTHROPIC_CONTAINER_FEE,
@@ -44,33 +41,26 @@ logger = logging.getLogger(__name__)
 class ClaudeService:
     """Service for interacting with Anthropic's Claude models."""
 
-    def __init__(self, llm: LLM, api_key: Optional[str] = None):
+    def __init__(self, llm: LLM, api_key: Optional[str]):
         """
         Initialize Claude service.
 
         Args:
             llm: LLM model instance with configuration
-            api_key: Optional API key override. If not provided, uses provider key resolution
+            api_key: The resolved key; None for a platform call served by Vertex AI
         """
-        # Use provided key or fetch from provider key service
-        if api_key is None:
-            try:
-                api_key = get_provider_api_key_sync(llm.provider)
-            except SynchronousOnlyOperation:
-                api_key = getattr(env, "CLAUDE_API_KEY", None)
-
         self.api_key = api_key
-        self.on_vertex = api_key is None and vertex.serves(llm.provider)
+        on_vertex = provider_clients.on_vertex(llm.provider, api_key)
+        # Vertex serves neither the web fetch tool nor the Files API the sandbox needs.
+        self.supports_web_fetch = not on_vertex
+        self.supports_code_sandbox = not on_vertex
         self._client = None
-        self.model = self._wire_model(llm.identifier)
+        self.model = provider_clients.claude_model(llm.identifier, api_key)
         self.is_reasoning = llm.is_reasoning
         self.capabilities = ModelCapabilities.from_llm(llm)
         # One service runs every round of a turn; later rounds (tool results,
         # a paused turn) continue in the container that already holds the files.
         self._sandbox_container_id: Optional[str] = None
-
-    def _wire_model(self, identifier: str) -> str:
-        return vertex.claude_model(identifier) if self.on_vertex else identifier
 
     @property
     def client(self) -> AsyncAnthropic:
@@ -81,11 +71,7 @@ class ClaudeService:
         by creating the client on first use rather than during __init__.
         """
         if self._client is None:
-            self._client = (
-                vertex.async_claude_client()
-                if self.on_vertex
-                else AsyncAnthropic(api_key=self.api_key)
-            )
+            self._client = provider_clients.async_claude_client(self.api_key)
         return self._client
 
     async def close(self) -> None:
@@ -228,7 +214,9 @@ class ClaudeService:
 
         model_to_use = self.model
         if "claude-3" in self.model:
-            model_to_use = self._wire_model("claude-sonnet-4-5-20250929")
+            model_to_use = provider_clients.claude_model(
+                "claude-sonnet-4-5-20250929", self.api_key
+            )
             logger.info(
                 f"[Claude] Model {self.model} doesn't support structured output, using {model_to_use}"
             )

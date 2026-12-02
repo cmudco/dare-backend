@@ -29,7 +29,7 @@ import httpx
 from PyPDF2 import PdfReader
 
 from conversations.constants import Provider
-from core.helpers import vertex
+from core.helpers import provider_clients
 from core.services.api_key_service import get_provider_api_key_sync
 
 logger = logging.getLogger(__name__)
@@ -328,16 +328,12 @@ def web_search(query, max_results=MAX_SEARCH_RESULTS):
     if not isinstance(query, str) or not query.strip():
         raise SearchError("'query' must be a non-empty string.")
 
-    if vertex.serves(Provider.CLAUDE.value):
-        client = vertex.claude_client()
-        model = vertex.claude_model(WEB_SEARCH_MODEL)
-    else:
-        api_key = get_provider_api_key_sync(Provider.CLAUDE.value)
-        if not api_key:
-            raise SearchError("No Anthropic API key configured for web search.")
+    api_key = get_provider_api_key_sync(Provider.CLAUDE.value)
+    if not api_key and not provider_clients.on_vertex(Provider.CLAUDE.value, api_key):
+        raise SearchError("No Anthropic API key configured for web search.")
 
-        client = anthropic.Anthropic(api_key=api_key)
-        model = WEB_SEARCH_MODEL
+    client = provider_clients.claude_client(api_key)
+    model = provider_clients.claude_model(WEB_SEARCH_MODEL, api_key)
     try:
         message = client.messages.create(
             model=model,

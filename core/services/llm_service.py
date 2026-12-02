@@ -298,7 +298,7 @@ class LLMService:
             return None
         if isinstance(ai_service, OpenAIService) and ai_service.base_url is None:
             provider = OPENAI_PROVIDER
-        elif isinstance(ai_service, ClaudeService) and not ai_service.on_vertex:
+        elif isinstance(ai_service, ClaudeService) and ai_service.supports_code_sandbox:
             provider = ANTHROPIC_PROVIDER
         else:
             return None
@@ -629,11 +629,10 @@ class LLMService:
         combined = list(tools or [])
         if request.requires_web_search():
             combined += self._get_web_search_tools(llm)
-        # Vertex serves Claude without the web fetch tool.
-        claude_on_vertex = (
-            isinstance(ai_service, ClaudeService) and ai_service.on_vertex
+        fetch_unsupported = (
+            isinstance(ai_service, ClaudeService) and not ai_service.supports_web_fetch
         )
-        if request.requires_web_fetch() and not claude_on_vertex:
+        if request.requires_web_fetch() and not fetch_unsupported:
             combined += self._get_web_fetch_tools(llm)
         return combined or None
 
