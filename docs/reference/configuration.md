@@ -114,7 +114,7 @@ Unset, DARE uses OpenAI exactly as before.
 | `EMBEDDING_PROVIDER` | `openai` | `openai` for any OpenAI-compatible endpoint, `vertexai` for Vertex AI (see below). |
 | `EMBEDDING_BASE_URL` | *(OpenAI)* | Base URL of the embedding server, e.g. `http://localhost:11434/v1`. |
 | `EMBEDDING_API_KEY` | `OPENAI_API_KEY` | Key sent to the embedding server. Servers without auth ignore it. Not used with Vertex. |
-| `EMBEDDING_MODEL` | `text-embedding-3-large` (`gemini-embedding-001` on Vertex) | Model for documents, retrieval and shared libraries. |
+| `EMBEDDING_MODEL` | `text-embedding-3-large` (`gemini-embedding-001` on Vertex) | Model for documents, retrieval and shared libraries, until an admin picks another (see [Changing the embedding model](#changing-the-embedding-model)). |
 | `EMBEDDING_DIMENSIONS` | `3072` | Vector length the model returns. Every generated vector is checked against it, and new shared libraries record it. |
 | `MEMORY_EMBEDDING_MODEL` | `text-embedding-3-small` (`gemini-embedding-001` on Vertex) | Model for memory rows and memory retrieval, on the same server. Memory always requests 512 dimensions (its column is `vector(512)`). |
 
@@ -162,21 +162,34 @@ server, use a model that can return 512 dimensions.
 
 ### Changing the embedding model
 
-Vectors from different models are not comparable, and the vector stores fix their length
-on first write. A Pinecone index has one dimension set at creation, so writes of any other
-length fail. A Weaviate collection takes its vector length from the first object, so writes
-of another length fail too. Changing `EMBEDDING_MODEL` or `EMBEDDING_DIMENSIONS` therefore
-needs a fresh container and a re-embed:
+Vectors from different models are not comparable, so a new model means re-embedding every
+document. An admin does this in Django admin, under **Platform settings → Embeddings**,
+without a restart:
 
-1. Point DARE at an empty container: a new `WEAVIATE_COLLECTION_NAME`, or a new Pinecone
-   index with the new dimension in `PINECONE_INDEX_NAME`.
-2. Restart the backend and the workers.
-3. Re-embed documents: `python manage.py reprocess_documents --all --limit 100000`.
-4. Re-import shared libraries: `python manage.py import_library --library <slug> ...`,
-   which re-embeds with the configured model. Update the library's `embedding_model` and
-   `dims` in Django admin.
+1. Pick a model. The list shows what the provider in `EMBEDDING_PROVIDER` serves: on
+   OpenAI and Vertex AI, their embedding models; on a custom endpoint such as LiteLLM or
+   Ollama, every model it serves.
+2. Tick **Re-embed every document with the new model** and save.
 
-Until a document is re-embedded, retrieval cannot find it.
+DARE first embeds a test text with the model, which rejects a model that can't embed. It
+stores the model's vectors at `EMBEDDING_DIMENSIONS`, or at the model's own length if that
+is shorter or the endpoint ignores the requested size. Each model gets its own Weaviate
+collection (`<WEAVIATE_COLLECTION_NAME>_<model>_<dimensions>`), and a background job
+re-embeds every processed document into it. Search finds each document again once it is
+re-embedded. The old collection is left in place. Choosing **Environment default** returns
+to `EMBEDDING_MODEL` and re-embeds into `WEAVIATE_COLLECTION_NAME`.
+
+The provider, its URL and its key stay in the environment. Memory keeps
+`MEMORY_EMBEDDING_MODEL`, since its column is fixed at 512 dimensions.
+
+A Pinecone index has one dimension, set when it is created, so while any user stores
+vectors in Pinecone, DARE refuses a model whose vectors are a different length. To move
+Pinecone to another length, create an index with the new dimension, set
+`PINECONE_INDEX_NAME`, restart, and re-embed with
+`python manage.py reprocess_documents --all --limit 100000`.
+
+Shared libraries are not re-embedded: re-import each one with
+`python manage.py import_library --library <slug> ...`.
 
 ## Audio transcription
 

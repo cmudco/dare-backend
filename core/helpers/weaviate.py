@@ -6,6 +6,8 @@ import weaviate
 from django.conf import settings
 from weaviate.classes.config import Configure, DataType, Property
 
+from core.services.embedding_settings import active_embedding
+
 logger = logging.getLogger(__name__)
 
 HEALTH_PAGE_SIZE = 500
@@ -29,7 +31,7 @@ FILE_TYPE_PROPERTY = Property(
 
 class WeaviateClient:
     def __init__(self):
-        self.collection_name = settings.WEAVIATE.get("COLLECTION_NAME", "Document")
+        self.collection_name = active_embedding().collection
         self.client = self._connect_to_weaviate()
         self._create_collection()
 
