@@ -67,20 +67,56 @@ error and the rest of DARE keeps working.
 | `LLM_SANDBOX_IDLE_TIMEOUT_SECONDS` | `300` | The same limit while sandbox code runs or files upload. |
 | `BOT_WALLET_ENFORCEMENT_ENABLED` | `0` | `1` applies bot wallet routing (the chatter pays; anonymous chats fall back to the bot owner). |
 
+## Vertex AI
+
+DARE can call Claude, Gemini and Gemini embeddings on Google Cloud Vertex AI with a
+service account instead of API keys, without a LiteLLM proxy.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `GOOGLE_CLOUD_PROJECT` | *(required for Vertex)* | Project that hosts Vertex AI. |
+| `GOOGLE_APPLICATION_CREDENTIALS` | *(Application Default Credentials)* | Path to a service-account JSON key. Leave unset on a VM or GKE workload with an attached service account. |
+| `VERTEX_PROVIDERS` | *(none)* | Comma-separated chat providers served by Vertex: `claude`, `gemini`, or both. |
+| `VERTEX_CHAT_LOCATION` | `global` | Vertex location for chat. The global endpoint serves every current Claude and Gemini model at list price; a regional one costs 10% more. |
+| `GOOGLE_CLOUD_LOCATION` | `us-central1` | Vertex region for embeddings (see [Embeddings](#embeddings)). |
+
+The service account needs the **Vertex AI User** role (`roles/aiplatform.user`). Claude
+models must also be enabled once in Vertex Model Garden; Gemini needs no extra step.
+
+```bash
+VERTEX_PROVIDERS=claude,gemini
+GOOGLE_CLOUD_PROJECT=my-project
+GOOGLE_APPLICATION_CREDENTIALS=/secrets/vertex-sa.json
+```
+
+With a provider in `VERTEX_PROVIDERS`, every call DARE pays for goes to Vertex, and
+`CLAUDE_API_KEY` / `GEMINI_API_KEY` and admin Provider API Keys for it are ignored. A
+user's own key and LiteLLM keys still go where they did. Model ids stay the same: DARE
+converts dated Claude ids from before 4.6 (`claude-haiku-4-5-20251001`) to Vertex's
+`claude-haiku-4-5@20251001`. Vertex's global prices match the providers' own, so billing
+and usage need no change.
+
+Vertex serves Claude without some Anthropic features, so with Claude on Vertex:
+
+- **Web fetch** and the **code sandbox** are off for Claude models. Web search works.
+- The research gateway's `web_search` tool searches through Vertex; its `fetch_page` tool
+  is unavailable.
+
 ## Embeddings
 
 Documents, retrieval, shared libraries and memory embed text through any
-OpenAI-compatible `/v1/embeddings` endpoint. These are deployment settings, not user
+OpenAI-compatible `/v1/embeddings` endpoint or through Vertex AI. These are deployment settings, not user
 choices: documents and the questions asked of them must be embedded by the same model.
 Unset, DARE uses OpenAI exactly as before.
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `EMBEDDING_PROVIDER` | `openai` | `openai` for any OpenAI-compatible endpoint, `vertexai` for Vertex AI (see below). |
 | `EMBEDDING_BASE_URL` | *(OpenAI)* | Base URL of the embedding server, e.g. `http://localhost:11434/v1`. |
-| `EMBEDDING_API_KEY` | `OPENAI_API_KEY` | Key sent to the embedding server. Servers without auth ignore it. |
-| `EMBEDDING_MODEL` | `text-embedding-3-large` | Model for documents, retrieval and shared libraries. |
+| `EMBEDDING_API_KEY` | `OPENAI_API_KEY` | Key sent to the embedding server. Servers without auth ignore it. Not used with Vertex. |
+| `EMBEDDING_MODEL` | `text-embedding-3-large` (`gemini-embedding-001` on Vertex) | Model for documents, retrieval and shared libraries, until an admin picks another (see [Changing the embedding model](#changing-the-embedding-model)). |
 | `EMBEDDING_DIMENSIONS` | `3072` | Vector length the model returns. Every generated vector is checked against it, and new shared libraries record it. |
-| `MEMORY_EMBEDDING_MODEL` | `text-embedding-3-small` | Model for memory rows and memory retrieval, on the same server. Memory always requests 512 dimensions (its column is `vector(512)`). |
+| `MEMORY_EMBEDDING_MODEL` | `text-embedding-3-small` (`gemini-embedding-001` on Vertex) | Model for memory rows and memory retrieval, on the same server. Memory always requests 512 dimensions (its column is `vector(512)`). |
 
 On OpenAI, DARE sends `EMBEDDING_DIMENSIONS` in the request, so `text-embedding-3-large`
 can be shortened (e.g. to `1024`). With `EMBEDDING_BASE_URL` set it does not, because many
@@ -102,27 +138,58 @@ from the same server.
 vLLM works the same way: `vllm serve <model> --task embed` and point
 `EMBEDDING_BASE_URL` at `http://<host>:8000/v1`.
 
+### Vertex AI
+
+With `EMBEDDING_PROVIDER=vertexai`, DARE embeds on Vertex AI with the service account
+described in [Vertex AI](#vertex-ai); no proxy or OpenAI key is needed.
+`GOOGLE_CLOUD_LOCATION` picks the region.
+
+```bash
+EMBEDDING_PROVIDER=vertexai
+GOOGLE_CLOUD_PROJECT=my-project
+GOOGLE_CLOUD_LOCATION=us-central1
+GOOGLE_APPLICATION_CREDENTIALS=/secrets/vertex-sa.json
+```
+
+`gemini-embedding-001` returns up to 3072 dimensions and DARE always requests
+`EMBEDDING_DIMENSIONS`, so the defaults work unchanged, and memory gets its 512-dimension
+vectors from the same model. DARE splits large batches to stay under Vertex's
+per-request limits.
+
 Memory embeddings that the server rejects, or that are not 512 long, are dropped, and
 memory ranks on its lexical and recency signals alone. To keep semantic memory on a local
 server, use a model that can return 512 dimensions.
 
 ### Changing the embedding model
 
-Vectors from different models are not comparable, and the vector stores fix their length
-on first write. A Pinecone index has one dimension set at creation, so writes of any other
-length fail. A Weaviate collection takes its vector length from the first object, so writes
-of another length fail too. Changing `EMBEDDING_MODEL` or `EMBEDDING_DIMENSIONS` therefore
-needs a fresh container and a re-embed:
+Vectors from different models are not comparable, so a new model means re-embedding every
+document. An admin does this in Django admin, under **Platform settings → Embeddings**,
+without a restart:
 
-1. Point DARE at an empty container: a new `WEAVIATE_COLLECTION_NAME`, or a new Pinecone
-   index with the new dimension in `PINECONE_INDEX_NAME`.
-2. Restart the backend and the workers.
-3. Re-embed documents: `python manage.py reprocess_documents --all --limit 100000`.
-4. Re-import shared libraries: `python manage.py import_library --library <slug> ...`,
-   which re-embeds with the configured model. Update the library's `embedding_model` and
-   `dims` in Django admin.
+1. Pick a model. The list shows what the provider in `EMBEDDING_PROVIDER` serves: on
+   OpenAI and Vertex AI, their embedding models; on a custom endpoint such as LiteLLM or
+   Ollama, every model it serves.
+2. Tick **Re-embed every document with the new model** and save.
 
-Until a document is re-embedded, retrieval cannot find it.
+DARE first embeds a test text with the model, which rejects a model that can't embed. It
+stores the model's vectors at `EMBEDDING_DIMENSIONS`, or at the model's own length if that
+is shorter or the endpoint ignores the requested size. Each model gets its own Weaviate
+collection (`<WEAVIATE_COLLECTION_NAME>_<model>_<dimensions>`), and a background job
+re-embeds every processed document into it. Search finds each document again once it is
+re-embedded. The old collection is left in place. Choosing **Environment default** returns
+to `EMBEDDING_MODEL` and re-embeds into `WEAVIATE_COLLECTION_NAME`.
+
+The provider, its URL and its key stay in the environment. Memory keeps
+`MEMORY_EMBEDDING_MODEL`, since its column is fixed at 512 dimensions.
+
+A Pinecone index has one dimension, set when it is created, so while any user stores
+vectors in Pinecone, DARE refuses a model whose vectors are a different length. To move
+Pinecone to another length, create an index with the new dimension, set
+`PINECONE_INDEX_NAME`, restart, and re-embed with
+`python manage.py reprocess_documents --all --limit 100000`.
+
+Shared libraries are not re-embedded: re-import each one with
+`python manage.py import_library --library <slug> ...`.
 
 ## Audio transcription
 

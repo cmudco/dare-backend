@@ -43,6 +43,7 @@ from billing.wallet_router import (
 from config import env
 from conversations.constants import Provider
 from conversations.models import ProviderAPIKey
+from core.helpers import vertex
 from core.services.dtos import ResolvedDispatchCredentials
 from core.services.dtos.llm_descriptor_dto import split_litellm_picker_id
 from core.services.reference_pricing import reference_rates
@@ -72,7 +73,8 @@ def get_provider_api_key_sync(provider: str) -> Optional[str]:
         provider: Provider identifier (e.g., 'openai', 'claude', 'gemini', 'llama')
 
     Returns:
-        API key string, or None for local providers like llama
+        API key string, or None for local providers like llama and for
+        providers served through Vertex AI
 
     Raises:
         ValueError: If no API key found in database or environment (for cloud providers)
@@ -80,6 +82,10 @@ def get_provider_api_key_sync(provider: str) -> Optional[str]:
     # Step 0: LLaMA/Ollama is local - no API key needed
     if provider == Provider.LLAMA.value:
         logger.debug(f"Provider '{provider}' is local (Ollama), no API key required")
+        return None
+
+    # A Vertex-served provider is authorized by the Google service account.
+    if vertex.serves(provider):
         return None
 
     # Step 1: Try database first (active keys only)

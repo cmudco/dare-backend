@@ -24,10 +24,12 @@ import logging
 import socket
 from urllib.parse import urljoin, urlsplit
 
+import anthropic
 import httpx
 from PyPDF2 import PdfReader
 
 from conversations.constants import Provider
+from core.helpers import provider_clients
 from core.services.api_key_service import get_provider_api_key_sync
 
 logger = logging.getLogger(__name__)
@@ -235,8 +237,6 @@ def fetch_page(url):
     if not api_key:
         raise FetchError("No Anthropic API key configured for page fetch.")
 
-    import anthropic
-
     client = anthropic.Anthropic(api_key=api_key)
     try:
         message = client.messages.create(
@@ -329,15 +329,14 @@ def web_search(query, max_results=MAX_SEARCH_RESULTS):
         raise SearchError("'query' must be a non-empty string.")
 
     api_key = get_provider_api_key_sync(Provider.CLAUDE.value)
-    if not api_key:
+    if not api_key and not provider_clients.on_vertex(Provider.CLAUDE.value, api_key):
         raise SearchError("No Anthropic API key configured for web search.")
 
-    import anthropic
-
-    client = anthropic.Anthropic(api_key=api_key)
+    client = provider_clients.claude_client(api_key)
+    model = provider_clients.claude_model(WEB_SEARCH_MODEL, api_key)
     try:
         message = client.messages.create(
-            model=WEB_SEARCH_MODEL,
+            model=model,
             max_tokens=128,
             tools=[_SEARCH_TOOL],
             messages=[

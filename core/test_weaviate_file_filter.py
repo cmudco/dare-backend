@@ -1,10 +1,10 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import TestCase
 
 
-class WeaviateSelectedFileFilterTests(SimpleTestCase):
+class WeaviateSelectedFileFilterTests(TestCase):
     @patch("core.helpers.weaviate.WeaviateClient._create_collection")
     @patch("core.helpers.weaviate.WeaviateClient._connect_to_weaviate")
     def test_selected_files_are_filtered_inside_query(

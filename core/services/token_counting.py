@@ -17,11 +17,11 @@ import httpx
 import tiktoken
 from django.db import transaction
 from django.db.models import QuerySet
-from google import genai
 from google.genai import errors as genai_errors
 
 from conversations.constants import Provider
 from conversations.models import LLM
+from core.helpers import provider_clients
 from core.services.api_key_service import ProviderKeyMissing, get_provider_api_key_sync
 from core.services.document_parsing_service import DocumentParsingService
 from files.models import File
@@ -65,14 +65,14 @@ def _counter(llm: Optional[LLM]) -> Optional[Counter]:
     if llm is None or llm.provider == Provider.OPENAI.value:
         return count_tokens
     if llm.provider == Provider.CLAUDE.value:
-        claude = anthropic.Anthropic(
-            api_key=get_provider_api_key_sync(Provider.CLAUDE.value)
-        )
+        api_key = get_provider_api_key_sync(llm.provider)
+        claude = provider_clients.claude_client(api_key)
+        model = provider_clients.claude_model(llm.identifier, api_key)
         return lambda text: claude.messages.count_tokens(
-            model=llm.identifier, messages=[{"role": "user", "content": text}]
+            model=model, messages=[{"role": "user", "content": text}]
         ).input_tokens
     if llm.provider == Provider.GEMINI.value:
-        gemini = genai.Client(api_key=get_provider_api_key_sync(Provider.GEMINI.value))
+        gemini = provider_clients.gemini_client(get_provider_api_key_sync(llm.provider))
         return lambda text: gemini.models.count_tokens(
             model=llm.identifier, contents=text
         ).total_tokens

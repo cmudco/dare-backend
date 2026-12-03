@@ -10,11 +10,9 @@ import logging
 from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
 from anthropic import AsyncAnthropic
-from django.core.exceptions import SynchronousOnlyOperation
 
-from config import env
 from conversations.models import LLM
-from core.services.api_key_service import get_provider_api_key_sync
+from core.helpers import provider_clients
 from core.services.code_sandbox import (
     ANTHROPIC_CODE_EXECUTION_TOOL,
     ANTHROPIC_CONTAINER_FEE,
@@ -43,24 +41,21 @@ logger = logging.getLogger(__name__)
 class ClaudeService:
     """Service for interacting with Anthropic's Claude models."""
 
-    def __init__(self, llm: LLM, api_key: Optional[str] = None):
+    def __init__(self, llm: LLM, api_key: Optional[str]):
         """
         Initialize Claude service.
 
         Args:
             llm: LLM model instance with configuration
-            api_key: Optional API key override. If not provided, uses provider key resolution
+            api_key: The resolved key; None for a platform call served by Vertex AI
         """
-        # Use provided key or fetch from provider key service
-        if api_key is None:
-            try:
-                api_key = get_provider_api_key_sync(llm.provider)
-            except SynchronousOnlyOperation:
-                api_key = getattr(env, "CLAUDE_API_KEY", None)
-
         self.api_key = api_key
+        on_vertex = provider_clients.on_vertex(llm.provider, api_key)
+        # Vertex serves neither the web fetch tool nor the Files API the sandbox needs.
+        self.supports_web_fetch = not on_vertex
+        self.supports_code_sandbox = not on_vertex
         self._client = None
-        self.model = llm.identifier
+        self.model = provider_clients.claude_model(llm.identifier, api_key)
         self.is_reasoning = llm.is_reasoning
         self.capabilities = ModelCapabilities.from_llm(llm)
         # One service runs every round of a turn; later rounds (tool results,
@@ -76,7 +71,7 @@ class ClaudeService:
         by creating the client on first use rather than during __init__.
         """
         if self._client is None:
-            self._client = AsyncAnthropic(api_key=self.api_key)
+            self._client = provider_clients.async_claude_client(self.api_key)
         return self._client
 
     async def close(self) -> None:
@@ -219,7 +214,9 @@ class ClaudeService:
 
         model_to_use = self.model
         if "claude-3" in self.model:
-            model_to_use = "claude-sonnet-4-5-20250929"
+            model_to_use = provider_clients.claude_model(
+                "claude-sonnet-4-5-20250929", self.api_key
+            )
             logger.info(
                 f"[Claude] Model {self.model} doesn't support structured output, using {model_to_use}"
             )
@@ -233,21 +230,19 @@ class ClaudeService:
             "model": model_to_use,
             "max_tokens": max_tokens,
             "messages": ClaudeVisionHandler.convert_image_parts(filtered_messages),
-            "betas": ["structured-outputs-2025-11-13"],
-            "output_format": {
-                "type": "json_schema",
-                "schema": response_schema,
-            },
         }
         self._apply_claude_sampling(params, temperature, effort)
+        params.setdefault("output_config", {})["format"] = {
+            "type": "json_schema",
+            "schema": response_schema,
+        }
         self._move_untyped_fields_to_extra_body(params)
 
         if system_message:
             params["system"] = system_message
 
         try:
-            # Use beta client for structured outputs
-            response = await self.client.beta.messages.create(**params)
+            response = await self.client.messages.create(**params)
 
             # Check for refusal
             if response.stop_reason == "refusal":
@@ -550,9 +545,8 @@ class ClaudeService:
         """
         Get structured output using Claude's native structured output API.
 
-        Claude now supports native structured outputs via the beta API
-        (structured-outputs-2025-11-13). This method transforms the unified
-        spec to Claude's format and returns JSON.
+        Transforms the unified spec to Claude's output_config.format and
+        returns JSON.
 
         Args:
             messages: List of messages
