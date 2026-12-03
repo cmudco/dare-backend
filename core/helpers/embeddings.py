@@ -9,8 +9,8 @@ from config import env
 from core.helpers import vertex
 from core.services.embedding_settings import active_embedding
 
-# Vertex caps each request at 250 inputs on the predict API and 100 on
-# batchEmbedContents (Gemini models), and at 20,000 tokens in total.
+# Vertex accepts at most 100 inputs and about 20,000 tokens per request, so
+# larger batches are split across several requests.
 VERTEX_MAX_INPUTS = 100
 VERTEX_MAX_TOKENS = 20_000
 PROBE_TEXT = "dimension probe"
