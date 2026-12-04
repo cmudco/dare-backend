@@ -26,7 +26,7 @@ from core.services.dtos.ensemble_dto import MAX_ANGLE_CHARS, MAX_BRIEF_CHARS
 from core.services.dtos.llm_descriptor_dto import litellm_picker_id
 from core.services.energy_service import compute_relatable_stats
 from dare_tools.models import DareTool
-from files.api.serializers import AttachedFileSerializer, TagSerializer
+from files.api.serializers import AttachedFileSerializer, FileSerializer, TagSerializer
 from mcp.models import MCPServer
 from projects.models import PersonalProject
 from projects.services.project_service import project_model_ref
@@ -725,6 +725,18 @@ class SnippetArtifactRequestSerializer(serializers.Serializer):
     message_id = serializers.IntegerField()
     language = serializers.CharField(max_length=40, allow_blank=True)
     content = serializers.CharField(max_length=200_000, trim_whitespace=False)
+
+
+class ChatAttachmentRequestSerializer(serializers.Serializer):
+    """Documents dropped into a chat."""
+
+    files = serializers.ListField(child=serializers.FileField(), allow_empty=False)
+
+
+class ChatAttachmentResponseSerializer(serializers.Serializer):
+    files = FileSerializer(many=True)
+    # The client hydrates its selection from this list, so it gets the saved one.
+    selected_file_ids = serializers.ListField(child=serializers.IntegerField())
 
 
 class ArtifactListSerializer(serializers.ModelSerializer):

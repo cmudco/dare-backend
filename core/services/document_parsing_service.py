@@ -214,14 +214,15 @@ class DocumentParsingService:
             return file.extracted_text
 
         try:
-            return sanitize_document_text(
-                BasicDocumentParser()
-                .parse(self._read_bytes(file), self._filename(file))
-                .text
-            )
+            return self.read_flat_text(self._read_bytes(file), self._filename(file))
         except Exception as error:
             logger.error(f"Fallback read failed for file {file.id}: {error}")
             return ""
+
+    @staticmethod
+    def read_flat_text(data: bytes, filename: str) -> str:
+        """Plain text from a document without layout analysis; raises if unreadable."""
+        return sanitize_document_text(BasicDocumentParser().parse(data, filename).text)
 
     # ------------------------------------------------------------------
     # Private helpers

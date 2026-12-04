@@ -147,13 +147,15 @@ class FileUploadService:
         is_media: bool,
         media_type: str | None,
         error_message: str | None = None,
+        index: bool = True,
     ) -> File:
         """Create a File row from computed metadata/status flags."""
-        file_status = (
-            FileStatus.FAILED
-            if not is_valid
-            else (FileStatus.PROCESSED if is_media else FileStatus.PROCESSING)
-        )
+        if not is_valid:
+            file_status = FileStatus.FAILED
+        elif is_media:
+            file_status = FileStatus.PROCESSED
+        else:
+            file_status = FileStatus.PROCESSING if index else FileStatus.STORED
         return File.active_objects.create(
             user=user,
             name=name,
@@ -177,6 +179,7 @@ class FileUploadService:
         chunk_size: int | None = None,
         overlap_size: int | None = None,
         processing_mode: str = DocumentProcessingMode.ADVANCED,
+        index: bool = True,
     ) -> File:
         """
         Create a file instance in the database.
@@ -218,6 +221,7 @@ class FileUploadService:
             is_media=is_media,
             media_type=media_type,
             error_message=error_message,
+            index=index,
         )
 
         file_instance.processing_mode = processing_mode
@@ -229,7 +233,7 @@ class FileUploadService:
             file_instance.tags.add(*tags)
 
         # Only queue background processing job for non-media files (documents)
-        if is_valid and not is_media:
+        if is_valid and not is_media and index:
             # Uploads are batched in one transaction; a job enqueued before it
             # commits can run against a row the worker cannot see yet.
             transaction.on_commit(
@@ -285,6 +289,7 @@ class FileUploadService:
         chunk_size: int | None = None,
         overlap_size: int | None = None,
         processing_mode: str = DocumentProcessingMode.ADVANCED,
+        index: bool = True,
     ) -> List[File]:
         """
         Upload multiple files and create file instances.
@@ -315,6 +320,7 @@ class FileUploadService:
                         chunk_size=chunk_size,
                         overlap_size=overlap_size,
                         processing_mode=processing_mode,
+                        index=index,
                     )
                     file_instances.append(file_instance)
                 except Exception as e:
