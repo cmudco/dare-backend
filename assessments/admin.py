@@ -28,6 +28,12 @@ class AssessmentAdminForm(forms.ModelForm):
     def clean_allowed_features(self):
         return sorted(self.cleaned_data["allowed_features"])
 
+    def save(self, commit=True):
+        # Text rewritten here no longer is the saved prompt it was copied from.
+        if "master_prompt" in self.changed_data:
+            self.instance.saved_prompt = None
+        return super().save(commit)
+
 
 class AssessmentInline(admin.StackedInline):
     """Assessment mode for an access code group, edited on the group's page."""

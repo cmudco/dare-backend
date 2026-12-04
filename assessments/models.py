@@ -44,6 +44,17 @@ class Assessment(BaseModel):
             "Students never see it and cannot replace it."
         ),
     )
+    saved_prompt = models.ForeignKey(
+        "prompts.Prompt",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assessments",
+        help_text=_(
+            "Saved prompt the master prompt was copied from, when the "
+            "instructor picked one instead of writing it."
+        ),
+    )
     student_note = models.TextField(
         max_length=STUDENT_NOTE_MAX_LENGTH,
         blank=True,

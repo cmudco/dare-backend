@@ -87,7 +87,7 @@ class OwnedAssessmentViewSet(viewsets.GenericViewSet):
             AccessCodeGroup.objects.filter(
                 group_owner=self.request.user, is_active=True
             )
-            .select_related("assessment")
+            .select_related("assessment__saved_prompt")
             .order_by("access_code")
         )
 
@@ -98,7 +98,9 @@ class OwnedAssessmentViewSet(viewsets.GenericViewSet):
         """Create the group's assessment, or replace its settings."""
         group = self.get_object()
         serializer = AssessmentSettingsSerializer(
-            getattr(group, "assessment", None), data=request.data
+            getattr(group, "assessment", None),
+            data=request.data,
+            context=self.get_serializer_context(),
         )
         serializer.is_valid(raise_exception=True)
         group.assessment = serializer.save(group=group)

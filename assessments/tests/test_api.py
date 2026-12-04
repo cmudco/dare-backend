@@ -8,6 +8,7 @@ from assessments.constants import AssessmentFeature, JoinRefusal
 from assessments.models import Assessment
 from assessments.tests.base import AssessmentTestCase
 from conversations.models import Message
+from prompts.models import Prompt
 from users.models import AccessCodeGroup
 
 MINE_URL = "/api/assessments/mine/"
@@ -115,6 +116,7 @@ class OwnerSettingsTests(AssessmentTestCase):
             "startsAt": starts_at.isoformat(),
             "endsAt": (starts_at + timedelta(minutes=90)).isoformat(),
             "masterPrompt": "Guide, don't answer.",
+            "savedPrompt": None,
             "studentNote": "",
             "allowedFeatures": ["web_search", "web_search"],
             **overrides,
@@ -143,6 +145,42 @@ class OwnerSettingsTests(AssessmentTestCase):
         self.assertEqual(
             response.data["assessment"]["master_prompt"], "Guide, don't answer."
         )
+
+    def test_picked_prompt_becomes_the_master_prompt(self):
+        prompt = Prompt(
+            user=self.owner, title="Socratic tutor", content="Ask, don't tell."
+        )
+        prompt.save()
+
+        response = self.client_for(self.owner).put(
+            self.url(), self.settings(savedPrompt=prompt.pk), format="json"
+        )
+
+        saved = response.data["assessment"]
+        self.assertEqual(saved["saved_prompt"], prompt.pk)
+        self.assertEqual(saved["saved_prompt_title"], "Socratic tutor")
+        self.assertEqual(saved["master_prompt"], "Ask, don't tell.")
+
+    def test_written_prompt_has_no_saved_prompt(self):
+        response = self.client_for(self.owner).put(
+            self.url(), self.settings(), format="json"
+        )
+
+        saved = response.data["assessment"]
+        self.assertIsNone(saved["saved_prompt"])
+        self.assertIsNone(saved["saved_prompt_title"])
+        self.assertEqual(saved["master_prompt"], "Guide, don't answer.")
+
+    def test_another_users_prompt_is_refused(self):
+        prompt = Prompt(user=self.outsider, title="Theirs", content="Not yours.")
+        prompt.save()
+
+        response = self.client_for(self.owner).put(
+            self.url(), self.settings(savedPrompt=prompt.pk), format="json"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Assessment.objects.filter(group=self.group).exists())
 
     def test_second_save_replaces_the_settings(self):
         client = self.client_for(self.owner)

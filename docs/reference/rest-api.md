@@ -139,13 +139,19 @@ signed-in user owns:
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/assessments/owned/` | Owned groups with their assessment settings, or `null`. |
-| `PUT /api/assessments/owned/{groupId}/` | Create or replace the settings: `isActive`, `title`, `startsAt`, `endsAt`, `masterPrompt`, `studentNote`, `allowedFeatures`. |
+| `PUT /api/assessments/owned/{groupId}/` | Create or replace the settings: `isActive`, `title`, `startsAt`, `endsAt`, `masterPrompt`, `savedPrompt`, `studentNote`, `allowedFeatures`. |
 | `GET /api/assessments/owned/{groupId}/participants/` | Each student with `conversationCount`, `messageCount` and `lastMessageAt`. |
 | `GET /api/assessments/owned/{groupId}/transcript/?student={userId}` | The record as flat message rows, for one student or everyone. |
 | `GET /api/assessments/owned/{groupId}/export/` | The whole record as CSV. |
 
 `allowedFeatures` takes `web_search`, `artifacts` and `image_generation`.
 Everything else stays locked.
+
+The master prompt is written or picked. `savedPrompt` is `null` for a written
+prompt, or the id of one of the owner's saved prompts; the server then copies
+that prompt's text into `masterPrompt` and returns its name as
+`savedPromptTitle`. Chats always run under `masterPrompt`, so editing or
+deleting the saved prompt later does not change a saved assessment.
 
 While an assessment runs for a user:
 
