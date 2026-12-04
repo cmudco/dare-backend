@@ -156,6 +156,42 @@ GOOGLE_APPLICATION_CREDENTIALS=/secrets/vertex-sa.json
 vectors from the same model. DARE splits large batches to stay under Vertex's
 per-request limits.
 
+#### Through a LiteLLM proxy
+
+Use `EMBEDDING_PROVIDER=vertexai` above where you can. If your deployment already sends
+model traffic through a LiteLLM proxy, you can embed on Vertex through it instead. We have
+not tested this path end to end.
+
+Add the model to the proxy's `config.yaml`:
+
+```yaml
+model_list:
+  - model_name: gemini-embedding-001
+    litellm_params:
+      model: vertex_ai/gemini-embedding-001
+      vertex_project: my-project
+      vertex_location: us-central1
+      vertex_credentials: /secrets/vertex-sa.json
+```
+
+Point DARE at the proxy:
+
+```bash
+EMBEDDING_BASE_URL=http://<litellm-host>:4000/v1
+EMBEDDING_API_KEY=<litellm-key>
+EMBEDDING_MODEL=gemini-embedding-001
+EMBEDDING_DIMENSIONS=3072
+MEMORY_EMBEDDING_MODEL=gemini-embedding-001
+```
+
+With `EMBEDDING_BASE_URL` set, DARE does not send a size for documents, so
+`EMBEDDING_DIMENSIONS` must be the model's native 3072. Two things to check:
+
+- **Memory:** memory asks for 512 dimensions. If the proxy doesn't pass that size on to
+  Vertex, memory falls back to lexical and recency ranking (see below).
+- **Large uploads:** DARE splits batches for Vertex only on the native path. If the proxy
+  doesn't split them either, Vertex can reject a large document's batch.
+
 Memory embeddings that the server rejects, or that are not 512 long, are dropped, and
 memory ranks on its lexical and recency signals alone. To keep semantic memory on a local
 server, use a model that can return 512 dimensions.
