@@ -68,26 +68,41 @@ SANDBOX_OUTPUT_TYPES = {
     ".gif": "image/gif",
     ".webp": "image/webp",
     ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values",
     ".txt": "text/plain",
+    ".md": "text/markdown",
     ".json": "application/json",
     ".pdf": "application/pdf",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 SANDBOX_OUTPUT_MAX_BYTES = 20 * 1024 * 1024
 
+_OUTPUT_FORMATS = ", ".join(sorted(SANDBOX_OUTPUT_TYPES))
+# Where each provider's sandbox reads the user's files and where saved files
+# are picked up; the last part is provider-specific advice.
 _NOTE_LOCATIONS = {
     OPENAI_PROVIDER: (
         "under /mnt/data/ (each name there is prefixed with an upload id)",
-        "Save any chart you make as a PNG under /mnt/data/.",
+        "under /mnt/data/",
+        "",
     ),
     ANTHROPIC_PROVIDER: (
         "in the folder named by $INPUT_DIR",
-        "Save any chart you make as a PNG in $OUTPUT_DIR. Saved charts are "
-        "shown with your answer, so never mention their path. Finish every "
-        "code run, charts included, before you write; then give the full "
-        "answer in one final message.",
+        "in $OUTPUT_DIR",
+        " Finish every code run, saved files included, before you write; then "
+        "give the full answer in one final message.",
     ),
 }
+
+
+def _save_hint(output_location: str, provider_advice: str) -> str:
+    return (
+        f"Save any chart you make as a PNG {output_location}, and save any file "
+        f"you make for the user there too. Only files saved there in these "
+        f"formats reach the user: {_OUTPUT_FORMATS}. Saved files are shown with "
+        f"your answer, so never mention their path, and never say a file was "
+        f"saved unless you saved it there.{provider_advice}"
+    )
 
 
 @dataclass(frozen=True)
@@ -142,8 +157,8 @@ _RESULTS_IN_ANSWER = (
 
 def sandbox_note(names: List[str], provider: str) -> str:
     """How to use the sandbox, naming the files loaded in it."""
-    location, save_hint = _NOTE_LOCATIONS[provider]
-    guidance = f"{save_hint} {_RESULTS_IN_ANSWER}"
+    location, output_location, provider_advice = _NOTE_LOCATIONS[provider]
+    guidance = f"{_save_hint(output_location, provider_advice)} {_RESULTS_IN_ANSWER}"
     if not names:
         return guidance
     listed = "\n".join(f"- {name}" for name in names)
