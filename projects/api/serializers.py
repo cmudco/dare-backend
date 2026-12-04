@@ -80,6 +80,7 @@ class PersonalProjectSerializer(serializers.ModelSerializer):
     )
     conversation_count = serializers.IntegerField(read_only=True)
     last_activity_at = serializers.DateTimeField(read_only=True)
+    is_forked = serializers.SerializerMethodField()
 
     class Meta:
         model = PersonalProject
@@ -102,6 +103,7 @@ class PersonalProjectSerializer(serializers.ModelSerializer):
             "workflow_ids",
             "conversation_count",
             "last_activity_at",
+            "is_forked",
             "created_at",
             "updated_at",
         ]
@@ -127,6 +129,9 @@ class PersonalProjectSerializer(serializers.ModelSerializer):
                 )
             )
         )
+
+    def get_is_forked(self, obj: PersonalProject) -> bool:
+        return obj.forked_from_user_id is not None
 
     def validate_default_model_ref(self, value):
         """Resolve the picker id into the project's default-model columns."""
