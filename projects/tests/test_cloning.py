@@ -191,6 +191,35 @@ class ProjectCloneTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data["error_code"], "forwarded_share_not_allowed")
 
+    def test_published_project_can_be_found_and_copied_by_anyone(self):
+        owner = APIClient()
+        owner.force_authenticate(self.faculty)
+        url = f"{PROJECTS_URL}{self.project.id}/"
+        owner.patch(url, {"is_published": True}, format="json")
+
+        listed = self.client.get(f"{PROJECTS_URL}published/").data
+        self.assertEqual(
+            [(row["name"], row["owner_email"]) for row in listed],
+            [("Stats assignment", self.faculty.email)],
+        )
+        self.assertEqual(owner.get(f"{PROJECTS_URL}published/").data, [])
+        self.assertEqual(self.clone().status_code, 201)
+
+        owner.patch(url, {"is_published": False}, format="json")
+        self.assertEqual(self.client.get(f"{PROJECTS_URL}published/").data, [])
+        self.assertEqual(self.clone().status_code, 404)
+
+    def test_a_copy_of_someone_elses_project_cannot_be_published(self):
+        self.share(individual=True)
+        copy_id = self.clone().data["id"]
+
+        response = self.client.patch(
+            f"{PROJECTS_URL}{copy_id}/", {"is_published": True}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("is_published", response.data)
+
     def test_owner_duplicate_keeps_their_own_sources(self):
         document = self.make_document()
         self.project.files.add(document)

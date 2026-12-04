@@ -7,11 +7,16 @@ from rest_framework.response import Response
 from core.services.token_counting import measure_files
 from projects.api.serializers import (
     PersonalProjectSerializer,
+    PublishedProjectSerializer,
     SourceSizeRequestSerializer,
     SourceSizeSerializer,
 )
 from projects.models import PersonalProject
-from projects.services.project_cloning_service import clone_project, cloneable_project
+from projects.services.project_cloning_service import (
+    clone_project,
+    cloneable_project,
+    published_projects,
+)
 from projects.services.project_service import (
     delete_project,
     full_files_token_budget,
@@ -59,9 +64,16 @@ class PersonalProjectViewSet(viewsets.ModelViewSet):
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @action(detail=False, methods=["get"])
+    def published(self, request):
+        """Projects other people have opened to everyone."""
+        return Response(
+            PublishedProjectSerializer(published_projects(request.user), many=True).data
+        )
+
     @action(detail=True, methods=["post"])
     def clone(self, request, pk=None):
-        """Copy a project the user owns or was shared into their own account."""
+        """Copy an owned, shared or published project into the user's account."""
         try:
             source = cloneable_project(request.user, int(pk))
         except PersonalProject.DoesNotExist:

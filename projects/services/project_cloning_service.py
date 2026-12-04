@@ -1,7 +1,7 @@
 """Copy a project into an account: the owner duplicating it, or a recipient of a share."""
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils.translation import gettext as _
 
 from files.models import File
@@ -15,8 +15,18 @@ from workflows.constants import WorkflowKind
 from workflows.services.workflow_cloning_service import WorkflowCloningService
 
 
+def published_projects(user) -> QuerySet:
+    """Projects other people have opened to everyone, newest first."""
+    return (
+        PersonalProject.active_objects.filter(is_published=True)
+        .exclude(user=user)
+        .select_related("user")
+        .order_by("-updated_at")
+    )
+
+
 def cloneable_project(user, project_id: int) -> PersonalProject:
-    """The project if `user` owns it or holds a live share of it."""
+    """The project if `user` owns it, was shared it, or it is published."""
     project = (
         PersonalProject.active_objects.select_related("user", "prompt")
         .filter(pk=project_id)
@@ -24,6 +34,7 @@ def cloneable_project(user, project_id: int) -> PersonalProject:
     )
     if project is None or not (
         project.user_id == user.id
+        or project.is_published
         or SharingService.can_access(user, "project", project_id)
     ):
         raise PersonalProject.DoesNotExist

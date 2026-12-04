@@ -38,6 +38,10 @@ class PersonalProject(BaseModel):
             "someone else's project cannot be shared again."
         ),
     )
+    is_published = models.BooleanField(
+        default=False,
+        help_text=_("Everyone on the platform can find this project and copy it."),
+    )
     name = models.CharField(
         max_length=PROJECT_NAME_MAX_LENGTH, help_text=_("Display name.")
     )
