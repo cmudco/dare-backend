@@ -2,6 +2,7 @@ import json
 import logging
 import mimetypes
 import os
+from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -19,6 +20,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from billing.services import WalletService
 from common.permissions import IsOwner
 from conversations.models import Conversation
 from core.models import DareConfig
@@ -1415,6 +1417,34 @@ class InternalFileUploadView(APIView):
                 {"error": "No files uploaded"}, status=status.HTTP_400_BAD_REQUEST
             )
 
+        # What producing the file cost (a Socratic Bots voice session); charged
+        # to the user once the file is stored.
+        cost_usd = None
+        if request.data.get("cost_usd"):
+            try:
+                cost_usd = Decimal(request.data["cost_usd"])
+            except InvalidOperation:
+                return Response(
+                    {"error": "cost_usd must be a number"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not cost_usd.is_finite() or cost_usd < 0:
+                return Response(
+                    {"error": "cost_usd must be zero or more"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        try:
+            usage_tokens = {
+                field: int(request.data[field])
+                for field in ("input_tokens", "output_tokens")
+                if request.data.get(field) not in (None, "")
+            }
+        except ValueError:
+            return Response(
+                {"error": "input_tokens and output_tokens must be whole numbers"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         # Get optional parameters
         file_names = (
             request.data.getlist("names") if hasattr(request.data, "getlist") else []
@@ -1442,6 +1472,14 @@ class InternalFileUploadView(APIView):
                 f"Internal file upload: {len(file_instances)} file(s) "
                 f"uploaded for user {user_id}"
             )
+            if cost_usd:
+                WalletService.record_voice_usage(
+                    user,
+                    cost_usd,
+                    request.data.get("cost_description") or "Voice session",
+                    llm_name=request.data.get("model_name", "")[:255],
+                    **usage_tokens,
+                )
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
         except ValueError as e:

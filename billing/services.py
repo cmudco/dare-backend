@@ -456,6 +456,27 @@ class WalletService:
         return last + timedelta(days=policy.period_days)
 
     @staticmethod
+    def record_voice_usage(
+        user, amount, message, *, input_tokens=None, output_tokens=None, llm_name=""
+    ):
+        """Debit what a Socratic Bots voice session cost its agent's owner.
+
+        The session already happened, so it is recorded even past zero balance.
+        """
+        txn = Transaction(
+            user=user,
+            amount=amount,
+            type=TransactionTypeChoice.DEBIT,
+            source=TransactionSourceChoice.VOICE_USAGE,
+            message=message,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            llm_name=llm_name,
+        )
+        txn.save(force_insert=True, allow_overdraft=True)
+        return txn
+
+    @staticmethod
     def debit_wallet(
         user,
         amount,
