@@ -26,6 +26,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 from api_keys.models import UserProviderAPIKey
+from assessments.services.lock import gateway_key_allowed
 from billing import litellm_models_service
 from billing.constants import UserWalletPreferenceTypeChoice
 from billing.exceptions import BotModelUnavailable
@@ -252,7 +253,9 @@ def filter_for_active_wallet(user, base_qs) -> Tuple[List[Dict[str, Any]], Walle
         key = None
         if resolved.ref_id is not None:
             key = LiteLLMKey.objects.filter(pk=resolved.ref_id).first()
-        return _filter_for_litellm(key)
+        # A key the user's assessment does not allow leaves the DARE catalog.
+        if key is None or gateway_key_allowed(user, key):
+            return _filter_for_litellm(key)
 
     return _filter_for_dare(base_qs)
 

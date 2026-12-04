@@ -24,6 +24,7 @@ from django.utils.translation import gettext_lazy as _
 from djangorestframework_camel_case.util import camelize
 from redis.exceptions import RedisError
 
+from assessments.services.lock import gate_turn
 from billing.constants import LITELLM_SPEND_LIMIT_REACHED
 from billing.exceptions import BotModelUnavailable, PaymentRequiredError
 from conversations.api.serializers import ArtifactListSerializer
@@ -389,6 +390,9 @@ class MessageCoordinator:
             The AI message object if successful, None otherwise
         """
         try:
+            if await self._refused_by_assessment(message_data):
+                return None
+
             # A panel or council answers through its chairman: that is the
             # model the message is attributed to and pre-checked against.
             ensemble = await self._ensemble_for_turn(message_data)
@@ -516,6 +520,9 @@ class MessageCoordinator:
             The regenerated AI message object if successful, None otherwise
         """
         try:
+            if await self._refused_by_assessment(message_data):
+                return None
+
             # Get message_id from message_data
             message_id = message_data.get("message_id")
             if not message_id:
@@ -736,6 +743,20 @@ class MessageCoordinator:
             message_data["ensemble"] = None
             return None
         return ensemble
+
+    async def _refused_by_assessment(self, message_data: Dict[str, Any]) -> bool:
+        """Hold the turn to the user's running assessment; True when it may not run.
+
+        A turn that runs inside an assessment has ``message_data`` cut down in
+        place to what the assessment allows.
+        """
+        refusal = await database_sync_to_async(gate_turn)(
+            self.user, self.conversation, message_data
+        )
+        if refusal is None:
+            return False
+        await self.send_error(refusal.value, str(refusal.label))
+        return True
 
     async def _drop_disabled_sources(self, message_data: Dict[str, Any]) -> None:
         """Empty the turn's document sources when they are switched off.

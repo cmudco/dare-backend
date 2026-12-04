@@ -7,6 +7,7 @@ from django.core.validators import MinValueValidator
 from django.db import models, transaction
 from django.utils import timezone
 
+from assessments.services.lock import catalog_group
 from common.managers import ActiveObjectsManager
 from common.models import BaseModel, TimeStampMixin
 from core.fields import EncryptedCharField
@@ -185,10 +186,8 @@ class LLM(models.Model):
         queryset = cls.objects.filter(is_active=True)
         if user is None:
             return queryset
-        access_group = getattr(user, "access_code_group", None)
-        model_group = (
-            getattr(access_group, "model_group", None) if access_group else None
-        )
+        access_group = catalog_group(user)
+        model_group = access_group.model_group if access_group else None
         if not model_group or not model_group.is_active:
             return queryset
         return model_group.allowed_models.filter(is_active=True)
@@ -705,6 +704,17 @@ class Conversation(BaseModel):
         blank=True,
         related_name="conversations",
         help_text="Personal project this conversation is filed under, if any.",
+    )
+    assessment = models.ForeignKey(
+        "assessments.Assessment",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="conversations",
+        help_text=(
+            "Assessment this conversation was started in. Set once at creation: "
+            "it decides who else may read the chat and when it closes."
+        ),
     )
 
     # Sharing / publishing

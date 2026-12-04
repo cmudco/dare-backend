@@ -201,11 +201,14 @@ async def build_standard_messages(
     sandbox_file_names: List[str] = []
     read_file_names: List[str] = []
 
-    # A saved conversation prompt is the user's system prompt. MCP-specific
-    # instructions belong to each server's advertised instructions and tool
-    # descriptions, not in a DARE-wide prompt injected into every conversation.
+    # A saved conversation prompt is the user's system prompt, unless the server
+    # chose one for this turn. MCP-specific instructions belong to each server's
+    # advertised instructions and tool descriptions, not in a DARE-wide prompt
+    # injected into every conversation.
     with trace.stage("prompt") as stage:
-        prompt = await get_prompt(request.generation.prompt_id)
+        prompt = request.generation.system_prompt
+        if prompt is None:
+            prompt = await get_prompt(request.generation.prompt_id)
         prompt_chars = append_saved_system_prompt(messages, prompt)
         if prompt_chars:
             stage["chars"] = prompt_chars

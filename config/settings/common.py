@@ -85,6 +85,7 @@ LOCAL_APPS = [
     "knowledge_graph",
     "assistant",
     "release_notes",
+    "assessments",
 ]
 
 THIRD_PARTY_APPS = [
@@ -119,6 +120,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "allauth.account.middleware.AccountMiddleware",
+    "assessments.middleware.AssessmentLockMiddleware",
 ]
 
 ROOT_URLCONF = "dare.urls"

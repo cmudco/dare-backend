@@ -7,6 +7,7 @@ from django.contrib.admin.helpers import ActionForm
 from django.utils import timezone
 from datetime import timedelta
 
+from assessments.admin import AssessmentInline
 from users.models import User, AccessCodeGroup
 from billing.services import WalletService
 from billing.admin import (
@@ -88,7 +89,7 @@ class AccessCodeGroupAdmin(admin.ModelAdmin):
     readonly_fields = ('current_usage', 'provisioned_by', 'created_at', 'updated_at')
     list_editable = ('is_active',)
     raw_id_fields = ('group_owner',)
-    inlines = [GroupWalletInline, UserInline, LiteLLMCohortKeyInline]
+    inlines = [AssessmentInline, GroupWalletInline, UserInline, LiteLLMCohortKeyInline]
     
     class GroupCreditActionForm(ActionForm):
         amount = forms.DecimalField(

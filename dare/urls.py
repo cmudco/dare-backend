@@ -44,6 +44,7 @@ app_paths = [
     path("", include("knowledge_graph.urls", namespace="knowledge_graph")),
     path("", include("assistant.urls", namespace="assistant")),
     path("", include("release_notes.urls", namespace="release_notes")),
+    path("", include("assessments.urls", namespace="assessments")),
     path("", include("core.urls", namespace="core")),
 ]
 

@@ -15,10 +15,13 @@ from conversations.services.message_helpers.db_helpers import (
 
 
 class ModelRoutingScopeTests(SimpleTestCase):
+    @patch("conversations.models.catalog_group", return_value=None)
     @patch("conversations.services.message_helpers.db_helpers.LLM.objects")
-    def test_numeric_model_lookup_starts_from_active_catalog(self, llm_objects):
+    def test_numeric_model_lookup_starts_from_active_catalog(
+        self, llm_objects, _catalog_group
+    ):
         active_queryset = llm_objects.filter.return_value
-        user = SimpleNamespace(access_code_group=None)
+        user = SimpleNamespace()
 
         result = _visible_llms_for_user(user)
 
