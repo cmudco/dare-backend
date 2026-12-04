@@ -1,3 +1,4 @@
+from django.http import Http404
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -6,8 +7,15 @@ from rest_framework.response import Response
 from core.services.token_counting import measure_files
 from projects.api.serializers import (
     PersonalProjectSerializer,
+    PublishedProjectSerializer,
     SourceSizeRequestSerializer,
     SourceSizeSerializer,
+)
+from projects.models import PersonalProject
+from projects.services.project_cloning_service import (
+    clone_project,
+    cloneable_project,
+    published_projects,
 )
 from projects.services.project_service import (
     delete_project,
@@ -28,6 +36,7 @@ class PersonalProjectViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
     pagination_class = None
+    lookup_value_regex = r"\d+"
 
     def get_queryset(self):
         return owned_projects(self.request.user)
@@ -54,6 +63,23 @@ class PersonalProjectViewSet(viewsets.ModelViewSet):
             delete_conversations=query.validated_data["delete_conversations"],
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=False, methods=["get"])
+    def published(self, request):
+        """Projects other people have opened to everyone."""
+        return Response(
+            PublishedProjectSerializer(published_projects(request.user), many=True).data
+        )
+
+    @action(detail=True, methods=["post"])
+    def clone(self, request, pk=None):
+        """Copy an owned, shared or published project into the user's account."""
+        try:
+            source = cloneable_project(request.user, int(pk))
+        except PersonalProject.DoesNotExist:
+            raise Http404
+        project = clone_project(source, request.user)
+        return Response(self._reloaded(project.pk), status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=["post"], url_path="source-size")
     def source_size(self, request):

@@ -80,6 +80,7 @@ class PersonalProjectSerializer(serializers.ModelSerializer):
     )
     conversation_count = serializers.IntegerField(read_only=True)
     last_activity_at = serializers.DateTimeField(read_only=True)
+    is_forked = serializers.SerializerMethodField()
 
     class Meta:
         model = PersonalProject
@@ -102,6 +103,8 @@ class PersonalProjectSerializer(serializers.ModelSerializer):
             "workflow_ids",
             "conversation_count",
             "last_activity_at",
+            "is_forked",
+            "is_published",
             "created_at",
             "updated_at",
         ]
@@ -128,6 +131,9 @@ class PersonalProjectSerializer(serializers.ModelSerializer):
             )
         )
 
+    def get_is_forked(self, obj: PersonalProject) -> bool:
+        return obj.forked_from_user_id is not None
+
     def validate_default_model_ref(self, value):
         """Resolve the picker id into the project's default-model columns."""
         try:
@@ -139,6 +145,13 @@ class PersonalProjectSerializer(serializers.ModelSerializer):
             "default_litellm_key": choice.litellm_key,
             "default_litellm_model_name": choice.litellm_model_name,
         }
+
+    def validate_is_published(self, value: bool) -> bool:
+        if value and self.instance and self.instance.forked_from_user_id:
+            raise serializers.ValidationError(
+                _("A copy of someone else's project cannot be shared again.")
+            )
+        return value
 
     def validate(self, attrs):
         attrs.update(attrs.pop("default_model_ref", {}))
@@ -229,3 +242,14 @@ class SourceSizeSerializer(serializers.Serializer):
     token_limit = serializers.IntegerField()
     fits_full_files = serializers.BooleanField()
     estimated = serializers.BooleanField()
+
+
+class PublishedProjectSerializer(serializers.ModelSerializer):
+    """A project someone opened to everyone, as offered for copying."""
+
+    owner_email = serializers.CharField(source="user.email", read_only=True)
+
+    class Meta:
+        model = PersonalProject
+        fields = ["id", "name", "icon", "description", "owner_email", "updated_at"]
+        read_only_fields = fields

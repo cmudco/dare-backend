@@ -59,6 +59,7 @@ from ..services.document_reprocessing_service import (
     ReprocessingQueueError,
     ReprocessingUnavailable,
 )
+from ..services.file_copy_service import copy_file_to_user, read_file_bytes
 from ..services.library_service import (
     LibraryItemNotFound,
     add_tags_to_files,
@@ -1027,10 +1028,6 @@ class FileViewSet(viewsets.ModelViewSet):
         source_file set to the original for lineage tracking.
         Re-enqueues embedding processing for the copy.
         """
-        from django.core.files.base import ContentFile
-
-        from files.tasks import process_file_embeddings
-
         if request.user.storage_backend != StorageBackendChoice.SYFTBOX:
             return Response(
                 {"error": "Only users with SyftBox storage can import shared files."},
@@ -1075,9 +1072,7 @@ class FileViewSet(viewsets.ModelViewSet):
                 )
                 file_bytes = SyftBoxFileService().download(access_token, syftbox_key)
             else:
-                original.file.open("rb")
-                file_bytes = original.file.read()
-                original.file.close()
+                file_bytes = read_file_bytes(original)
         except Exception as e:
             logger.error(f"Failed to read source file {original.id}: {e}")
             return Response(
@@ -1085,24 +1080,8 @@ class FileViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
-        original_filename = os.path.basename(original.file.name)
-
-        new_file = File(
-            user=request.user,
-            name=original.name,
-            file_type=original.file_type,
-            storage_backend=StorageBackendChoice.SYFTBOX,
-            source_file=original,
-            processing_mode=original.processing_mode,
-            is_media=original.is_media,
-            media_type=original.media_type,
-            status=FileStatus.PROCESSING,
-        )
-
         try:
-            new_file.file.save(original_filename, ContentFile(file_bytes), save=False)
-            new_file.size = len(file_bytes)
-            new_file.save()
+            new_file = copy_file_to_user(original, request.user, file_bytes)
         except Exception as e:
             logger.error(
                 f"Failed to save imported file for user {request.user.id}: {e}"
@@ -1111,14 +1090,6 @@ class FileViewSet(viewsets.ModelViewSet):
                 {"error": "Failed to save file to your storage."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
-
-        if new_file.is_media:
-            new_file.status = FileStatus.PROCESSED
-            new_file.save(update_fields=["status"])
-        else:
-            job = enqueue(process_file_embeddings, new_file.id)
-            new_file.job_id = job.id
-            new_file.save(update_fields=["job_id"])
 
         new_file.is_shared_by_me = False
         new_file.is_shared_publicly = False

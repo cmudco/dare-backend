@@ -17,6 +17,7 @@ from libraries.models import UserLibraryAccess
 from projects.constants import ProjectMemoryScope, ProjectSourceMode
 from projects.models import PersonalProject
 from prompts.services.prompt_service import PromptService, PromptServiceError
+from sharing.services.sharing_service import SharingService
 
 _LIVE_CHATS = Q(conversations__is_active=True, conversations__is_deleted=False)
 
@@ -194,6 +195,7 @@ def delete_project(project: PersonalProject, *, delete_conversations: bool) -> i
         if delete_conversations:
             for conversation in chats:
                 conversation.delete()
+        SharingService.forget_item("project", project.pk)
         project.delete()
     return affected
 
