@@ -75,6 +75,9 @@ class FileStatus(models.IntegerChoices):
     # text to embed. Distinct from FAILED (nothing went wrong) and from
     # PROCESSED (the file cannot answer questions yet).
     NEEDS_OCR = 3, "Needs OCR"
+    # Saved with flat text for full-file reading and never indexed;
+    # reprocessing it builds the search index.
+    STORED = 4, "Stored"
 
 
 class DocumentOcrStatus(models.TextChoices):

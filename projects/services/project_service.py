@@ -12,6 +12,7 @@ from conversations.constants import DEFAULT_MAX_INPUT_TOKENS
 from conversations.models import LLM, Conversation
 from core.services.model_ref import model_ref
 from core.services.token_counting import measure_files
+from files.constants import FileStatus
 from files.models import File
 from libraries.models import UserLibraryAccess
 from projects.constants import ProjectMemoryScope, ProjectSourceMode
@@ -117,8 +118,18 @@ def start_chat_in_project(conversation: Conversation) -> None:
         conversation.selected_file_ids = list(sources.file_ids)
         conversation.selected_embedding_ids = []
     else:
-        conversation.selected_file_ids = []
-        conversation.selected_embedding_ids = list(sources.file_ids)
+        # A document dropped into a chat has no search index: read it in full.
+        unindexed = set(
+            _document_files(project.user)
+            .filter(id__in=sources.file_ids, status=FileStatus.STORED)
+            .values_list("id", flat=True)
+        )
+        conversation.selected_file_ids = [
+            file_id for file_id in sources.file_ids if file_id in unindexed
+        ]
+        conversation.selected_embedding_ids = [
+            file_id for file_id in sources.file_ids if file_id not in unindexed
+        ]
     conversation.selected_library_ids = list(sources.library_ids)
     if project.prompt_id:
         conversation.prompt_id = project.prompt_id

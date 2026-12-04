@@ -35,5 +35,5 @@ class ProjectMemoryScope(models.TextChoices):
 class ProjectSourceMode(models.TextChoices):
     """How new project chats use the project's files and folders."""
 
-    SEARCH = "search", _("Search relevant passages")
-    FULL = "full", _("Read full files")
+    SEARCH = "search", _("Embedding search")
+    FULL = "full", _("Full files")

@@ -47,6 +47,10 @@ from conversations.models import (
     Snippet,
 )
 from conversations.services.artifact_service import open_snippet_artifact
+from conversations.services.chat_attachment_service import (
+    InvalidChatAttachment,
+    attach_chat_files,
+)
 from conversations.services.conversation_preference_service import (
     ConversationPreferenceError,
     ConversationPreferenceService,
@@ -76,6 +80,7 @@ from dare_tools.services.artifact_pdf_generator import (
     generate_pptx_pdf_bytes,
 )
 from dare_tools.services.pptx_generator import generate_pptx_bytes
+from feature_flags.permissions import IsRagEnabled
 from projects.services.project_service import start_chat_in_project
 from sharing.services.sharing_service import SharingService
 from users.constants import AuthSourceChoice
@@ -86,6 +91,8 @@ from .serializers import (
     ArtifactCheckpointSerializer,
     ArtifactListSerializer,
     ArtifactSerializer,
+    ChatAttachmentRequestSerializer,
+    ChatAttachmentResponseSerializer,
     ConversationSerializer,
     ConversationSummarySerializer,
     FeedbackSerializer,
@@ -483,6 +490,31 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
         return Response(
             self.get_serializer(self.get_queryset().get(pk=conversation.pk)).data
         )
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="files",
+        permission_classes=[IsAuthenticated, IsRagEnabled],
+    )
+    def attach_files(self, request, conversation_id=None):
+        """Store dropped documents unindexed and read them in full in this chat."""
+        conversation = get_object_or_404(
+            Conversation.active_objects,
+            conversation_id=conversation_id,
+            user=request.user,
+        )
+        payload = ChatAttachmentRequestSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        try:
+            files = attach_chat_files(conversation, payload.validated_data["files"])
+        except InvalidChatAttachment as error:
+            return Response({"error": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        response = ChatAttachmentResponseSerializer(
+            {"files": files, "selected_file_ids": conversation.selected_file_ids},
+            context=self.get_serializer_context(),
+        )
+        return Response(response.data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["get"], url_path="messages")
     def list_messages(self, request, conversation_id=None):
