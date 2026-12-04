@@ -20,6 +20,8 @@ import socketio
 from asgiref.sync import sync_to_async
 from djangorestframework_camel_case.util import camelize
 
+from assessments.constants import ASSESSMENT_LOCKED_MESSAGE
+from assessments.services.participation import running_assessment_for
 from assistant.api.serializers import (
     AssistantMessageSerializer,
     AssistantSendSerializer,
@@ -66,6 +68,8 @@ class AssistantNamespace(socketio.AsyncNamespace):
         user = self.users.get(sid)
         if user is None:
             return {"error": "Not authenticated"}
+        if await sync_to_async(running_assessment_for)(user):
+            return {"error": str(ASSESSMENT_LOCKED_MESSAGE)}
         if sid in self.tasks and not self.tasks[sid].done():
             return {"error": "The assistant is still answering."}
         serializer = AssistantSendSerializer(

@@ -16,6 +16,8 @@ class GenerationConfig:
         effort: Optional model effort override for effort-capable models
         max_tokens: Maximum tokens in response
         prompt_id: Custom prompt template ID
+        system_prompt: Server-chosen system prompt; when set (even empty) the
+            saved prompt behind ``prompt_id`` is not used
         web_search_enabled: Enable web search tool
         web_fetch_enabled: Enable Claude web fetch for explicit URLs/PDFs
         code_sandbox_enabled: Let OpenAI or Claude run Python on the full-text files
@@ -31,6 +33,7 @@ class GenerationConfig:
     effort: Optional[str] = None
     max_tokens: int = 8000
     prompt_id: Optional[str] = None
+    system_prompt: Optional[str] = None
     web_search_enabled: bool = False
     web_fetch_enabled: bool = False
     code_sandbox_enabled: bool = False

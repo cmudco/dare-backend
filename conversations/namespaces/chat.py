@@ -21,6 +21,7 @@ from asgiref.sync import sync_to_async
 from core.utils.db import db_reconnect_on_stale
 import socketio
 
+from assessments.services.lock import write_refusal
 from conversations.socket_server import sio
 from conversations.models import Conversation, Artifact
 from conversations.constants import (
@@ -517,8 +518,12 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
             
-            # Edit message through conversation service
             conversation = coordinator.conversation
+            refusal = await sync_to_async(write_refusal)(coordinator.user, conversation)
+            if refusal:
+                return {'error': str(refusal.label), 'code': refusal.value}
+
+            # Edit message through conversation service
             updated_message = await coordinator.conversation_service.edit_message(
                 message_id, new_content, conversation
             )

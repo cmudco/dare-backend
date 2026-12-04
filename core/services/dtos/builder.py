@@ -190,6 +190,7 @@ class LLMQueryRequestBuilder:
             effort=message_data.get("effort"),
             max_tokens=max_tokens,
             prompt_id=message_data.get("prompt_id"),
+            system_prompt=message_data.get("system_prompt"),
             web_search_enabled=message_data.get("web_search_enabled", False),
             web_fetch_enabled=message_data.get("web_fetch_enabled", False),
             code_sandbox_enabled=message_data.get("code_sandbox_enabled", False),

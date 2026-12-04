@@ -119,6 +119,50 @@ answers with the socket error `spend_limit_reached`; other paths raise
 call is sent with the OpenAI `user` field set to `dare-user-<id>`, so the
 gateway can attribute spend per DARE user.
 
+## Assessment mode
+
+An assessment is a timed session on an access code group. While it runs, each
+student's account is locked to it: only assessment chats are listed, every turn
+uses the instructor's prompt, and the instructor can read the record. The code
+lives in the `assessments` app.
+
+Student endpoints:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/assessments/mine/` | `serverTime`, the `running` assessment (or `null`) and the `upcoming` ones. The master prompt is never returned. |
+| `POST /api/assessments/join/` | `{accessCode}` enrolls the signed-in user. A refusal answers 400 with `detail` and `code` (`no_assessment`, `ended`, `owner`, `unavailable`). |
+
+Owner endpoints, keyed by the access code group's id and limited to groups the
+signed-in user owns:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/assessments/owned/` | Owned groups with their assessment settings, or `null`. |
+| `PUT /api/assessments/owned/{groupId}/` | Create or replace the settings: `isActive`, `title`, `startsAt`, `endsAt`, `masterPrompt`, `studentNote`, `allowedFeatures`. |
+| `GET /api/assessments/owned/{groupId}/participants/` | Each student with `conversationCount`, `messageCount` and `lastMessageAt`. |
+| `GET /api/assessments/owned/{groupId}/transcript/?student={userId}` | The record as flat message rows, for one student or everyone. |
+| `GET /api/assessments/owned/{groupId}/export/` | The whole record as CSV. |
+
+`allowedFeatures` takes `web_search`, `artifacts` and `image_generation`.
+Everything else stays locked.
+
+While an assessment runs for a user:
+
+- A request to any route outside the list in `assessments/domain/routes.py`
+  answers 403 with `{"detail": ..., "code": "assessment_locked"}`. A new route
+  is locked until it is added to that list.
+- `GET /api/conversations/` and the message endpoints return only chats made
+  inside the assessment. A chat's `assessment` field holds its assessment's id.
+- `GET /api/feature-flags/me/` reports every flag off except those listed in
+  `assessments/domain/flags.py` and the flags of allowed features.
+- The model catalog follows the assessment group's model group.
+- Deleting an assessment chat or message is a soft delete, and message text
+  cannot be rewritten over REST, so the record stays complete.
+
+A group has one assessment. Changing its dates reopens the same assessment
+with the chats already made in it.
+
 ## Document reprocessing and vision model selection
 
 `POST /api/files/{id}/reprocess/` accepts these camelCase JSON fields:

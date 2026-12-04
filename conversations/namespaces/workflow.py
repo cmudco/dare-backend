@@ -23,6 +23,8 @@ from workflows.services.workflow_coordinator import WorkflowCoordinator
 from asgiref.sync import sync_to_async
 from core.utils.db import db_reconnect_on_stale
 from users.models import User
+from assessments.constants import ASSESSMENT_LOCKED_CODE, ASSESSMENT_LOCKED_MESSAGE
+from assessments.services.participation import running_assessment_for
 from users.sso import user_for_access_token
 
 
@@ -67,6 +69,11 @@ class WorkflowNamespace(socketio.AsyncNamespace):
                 if not active:
                     await sio.disconnect(args[0], namespace=self.namespace)
                     return {'error': 'Account inactive or unavailable'}
+                if await sync_to_async(running_assessment_for)(session['user']):
+                    return {
+                        'error': str(ASSESSMENT_LOCKED_MESSAGE),
+                        'code': ASSESSMENT_LOCKED_CODE,
+                    }
         return await super().trigger_event(event, *args)
 
     async def on_connect(self, sid: str, environ: dict, auth: Optional[dict] = None):
