@@ -11,6 +11,7 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from api_keys.constants import BillingModeChoice
+from assessments.services.lock import assessment_group_id
 from billing.caps import SpendLimit
 from billing.constants import (
     LITELLM_SPEND_LIMIT_REACHED,
@@ -238,21 +239,29 @@ class WalletService:
         )
 
     @staticmethod
-    def get_litellm_spend_limit(user) -> Optional[SpendLimit]:
-        """The member's spend limit on their group's LiteLLM keys, or None.
+    def get_litellm_spend_limit(user, group=None) -> Optional[SpendLimit]:
+        """The user's spend limit on a group's LiteLLM keys, or None.
 
-        The limit is the user override, else the group's per-member limit.
-        Spend is summed across every key the group has been issued, so
-        rotating the key does not hand members a fresh allowance.
+        ``group`` defaults to the user's own, where the limit is the user
+        override, else the group's per-member limit. A student sitting another
+        group's assessment is held to that group's per-member limit. Spend is
+        summed across every key the group has been issued, so rotating the key
+        does not hand anyone a fresh allowance.
         """
-        group = getattr(user, "access_code_group", None)
+        own_group = getattr(user, "access_code_group", None)
+        group = group or own_group
         # The owner runs the course; the per-member limit is for members.
         if group is None or group.group_owner_id == user.pk:
             return None
         group_id = group.pk
 
-        override = WalletService._override_for(user)
-        group_wallet = WalletService.get_group_wallet_for_user(user)
+        if own_group is not None and own_group.pk == group_id:
+            override = WalletService._override_for(user)
+            group_wallet = WalletService.get_group_wallet_for_user(user)
+        else:
+            # An override is set by the user's own group and stays there.
+            override = None
+            group_wallet = GroupWallet.objects.filter(group=group).first()
         if override is not None and override.litellm_cap is not None:
             limit, source = override.litellm_cap, PolicySourceChoice.USER
         elif group_wallet is not None and group_wallet.litellm_member_cap is not None:
@@ -274,11 +283,11 @@ class WalletService:
 
     @staticmethod
     def assert_dispatch_allowed(user, wallet: "ResolvedWallet") -> None:
-        """Refuse a group-key dispatch once the member has used their limit.
+        """Refuse a group-key dispatch once the user has used their limit.
 
         Only a group-issued key carries a group, and the limit applies to that
-        group's members; a user's own key, and an owner's use of their own
-        group's key, are theirs to spend.
+        group's members and to students sitting its assessment; a user's own
+        key, and an owner's use of their own group's key, are theirs to spend.
         """
         if wallet.type != UserWalletPreferenceTypeChoice.LITELLM or wallet.group is None:
             return
@@ -291,12 +300,13 @@ class WalletService:
             .prefetch_related(MEMBER_SPEND_PREFETCH)
             .get(pk=user.pk)
         )
-        if wallet.group.pk != member.access_code_group_id:
+        held_to = {member.access_code_group_id, assessment_group_id(member)}
+        if wallet.group.pk not in held_to:
             return
-        spend_limit = WalletService.get_litellm_spend_limit(member)
+        spend_limit = WalletService.get_litellm_spend_limit(member, wallet.group)
         if spend_limit is None or not spend_limit.is_reached:
             return
-        alert_owner_limit_reached(member.access_code_group, member, spend_limit)
+        alert_owner_limit_reached(wallet.group, member, spend_limit)
         raise PaymentRequiredError(
             _(
                 "You have used your ${limit} allowance on your group's AI gateway. "

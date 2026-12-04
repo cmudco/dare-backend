@@ -1,14 +1,23 @@
 """What a running assessment closes, scopes and rewrites for its student."""
 
 from datetime import timedelta
+from decimal import Decimal
+
+from django.utils import timezone
 
 from assessments.constants import ASSESSMENT_LOCKED_CODE, AssessmentFeature, TurnRefusal
 from assessments.services.lock import gate_turn, write_refusal
 from assessments.tests.base import AssessmentTestCase
-from billing.constants import LiteLLMKeySourceChoice
-from billing.models import LiteLLMKey
+from billing.constants import (
+    LITELLM_SPEND_LIMIT_REACHED,
+    LiteLLMKeySourceChoice,
+    UserWalletPreferenceTypeChoice,
+)
+from billing.exceptions import PaymentRequiredError
+from billing.models import GroupWallet, LiteLLMKey, LiteLLMSpend, UserWalletPreference
 from conversations.models import LLM, Conversation, Message, ModelGroup
 from conversations.services.message_helpers.db_helpers import _resolve_litellm_ref
+from core.services.api_key_service import get_dispatch_credentials_for_user_sync
 from feature_flags.models import FeatureFlag
 
 CONVERSATIONS_URL = "/api/conversations/"
@@ -203,6 +212,63 @@ class ModelCatalogTests(AssessmentTestCase):
 
         self.assertIsNone(_resolve_litellm_ref(personal.pk, "m", self.member))
         self.assertIsNotNone(_resolve_litellm_ref(cohort.pk, "m", self.member))
+
+
+class GuestGatewayKeyTests(AssessmentTestCase):
+    """A student who joined by code runs the assessment on its group's gateway key."""
+
+    def setUp(self):
+        FeatureFlag.objects.update_or_create(
+            key="enable_litellm_wallet", defaults={"default_enabled": True}
+        )
+        GroupWallet.objects.create(group=self.group, litellm_member_cap=Decimal("15"))
+        self.key = LiteLLMKey.objects.create(
+            source=LiteLLMKeySourceChoice.ADMIN_GROUP,
+            source_group=self.group,
+            created_by=self.owner,
+            label="Course",
+            base_url="https://gateway.example.com",
+            api_key="sk-course",
+        )
+        self.assessment = self.make_assessment()
+        self.enroll(self.assessment, self.outsider)
+
+    def spend(self, amount):
+        LiteLLMSpend.objects.create(
+            user=self.outsider,
+            litellm_key=self.key,
+            total_reference_amount=Decimal(amount),
+            call_count=1,
+        )
+
+    def test_key_is_theirs_only_while_the_assessment_runs(self):
+        self.assertIsNotNone(_resolve_litellm_ref(self.key.pk, "m", self.outsider))
+
+        self.assessment.ends_at = timezone.now() - timedelta(minutes=1)
+        self.assessment.save(update_fields=["ends_at"])
+
+        self.assertIsNone(_resolve_litellm_ref(self.key.pk, "m", self.outsider))
+
+    def test_wallet_list_offers_the_key_with_the_groups_allowance(self):
+        self.spend("4")
+
+        wallets = self.client_for(self.outsider).get("/api/billing/wallets/").json()
+        row = next(w for w in wallets["wallets"] if w.get("refId") == str(self.key.pk))
+
+        self.assertEqual(Decimal(row["status"]["spendLimit"]["limit"]), Decimal("15"))
+        self.assertEqual(Decimal(row["status"]["spendLimit"]["used"]), Decimal("4"))
+
+    def test_guest_is_refused_once_the_groups_allowance_is_used(self):
+        pref = UserWalletPreference.get_or_create_for(self.outsider)
+        pref.active_wallet_type = UserWalletPreferenceTypeChoice.LITELLM
+        pref.active_wallet_ref_id = str(self.key.pk)
+        pref.save()
+        self.spend("15")
+
+        with self.assertRaises(PaymentRequiredError) as caught:
+            get_dispatch_credentials_for_user_sync("custom", self.outsider)
+
+        self.assertEqual(caught.exception.code, LITELLM_SPEND_LIMIT_REACHED)
 
 
 class TurnGateTests(AssessmentTestCase):

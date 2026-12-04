@@ -163,6 +163,9 @@ While an assessment runs for a user:
 - `GET /api/feature-flags/me/` reports every flag off except those listed in
   `assessments/domain/flags.py` and the flags of allowed features.
 - The model catalog follows the assessment group's model group.
+- Only the assessment group's LiteLLM key can route a chat. A student who
+  joined by code sees that key in `GET /api/billing/wallets/` for the length of
+  the assessment and is held to the group's per-member limit on it.
 - Deleting an assessment chat or message is a soft delete, and message text
   cannot be rewritten over REST, so the record stays complete.
 

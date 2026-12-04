@@ -49,6 +49,12 @@ def catalog_group(user):
     return running.group if running else user.access_code_group
 
 
+def assessment_group_id(user) -> Optional[int]:
+    """The group whose assessment the user is sitting right now, if any."""
+    running = running_assessment_for(user)
+    return running.group_id if running else None
+
+
 def gateway_key_allowed(user, key) -> bool:
     """During an assessment only its own group's gateway key may route a chat."""
     running = running_assessment_for(user)
