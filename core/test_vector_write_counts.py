@@ -1,12 +1,12 @@
 from unittest.mock import Mock
 
-from django.test import SimpleTestCase
+from django.test import TestCase
 
 from core.helpers.weaviate import WeaviateClient
 from core.services.document_processor import DocumentProcessor
 
 
-class VectorWriteCountTests(SimpleTestCase):
+class VectorWriteCountTests(TestCase):
     def test_success_returns_number_of_acknowledged_vectors(self):
         processor = object.__new__(DocumentProcessor)
         processor.vector_service = Mock()

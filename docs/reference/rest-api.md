@@ -119,6 +119,59 @@ answers with the socket error `spend_limit_reached`; other paths raise
 call is sent with the OpenAI `user` field set to `dare-user-<id>`, so the
 gateway can attribute spend per DARE user.
 
+## Assessment mode
+
+An assessment is a timed session on an access code group. While it runs, each
+student's account is locked to it: only assessment chats are listed, every turn
+uses the instructor's prompt, and the instructor can read the record. The code
+lives in the `assessments` app.
+
+Student endpoints:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/assessments/mine/` | `serverTime`, the `running` assessment (or `null`) and the `upcoming` ones. The master prompt is never returned. |
+| `POST /api/assessments/join/` | `{accessCode}` enrolls the signed-in user. A refusal answers 400 with `detail` and `code` (`no_assessment`, `ended`, `owner`, `unavailable`). |
+
+Owner endpoints, keyed by the access code group's id and limited to groups the
+signed-in user owns:
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/assessments/owned/` | Owned groups with their assessment settings, or `null`. |
+| `PUT /api/assessments/owned/{groupId}/` | Create or replace the settings: `isActive`, `title`, `startsAt`, `endsAt`, `masterPrompt`, `savedPrompt`, `studentNote`, `allowedFeatures`. |
+| `GET /api/assessments/owned/{groupId}/participants/` | Each student with `conversationCount`, `messageCount` and `lastMessageAt`. |
+| `GET /api/assessments/owned/{groupId}/transcript/?student={userId}` | The record as flat message rows, for one student or everyone. |
+| `GET /api/assessments/owned/{groupId}/export/` | The whole record as CSV. |
+
+`allowedFeatures` takes `web_search`, `artifacts` and `image_generation`.
+Everything else stays locked.
+
+The master prompt is written or picked. `savedPrompt` is `null` for a written
+prompt, or the id of one of the owner's saved prompts; the server then copies
+that prompt's text into `masterPrompt` and returns its name as
+`savedPromptTitle`. Chats always run under `masterPrompt`, so editing or
+deleting the saved prompt later does not change a saved assessment.
+
+While an assessment runs for a user:
+
+- A request to any route outside the list in `assessments/domain/routes.py`
+  answers 403 with `{"detail": ..., "code": "assessment_locked"}`. A new route
+  is locked until it is added to that list.
+- `GET /api/conversations/` and the message endpoints return only chats made
+  inside the assessment. A chat's `assessment` field holds its assessment's id.
+- `GET /api/feature-flags/me/` reports every flag off except those listed in
+  `assessments/domain/flags.py` and the flags of allowed features.
+- The model catalog follows the assessment group's model group.
+- Only the assessment group's LiteLLM key can route a chat. A student who
+  joined by code sees that key in `GET /api/billing/wallets/` for the length of
+  the assessment and is held to the group's per-member limit on it.
+- Deleting an assessment chat or message is a soft delete, and message text
+  cannot be rewritten over REST, so the record stays complete.
+
+A group has one assessment. Changing its dates reopens the same assessment
+with the chats already made in it.
+
 ## Document reprocessing and vision model selection
 
 `POST /api/files/{id}/reprocess/` accepts these camelCase JSON fields:
@@ -239,3 +292,37 @@ was retained. Scanned documents may pause for the existing OCR approval workflow
 
 The existing conversation tool-call activity and retrieval trace expose actual
 retrieval steps and sources. This feature adds no agentic whole-file-context tool.
+
+## Signup and access requests
+
+`POST /users/api/access-requests/` is public and accepts `name`, `email` and optional
+`reason`. It returns HTTP 202 with `detail` for both new and duplicate/existing-user
+requests, without issuing credentials. Disabled or invalid request configuration
+returns 503; invalid input returns 400. Registration and Request Access share a
+per-client throttle while approval is enabled (default 300 attempts/hour),
+returning 429 when exhausted. With the policy off, registration keeps upstream's
+existing throttle.
+
+`POST /users/api/dj-rest-auth/registration/` accepts an optional `accessCode` in
+addition to the normal name, email and password fields. A valid invitation retains
+the code path. With review enabled, an omitted/blank code creates an inactive
+ordinary account awaiting review. When the policy is absent or disabled, code-free
+registration retains upstream behavior. Invalid supplied codes never fall back to
+code-free registration. While review is enabled, both paths require mandatory
+email verification. Success
+is HTTP 201 with `detail`, `approvalRequired` and `emailDeliveryConfigured`; it does
+not authenticate the user. Delivery configuration does not establish successful
+submission or inbox delivery. Resend responses retain the same configuration flag.
+
+Verification responses include `approvalRequired` while administrator review is
+pending. Tokens are issued only for active accounts, retaining the shared identity
+claims. Approval and verification can occur in either order. See
+[signup administration](../how-to/administer-dare.md#signup-and-approval) for
+permissions, decision changes, notifications and deployment settings.
+
+### Public signup options
+
+`GET /users/api/signup-options/` requires no authentication and returns
+`{"approvalSignupEnabled": true}` only when the review policy is configured,
+enabled and mandatory verification is active. Otherwise it returns `false`.
+No reviewer identities, email addresses or internal configuration are exposed.

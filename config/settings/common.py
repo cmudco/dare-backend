@@ -12,6 +12,9 @@ https://docs.djangoproject.com/en/5.1/ref/settings/
 
 import os
 from datetime import timedelta
+from importlib.util import find_spec
+
+from django.core.exceptions import ImproperlyConfigured
 
 from config import env
 from config.email import EMAIL_BACKENDS, resolve_email_provider
@@ -79,8 +82,10 @@ LOCAL_APPS = [
     "research",
     "libraries",
     "projects",
+    "knowledge_graph",
     "assistant",
     "release_notes",
+    "assessments",
 ]
 
 THIRD_PARTY_APPS = [
@@ -90,14 +95,19 @@ THIRD_PARTY_APPS = [
     "allauth",
     "allauth.account",
     "allauth.socialaccount",
+    "allauth.socialaccount.providers.openid_connect",
     "dj_rest_auth",
     "dj_rest_auth.registration",
     "channels",
     "django_rq",
     "drf_spectacular",
-    "syftbox_connect",
     "rest_framework_simplejwt.token_blacklist",
 ]
+
+# syftbox-connect is an optional private package (requirements/syftbox.txt).
+SYFTBOX_INSTALLED = find_spec("syftbox_connect") is not None
+if SYFTBOX_INSTALLED:
+    THIRD_PARTY_APPS.append("syftbox_connect")
 
 INSTALLED_APPS = DJANGO_APPS + LOCAL_APPS + THIRD_PARTY_APPS
 
@@ -110,6 +120,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "allauth.account.middleware.AccountMiddleware",
+    "assessments.middleware.AssessmentLockMiddleware",
 ]
 
 ROOT_URLCONF = "dare.urls"
@@ -156,6 +167,13 @@ EMAIL_HOST_USER = env.EMAIL_HOST_USER
 EMAIL_HOST_PASSWORD = env.EMAIL_HOST_PASSWORD
 EMAIL_FROM = env.EMAIL_FROM
 DEFAULT_FROM_EMAIL = EMAIL_FROM
+EMAIL_REPLY_TO = env.EMAIL_REPLY_TO
+ACCESS_REQUEST_REVIEW_CC = [address.strip() for address in env.ACCESS_REQUEST_REVIEW_CC]
+# Explicit full origins only; empty keeps production signup HTTPS-only.
+ACCESS_REQUEST_ALLOWED_HTTP_ORIGINS = [
+    origin.strip().lower().rstrip("/")
+    for origin in env.ACCESS_REQUEST_ALLOWED_HTTP_ORIGINS
+]
 EMAIL_PORT = env.EMAIL_PORT
 EMAIL_USE_TLS = env.EMAIL_USE_TLS
 EMAIL_USE_SSL = env.EMAIL_USE_SSL
@@ -166,8 +184,15 @@ EMAIL_PROVIDER = resolve_email_provider(
 )
 EMAIL_BACKEND = EMAIL_BACKENDS[EMAIL_PROVIDER]
 EMAIL_DELIVERY_CONFIGURED = EMAIL_PROVIDER != "console"
+EMAIL_TIMEOUT = env.EMAIL_TIMEOUT
+ACCESS_REQUEST_THROTTLE_RATE = env.ACCESS_REQUEST_THROTTLE_RATE
+
+TRUSTED_PROXY_COUNT = env.TRUSTED_PROXY_COUNT
+if TRUSTED_PROXY_COUNT < 0:
+    raise ImproperlyConfigured("TRUSTED_PROXY_COUNT must be nonnegative.")
 
 REST_FRAMEWORK = {
+    "NUM_PROXIES": TRUSTED_PROXY_COUNT,
     "DEFAULT_RENDERER_CLASSES": (
         "djangorestframework_camel_case.render.CamelCaseJSONRenderer",
         "djangorestframework_camel_case.render.CamelCaseBrowsableAPIRenderer",
@@ -226,6 +251,38 @@ ACCOUNT_EMAIL_VERIFICATION = "mandatory"
 ACCOUNT_EMAIL_REQUIRED = True
 ACCOUNT_LOGIN_METHODS = {"email"}
 ACCOUNT_ADAPTER = "users.adapter.AccountAdapter"
+
+# OpenID Connect single sign-on. The identity provider is the deployment's own,
+# so an address it asserts needs no confirmation email and signs in the DARE
+# account that already has it.
+SOCIALACCOUNT_ADAPTER = "users.adapter.SocialAccountAdapter"
+SOCIALACCOUNT_LOGIN_ON_GET = True
+SOCIALACCOUNT_EMAIL_VERIFICATION = "none"
+SOCIALACCOUNT_EMAIL_AUTHENTICATION = True
+SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = True
+SOCIALACCOUNT_PROVIDERS = {
+    "openid_connect": {
+        "OAUTH_PKCE_ENABLED": True,
+        "SCOPE": env.OIDC_SCOPES,
+        "APPS": (
+            [
+                {
+                    "provider_id": env.OIDC_PROVIDER_ID,
+                    "name": env.OIDC_PROVIDER_NAME,
+                    "client_id": env.OIDC_CLIENT_ID,
+                    "secret": env.OIDC_CLIENT_SECRET,
+                    "settings": {"server_url": env.OIDC_SERVER_URL},
+                }
+            ]
+            if env.OIDC_SERVER_URL and env.OIDC_CLIENT_ID
+            else []
+        ),
+    }
+}
+# The redirect URI sent to the identity provider must match the registered one;
+# behind a TLS-terminating proxy the request itself looks like plain http.
+if (env.DARE_BACKEND_URL or "").startswith("https://"):
+    ACCOUNT_DEFAULT_HTTP_PROTOCOL = "https"
 
 # Signed with the key Research Tools also uses, and identified by email rather
 # than primary key, so a token from either product authenticates against both.

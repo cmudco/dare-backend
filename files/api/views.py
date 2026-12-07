@@ -31,19 +31,15 @@ from core.services.document_processor import DocumentProcessor
 from core.services.file_processor import FileProcessor
 from core.services.file_upload_service import FileUploadService
 from core.services.index_health import check_index_health
+from core.services.token_counting import measure_file_per_provider
 from core.services.vision_model_service import (
     VisionModelNotOffered,
     list_vision_models,
     resolve_vision_model,
     select_vision_model,
 )
-from core.storage.backends import SyftBoxStorage
 from core.storage.constants import StorageBackendChoice
-from core.storage.permission_service import SyftBoxPermissionService
-from syftbox.services.syftbox_file_service import SyftBoxFileService
-from syftbox.services.syftbox_permission_service import (
-    SyftBoxPermissionService as SyftBoxApiPermissionService,
-)
+from feature_flags.permissions import IsOcrEnabled, IsRagEnabled
 
 from ..constants import ALLOWED_FILES, FileStatus
 from ..models import DocumentChunk, File, FileShare, Folder, Tag
@@ -63,25 +59,26 @@ from ..services.document_reprocessing_service import (
     ReprocessingQueueError,
     ReprocessingUnavailable,
 )
-from ..services.trash_service import (
-    deleted_files,
-    move_to_trash,
-    purge_files,
-    restore_files,
-)
+from ..services.file_copy_service import copy_file_to_user, read_file_bytes
 from ..services.library_service import (
     LibraryItemNotFound,
     add_tags_to_files,
     remove_tags_from_files,
     search_file_contents,
 )
+from ..services.trash_service import (
+    deleted_files,
+    move_to_trash,
+    purge_files,
+    restore_files,
+)
 from .serializers import (
-    DeletedFileSerializer,
-    FileIdsSerializer,
     BulkTagSerializer,
     ContentMatchSerializer,
     ContentSearchQuerySerializer,
+    DeletedFileSerializer,
     DocumentOcrApprovalSerializer,
+    FileIdsSerializer,
     FileProcessingJourneySerializer,
     FileReprocessingSerializer,
     FileSerializer,
@@ -95,6 +92,15 @@ from .serializers import (
     VisionModelSelectionSerializer,
 )
 
+# Only reached for SyftBox-backed files, which cannot exist without the package.
+if settings.SYFTBOX_INSTALLED:
+    from core.storage.backends import SyftBoxStorage
+    from core.storage.permission_service import SyftBoxPermissionService
+    from syftbox.services.syftbox_file_service import SyftBoxFileService
+    from syftbox.services.syftbox_permission_service import (
+        SyftBoxPermissionService as SyftBoxApiPermissionService,
+    )
+
 logger = logging.getLogger(__name__)
 User = get_user_model()
 
@@ -107,6 +113,18 @@ class FileViewSet(viewsets.ModelViewSet):
     serializer_class = FileSerializer
     permission_classes = [IsAuthenticated, IsOwner]
     parser_classes = (MultiPartParser, FormParser, JSONParser)
+
+    # Actions that start document processing. Reading, serving and deleting
+    # stay open so existing files (chat images included) remain reachable.
+    PROCESSING_ACTIONS = ("create", "reprocess", "import_file", "approve_ocr")
+
+    def get_permissions(self):
+        permissions = super().get_permissions()
+        if self.action in self.PROCESSING_ACTIONS:
+            permissions.append(IsRagEnabled())
+        if self.action == "approve_ocr":
+            permissions.append(IsOcrEnabled())
+        return permissions
 
     def get_queryset(self):
         return (
@@ -282,6 +300,28 @@ class FileViewSet(viewsets.ModelViewSet):
                 {"error": "Internal server error"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
+
+    @action(detail=True, methods=["get"], url_path="tokens")
+    def tokens(self, request, pk=None):
+        """Tokens of this file on each provider, by that provider's tokenizer."""
+        file = self.get_object()
+        # Its text is being rewritten; a count now would outlive the new text.
+        if file.status == FileStatus.PROCESSING:
+            return Response(
+                {"detail": "This file is still processing."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(
+            [
+                {
+                    "provider": llm.provider,
+                    "model": llm.name,
+                    "tokens": size.estimated_tokens,
+                    "estimated": size.estimated,
+                }
+                for llm, size in measure_file_per_provider(file.pk)
+            ]
+        )
 
     @action(detail=False, methods=["post"], url_path="move")
     def move_files_to_folder(self, request):
@@ -988,10 +1028,6 @@ class FileViewSet(viewsets.ModelViewSet):
         source_file set to the original for lineage tracking.
         Re-enqueues embedding processing for the copy.
         """
-        from django.core.files.base import ContentFile
-
-        from files.tasks import process_file_embeddings
-
         if request.user.storage_backend != StorageBackendChoice.SYFTBOX:
             return Response(
                 {"error": "Only users with SyftBox storage can import shared files."},
@@ -1036,9 +1072,7 @@ class FileViewSet(viewsets.ModelViewSet):
                 )
                 file_bytes = SyftBoxFileService().download(access_token, syftbox_key)
             else:
-                original.file.open("rb")
-                file_bytes = original.file.read()
-                original.file.close()
+                file_bytes = read_file_bytes(original)
         except Exception as e:
             logger.error(f"Failed to read source file {original.id}: {e}")
             return Response(
@@ -1046,24 +1080,8 @@ class FileViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
-        original_filename = os.path.basename(original.file.name)
-
-        new_file = File(
-            user=request.user,
-            name=original.name,
-            file_type=original.file_type,
-            storage_backend=StorageBackendChoice.SYFTBOX,
-            source_file=original,
-            processing_mode=original.processing_mode,
-            is_media=original.is_media,
-            media_type=original.media_type,
-            status=FileStatus.PROCESSING,
-        )
-
         try:
-            new_file.file.save(original_filename, ContentFile(file_bytes), save=False)
-            new_file.size = len(file_bytes)
-            new_file.save()
+            new_file = copy_file_to_user(original, request.user, file_bytes)
         except Exception as e:
             logger.error(
                 f"Failed to save imported file for user {request.user.id}: {e}"
@@ -1072,14 +1090,6 @@ class FileViewSet(viewsets.ModelViewSet):
                 {"error": "Failed to save file to your storage."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
-
-        if new_file.is_media:
-            new_file.status = FileStatus.PROCESSED
-            new_file.save(update_fields=["status"])
-        else:
-            job = enqueue(process_file_embeddings, new_file.id)
-            new_file.job_id = job.id
-            new_file.save(update_fields=["job_id"])
 
         new_file.is_shared_by_me = False
         new_file.is_shared_publicly = False
@@ -1252,6 +1262,12 @@ class FolderViewSet(viewsets.ModelViewSet):
             )
             .order_by(Lower("name"))
         )
+
+    def get_permissions(self):
+        permissions = super().get_permissions()
+        if self.action == "create":
+            permissions.append(IsRagEnabled())
+        return permissions
 
     def create(self, request):
         """

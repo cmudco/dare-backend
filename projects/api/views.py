@@ -1,16 +1,25 @@
+from django.http import Http404
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from core.services.token_counting import measure_files
 from projects.api.serializers import (
     PersonalProjectSerializer,
+    PublishedProjectSerializer,
     SourceSizeRequestSerializer,
     SourceSizeSerializer,
 )
+from projects.models import PersonalProject
+from projects.services.project_cloning_service import (
+    clone_project,
+    cloneable_project,
+    published_projects,
+)
 from projects.services.project_service import (
     delete_project,
-    estimate_source_size,
+    full_files_token_budget,
     owned_projects,
     selected_source_files,
 )
@@ -27,6 +36,7 @@ class PersonalProjectViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
     pagination_class = None
+    lookup_value_regex = r"\d+"
 
     def get_queryset(self):
         return owned_projects(self.request.user)
@@ -54,6 +64,23 @@ class PersonalProjectViewSet(viewsets.ModelViewSet):
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    @action(detail=False, methods=["get"])
+    def published(self, request):
+        """Projects other people have opened to everyone."""
+        return Response(
+            PublishedProjectSerializer(published_projects(request.user), many=True).data
+        )
+
+    @action(detail=True, methods=["post"])
+    def clone(self, request, pk=None):
+        """Copy an owned, shared or published project into the user's account."""
+        try:
+            source = cloneable_project(request.user, int(pk))
+        except PersonalProject.DoesNotExist:
+            raise Http404
+        project = clone_project(source, request.user)
+        return Response(self._reloaded(project.pk), status=status.HTTP_201_CREATED)
+
     @action(detail=False, methods=["post"], url_path="source-size")
     def source_size(self, request):
         """Estimate the tokens of reading the given files and folders in full."""
@@ -66,7 +93,20 @@ class PersonalProjectViewSet(viewsets.ModelViewSet):
             [file.pk for file in query.validated_data["file_ids"]],
             [folder.pk for folder in query.validated_data["folder_ids"]],
         )
-        return Response(SourceSizeSerializer(estimate_source_size(files)).data)
+        llm = query.validated_data["model_ref"]
+        size = measure_files(files, llm)
+        token_budget = full_files_token_budget(llm)
+        return Response(
+            SourceSizeSerializer(
+                {
+                    "file_count": size.file_count,
+                    "estimated_tokens": size.estimated_tokens,
+                    "token_limit": token_budget,
+                    "fits_full_files": size.fits(token_budget),
+                    "estimated": size.estimated,
+                }
+            ).data
+        )
 
     def _reloaded(self, pk: int) -> dict:
         """Re-read through the annotated queryset so counts are in the payload."""

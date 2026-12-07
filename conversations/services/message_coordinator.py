@@ -18,10 +18,13 @@ import logging
 from typing import Any, Callable, Dict, List, Optional
 
 from channels.db import database_sync_to_async
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from djangorestframework_camel_case.util import camelize
+from redis.exceptions import RedisError
 
+from assessments.services.lock import gate_turn
 from billing.constants import LITELLM_SPEND_LIMIT_REACHED
 from billing.exceptions import BotModelUnavailable, PaymentRequiredError
 from conversations.api.serializers import ArtifactListSerializer
@@ -44,6 +47,7 @@ from conversations.models import (
     Snippet,
     WebSearchSource,
 )
+from conversations.services import generation_registry
 from conversations.services.ensemble_service import (
     EnsembleTurnService,
     ensemble_enabled_for,
@@ -67,7 +71,10 @@ from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
 from conversations.services.web_search_source_service import WebSearchSourceService
 from conversations.services.websocket_response_service import WebSocketResponseService
-from core.services.api_key_service import get_chat_dispatch_credentials
+from core.services.api_key_service import (
+    ProviderKeyMissing,
+    get_chat_dispatch_credentials,
+)
 from core.services.billing_service import BillingService
 from core.services.code_sandbox import sandbox_outputs, save_sandbox_file
 from core.services.conversation_service import ConversationService
@@ -77,11 +84,23 @@ from core.services.learning_progress_service import LearningProgressService
 from core.services.llm_service import LLMService
 from core.services.sb_client import SocraticBooksClient
 from dare_tools.services.retrieval_tool_executor import RetrievalScope
+from feature_flags.constants import ENABLE_RAG
+from feature_flags.services import is_flag_enabled_for_user
 from memory.tasks import run_memory_writer
 from users.constants import AuthSourceChoice
 from users.utils import should_run_learning_progress
 
 logger = logging.getLogger(__name__)
+
+# Message fields that attach the user's documents to a turn.
+SOURCE_KEYS = (
+    "file_ids",
+    "embedding_ids",
+    "tag_ids",
+    "folder_ids",
+    "library_ids",
+    "graph_ids",
+)
 
 BOT_OWNER_ALLOWANCE_USED = _(
     "This bot's owner has used their AI gateway allowance. Ask them to raise it."
@@ -94,6 +113,14 @@ _DISPATCH_ERROR_CODES = {
     "BOT_CONFIG_UNAVAILABLE": "bot_config_unavailable",
     "LITELLM_UNAVAILABLE": ErrorCode.VALIDATION_ERROR,
 }
+
+
+# Regenerating an older reply is rare; a reconnect checks only the recent ones.
+RECENT_REPLIES_CHECKED = 20
+INTERRUPTED_REPLY = (
+    "*This answer was interrupted before it finished. "
+    "Your request is saved, so you can regenerate it.*"
+)
 
 
 class MessageCoordinator:
@@ -178,7 +205,7 @@ class MessageCoordinator:
         self, usage: Dict, message_data: Dict, message_obj: "Message"
     ) -> Optional[Dict]:
         """
-        Handle generated image from DALL-E: save file and build response data.
+        Handle a generated image: save file and build response data.
 
         Args:
             usage: Usage dict containing image_bytes and metadata
@@ -363,6 +390,9 @@ class MessageCoordinator:
             The AI message object if successful, None otherwise
         """
         try:
+            if await self._refused_by_assessment(message_data):
+                return None
+
             # A panel or council answers through its chairman: that is the
             # model the message is attributed to and pre-checked against.
             ensemble = await self._ensemble_for_turn(message_data)
@@ -438,6 +468,9 @@ class MessageCoordinator:
                 sender=DEFAULT_AI_SENDER_NAME,
                 descriptor=descriptor,
             )
+            # Live from the moment it exists, so an empty reply with no live
+            # key always means its turn died.
+            await generation_registry.mark_live(ai_message.id, self.conversation.id)
 
             # Send empty AI message with streaming=True to show placeholder on frontend
             placeholder_payload = await WebSocketResponseService.format_message(
@@ -487,6 +520,9 @@ class MessageCoordinator:
             The regenerated AI message object if successful, None otherwise
         """
         try:
+            if await self._refused_by_assessment(message_data):
+                return None
+
             # Get message_id from message_data
             message_id = message_data.get("message_id")
             if not message_id:
@@ -648,6 +684,7 @@ class MessageCoordinator:
             self.stream_ai_response(message_obj=message_obj, **kwargs)
         )
         self._generation_tasks[message_obj.id] = task
+        heartbeat = asyncio.create_task(self._keep_turn_live(message_obj.id, task))
         try:
             await task
         except asyncio.CancelledError:
@@ -655,7 +692,30 @@ class MessageCoordinator:
                 raise
             logger.info("[journey] mid=%s generation task cancelled", message_obj.id)
         finally:
+            heartbeat.cancel()
             self._generation_tasks.pop(message_obj.id, None)
+            try:
+                await generation_registry.clear(message_obj.id)
+            except RedisError:
+                logger.exception("Could not clear generation %s", message_obj.id)
+
+    async def _keep_turn_live(self, message_id: int, task: asyncio.Task) -> None:
+        """Publish the turn as running and act on Stop sent to any worker.
+
+        A reconnecting browser can land on another worker or socket, so the
+        registry, not this coordinator, is how it finds and stops the turn.
+        """
+        conversation_id = str(self.conversation.id)
+        while not task.done():
+            try:
+                await generation_registry.mark_live(message_id, conversation_id)
+                if await generation_registry.stop_requested(
+                    message_id
+                ) and self.cancel_generation(message_id):
+                    logger.info("[journey] mid=%s stop requested", message_id)
+            except RedisError:
+                logger.exception("Generation heartbeat failed for %s", message_id)
+            await asyncio.sleep(generation_registry.HEARTBEAT_SECONDS)
 
     async def _record_history_limit(self, history_limit: int) -> None:
         """Keep the conversation's stored window equal to what the bot replays."""
@@ -684,10 +744,38 @@ class MessageCoordinator:
             return None
         return ensemble
 
-    def cancel_generation(self, message_id: Optional[int] = None) -> bool:
+    async def _refused_by_assessment(self, message_data: Dict[str, Any]) -> bool:
+        """Hold the turn to the user's running assessment; True when it may not run.
+
+        A turn that runs inside an assessment has ``message_data`` cut down in
+        place to what the assessment allows.
+        """
+        refusal = await database_sync_to_async(gate_turn)(
+            self.user, self.conversation, message_data
+        )
+        if refusal is None:
+            return False
+        await self.send_error(refusal.value, str(refusal.label))
+        return True
+
+    async def _drop_disabled_sources(self, message_data: Dict[str, Any]) -> None:
+        """Empty the turn's document sources when they are switched off.
+
+        The picker is hidden with the flag, but a conversation saved earlier
+        still replays its selection, so the turn runs without sources rather
+        than failing.
+        """
+        if not any(message_data.get(key) for key in SOURCE_KEYS):
+            return
+        if await database_sync_to_async(is_flag_enabled_for_user)(
+            self.user, ENABLE_RAG
+        ):
+            return
+        for key in SOURCE_KEYS:
+            message_data[key] = []
+
+    def cancel_generation(self, message_id: int) -> bool:
         """Cancel the in-flight AI turn; returns True when a cancel was issued."""
-        if message_id is None:
-            message_id = next(iter(self._cancellable_message_ids), None)
         task = self._generation_tasks.get(message_id)
         if (
             task is None
@@ -699,23 +787,64 @@ class MessageCoordinator:
         task.cancel()
         return True
 
-    def active_generation_ids(self) -> List[int]:
-        """AI message ids still streaming (and stoppable) on this coordinator."""
-        return [
-            mid
-            for mid in self._cancellable_message_ids
-            if mid in self._generation_tasks and not self._generation_tasks[mid].done()
-        ]
+    async def request_stop(self, message_id: Optional[int]) -> bool:
+        """Stop a running reply here or on another worker; None means the newest."""
+        if message_id is None:
+            replies = await self._recent_ai_replies()
+            live = await generation_registry.live_ids(
+                self.conversation.id, [reply.id for reply in replies]
+            )
+            if not live:
+                return False
+            message_id = max(live)
+        return await generation_registry.request_stop(self.conversation.id, message_id)
 
-    async def send_active_generations(self) -> None:
-        """Tell a re-attaching client which messages are still being generated.
+    async def sync_generations(self) -> None:
+        """Tell a (re)subscribing client how each recent reply stands.
 
-        Persisted history holds only the empty placeholder until the turn is
-        finalized, so without this a client that switched away and back
-        renders a running turn as finished.
+        Persisted history holds only the empty placeholder until a turn is
+        finalized. A turn still running on any worker is announced as
+        ``generation_active``; one that died with its worker is saved as
+        interrupted so it stops looking like an empty answer.
         """
-        for message_id in self.active_generation_ids():
-            await self.send({"type": "generation_active", "messageId": message_id})
+        replies = await self._recent_ai_replies()
+        live = await generation_registry.live_ids(
+            self.conversation.id, [reply.id for reply in replies]
+        )
+        for reply in replies:
+            if reply.id in live:
+                await self.send({"type": "generation_active", "messageId": reply.id})
+            elif generation_registry.is_interrupted(reply.message, reply.has_files):
+                await self._mark_interrupted(reply)
+
+    @database_sync_to_async
+    def _recent_ai_replies(self) -> List[Message]:
+        return list(
+            Message.active_objects.filter(
+                conversation=self.conversation,
+                sender_type=SenderType.AI_ASSISTANT,
+            )
+            .annotate(
+                has_files=Exists(
+                    Message.files.through.objects.filter(message_id=OuterRef("pk"))
+                )
+            )
+            .order_by("-id")[:RECENT_REPLIES_CHECKED]
+        )
+
+    async def _mark_interrupted(self, reply: Message) -> None:
+        updated = await database_sync_to_async(
+            Message._base_manager.filter(pk=reply.pk, message="").update
+        )(message=INTERRUPTED_REPLY)
+        if not updated:
+            return
+        reply.message = INTERRUPTED_REPLY
+        logger.info("[journey] mid=%s marked interrupted", reply.id)
+        await self.send(
+            await WebSocketResponseService.format_message(
+                message=reply, is_sender=False, streaming=False
+            )
+        )
 
     async def stream_ai_response(
         self,
@@ -752,6 +881,7 @@ class MessageCoordinator:
                 message_data.get("artifacts_enabled", False),
                 message_data.get("web_search_enabled", False),
             )
+            await self._drop_disabled_sources(message_data)
             # Build LLM query request using DTO builder
             # Note: mcp_server_ids are automatically extracted in the builder
             request = LLMQueryRequestBuilder.from_message_data(
@@ -782,6 +912,7 @@ class MessageCoordinator:
                 tag_ids=tuple(request.context.tag_ids or ()),
                 folder_ids=tuple(request.context.folder_ids or ()),
                 library_ids=tuple(request.context.library_ids or ()),
+                graph_ids=tuple(request.context.graph_ids),
                 user_id=self.user.id if self.user else None,
                 payer_bot_id=self.conversation.bot_id if self.user is None else None,
                 file_owner_id=request.context.file_owner_id,
@@ -1163,6 +1294,11 @@ class MessageCoordinator:
             )
         except BotModelUnavailable as error:
             await self.send_error(ErrorCode.BOT_MODEL_UNAVAILABLE, str(error))
+            return True
+        except ProviderKeyMissing:
+            await self.send_error(
+                ErrorCode.PROVIDER_NOT_CONFIGURED, ErrorMessage.PROVIDER_NOT_CONFIGURED
+            )
             return True
         except PaymentRequiredError as error:
             message = str(error)

@@ -2,6 +2,7 @@ import os
 from decimal import Decimal
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -43,6 +44,18 @@ RESEND_API_KEY = os.getenv("RESEND_API_KEY")
 
 EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=False)
 EMAIL_USE_SSL = env.bool("EMAIL_USE_SSL", default=False)
+EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT") or 10)
+EMAIL_REPLY_TO = os.getenv("EMAIL_REPLY_TO", "").strip()
+
+# signup approval
+ACCESS_REQUEST_REVIEW_CC = env.list("ACCESS_REQUEST_REVIEW_CC", default=[])
+ACCESS_REQUEST_ALLOWED_HTTP_ORIGINS = env.list(
+    "ACCESS_REQUEST_ALLOWED_HTTP_ORIGINS", default=[]
+)
+# Shared by a classroom behind one network address.
+ACCESS_REQUEST_THROTTLE_RATE = os.getenv("ACCESS_REQUEST_THROTTLE_RATE") or "300/hour"
+
+TRUSTED_PROXY_COUNT = int(os.getenv("TRUSTED_PROXY_COUNT") or 0)
 
 # sentry
 SENTRY_DSN = os.getenv("SENTRY_DSN")
@@ -61,21 +74,76 @@ SOCRATIC_BOTS_FRONTEND_URL = os.getenv("SOCRATIC_BOTS_FRONTEND_URL")
 DARE_BACKEND_URL = os.getenv("DARE_BACKEND_URL")
 SOCRATIC_BOTS_BACKEND_URL = os.getenv("SOCRATIC_BOTS_BACKEND_URL")
 
-PINECONE_API_KEY = env("PINECONE_API_KEY")
-PINECONE_INDEX_NAME = env("PINECONE_INDEX_NAME")
-OPENAI_API_KEY = env("OPENAI_API_KEY")
+# OpenID Connect single sign-on: on when the issuer and client id are both set.
+OIDC_PROVIDER_ID = env("OIDC_PROVIDER_ID", default="sso")
+OIDC_PROVIDER_NAME = env("OIDC_PROVIDER_NAME", default="SSO")
+OIDC_SERVER_URL = env("OIDC_SERVER_URL", default="")
+OIDC_CLIENT_ID = env("OIDC_CLIENT_ID", default="")
+OIDC_CLIENT_SECRET = env("OIDC_CLIENT_SECRET", default="")
+OIDC_SCOPES = env.list("OIDC_SCOPES", default=["openid", "profile", "email"])
+OIDC_ALLOWED_EMAIL_DOMAINS = env.list("OIDC_ALLOWED_EMAIL_DOMAINS", default=[])
+OIDC_AUTO_CREATE_USERS = env.bool("OIDC_AUTO_CREATE_USERS", default=True)
+OIDC_ACCESS_CODE = env("OIDC_ACCESS_CODE", default="")
+OIDC_GROUPS_CLAIM = env("OIDC_GROUPS_CLAIM", default="groups")
+OIDC_ROLE_MAP = env.json("OIDC_ROLE_MAP", default={})
+
+PINECONE_API_KEY = env("PINECONE_API_KEY", default="")
+PINECONE_INDEX_NAME = env("PINECONE_INDEX_NAME", default="")
+OPENAI_API_KEY = env("OPENAI_API_KEY", default="")
 BACKGROUND_MODEL = os.getenv("BACKGROUND_MODEL", "gpt-5.6-luna")
-CLAUDE_API_KEY = env("CLAUDE_API_KEY")
-GEMINI_API_KEY = env("GEMINI_API_KEY")
+CLAUDE_API_KEY = env("CLAUDE_API_KEY", default="")
+GEMINI_API_KEY = env("GEMINI_API_KEY", default="")
 OLLAMA_HOST = env("OLLAMA_HOST", default="http://localhost:11434")
 
-# Embeddings: any OpenAI-compatible /v1/embeddings endpoint. Documents and
-# queries must share one model, so changing these means re-embedding.
+# Embeddings: an OpenAI-compatible /v1/embeddings endpoint ("openai") or Vertex AI
+# ("vertexai"). Documents and queries must share one model, so changing these
+# means re-embedding.
+EMBEDDING_PROVIDER = env("EMBEDDING_PROVIDER", default="openai")
+if EMBEDDING_PROVIDER not in ("openai", "vertexai"):
+    raise ImproperlyConfigured(
+        f"EMBEDDING_PROVIDER must be 'openai' or 'vertexai', not {EMBEDDING_PROVIDER!r}."
+    )
+_VERTEX_EMBEDDINGS = EMBEDDING_PROVIDER == "vertexai"
 EMBEDDING_BASE_URL = env("EMBEDDING_BASE_URL", default="") or None
-EMBEDDING_API_KEY = env("EMBEDDING_API_KEY", default="") or OPENAI_API_KEY
-EMBEDDING_MODEL = env("EMBEDDING_MODEL", default="text-embedding-3-large")
+EMBEDDING_API_KEY = env("EMBEDDING_API_KEY", default="") or (
+    "" if _VERTEX_EMBEDDINGS else OPENAI_API_KEY
+)
+EMBEDDING_MODEL = env(
+    "EMBEDDING_MODEL",
+    default="gemini-embedding-001" if _VERTEX_EMBEDDINGS else "text-embedding-3-large",
+)
 EMBEDDING_DIMENSIONS = env.int("EMBEDDING_DIMENSIONS", default=3072)
-MEMORY_EMBEDDING_MODEL = env("MEMORY_EMBEDDING_MODEL", default="text-embedding-3-small")
+MEMORY_EMBEDDING_MODEL = env(
+    "MEMORY_EMBEDDING_MODEL",
+    default="gemini-embedding-001" if _VERTEX_EMBEDDINGS else "text-embedding-3-small",
+)
+
+# Google Cloud for Vertex AI. Without a credentials file, Application Default
+# Credentials are used (e.g. the VM's attached service account).
+GOOGLE_APPLICATION_CREDENTIALS = env("GOOGLE_APPLICATION_CREDENTIALS", default="")
+GOOGLE_CLOUD_PROJECT = env("GOOGLE_CLOUD_PROJECT", default="")
+GOOGLE_CLOUD_LOCATION = env("GOOGLE_CLOUD_LOCATION", default="us-central1")
+# Chat on Vertex. The global endpoint serves every current Claude and Gemini
+# model at list price; regional endpoints cost 10% more.
+VERTEX_CHAT_LOCATION = env("VERTEX_CHAT_LOCATION", default="global")
+# Providers whose platform-paid chat runs on Vertex AI instead of an API key.
+# Users' own keys still go to the provider directly.
+VERTEX_PROVIDERS = env.list("VERTEX_PROVIDERS", default=[])
+_unknown_vertex = set(VERTEX_PROVIDERS) - {"claude", "gemini"}
+if _unknown_vertex:
+    raise ImproperlyConfigured(
+        f"VERTEX_PROVIDERS accepts 'claude' and 'gemini', not {sorted(_unknown_vertex)}."
+    )
+if (_VERTEX_EMBEDDINGS or VERTEX_PROVIDERS) and not GOOGLE_CLOUD_PROJECT:
+    raise ImproperlyConfigured(
+        "Vertex AI (EMBEDDING_PROVIDER=vertexai or VERTEX_PROVIDERS) needs "
+        "GOOGLE_CLOUD_PROJECT."
+    )
+
+# Audio transcription: any OpenAI-compatible /v1/audio/transcriptions endpoint.
+TRANSCRIPTION_BASE_URL = env("TRANSCRIPTION_BASE_URL", default="") or None
+TRANSCRIPTION_API_KEY = env("TRANSCRIPTION_API_KEY", default="")
+TRANSCRIPTION_MODEL = env("TRANSCRIPTION_MODEL", default="whisper-1")
 
 # Docling enrichment; the model resolves from DARE's LLM catalog so billing stays consistent.
 DOCUMENT_ENRICHMENT_ENABLED = env.bool("DOCUMENT_ENRICHMENT_ENABLED", default=True)

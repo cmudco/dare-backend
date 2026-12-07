@@ -1,0 +1,108 @@
+"""What students wrote inside an assessment, for the instructor to read."""
+
+import csv
+from typing import IO, Optional
+
+from django.db.models import Count, Max, Q, QuerySet
+
+from assessments.models import Assessment
+from assessments.services.participation import participants
+from conversations.constants import SenderType
+from conversations.models import Message
+
+EXPORT_COLUMNS = (
+    "student_email",
+    "conversation_id",
+    "conversation_title",
+    "sent_at",
+    "role",
+    "model",
+    "text",
+    "original_text",
+    "is_edited",
+    "is_regenerated",
+    "is_deleted",
+)
+
+# A cell starting with one of these runs as a formula when a spreadsheet opens the file.
+_FORMULA_LEADS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def participant_summaries(assessment: Assessment) -> QuerySet:
+    """Each participant with how much they chatted inside the assessment."""
+    in_assessment = Q(conversations__assessment=assessment)
+    return (
+        participants(assessment)
+        .annotate(
+            conversation_count=Count(
+                "conversations", filter=in_assessment, distinct=True
+            ),
+            message_count=Count(
+                "conversations__messages",
+                filter=in_assessment
+                & Q(conversations__messages__sender_type=SenderType.PLAYER),
+                distinct=True,
+            ),
+            last_message_at=Max(
+                "conversations__messages__created_at", filter=in_assessment
+            ),
+        )
+        .order_by("email")
+    )
+
+
+def transcript_messages(
+    assessment: Assessment, *, student_id: Optional[int] = None
+) -> QuerySet:
+    """Messages written inside the assessment, in reading order.
+
+    Reads past the soft-delete filter: a chat or message the student deleted
+    is still part of what they did.
+    """
+    messages = Message._base_manager.filter(conversation__assessment=assessment)
+    if student_id is not None:
+        messages = messages.filter(conversation__user_id=student_id)
+    return messages.select_related("conversation__user", "llm").order_by(
+        "conversation__user__email", "conversation_id", "created_at", "id"
+    )
+
+
+def transcript_row(message: Message) -> dict:
+    conversation = message.conversation
+    return {
+        "student_email": conversation.user.email,
+        "conversation_id": conversation.conversation_id,
+        "conversation_title": conversation.title,
+        "sent_at": message.created_at,
+        "role": (
+            "student" if message.sender_type == SenderType.PLAYER else "assistant"
+        ),
+        "model": _model_label(message),
+        "text": message.message,
+        # What an edited or regenerated message said the first time.
+        "original_text": message.original_message or "",
+        "is_edited": message.is_edited,
+        "is_regenerated": message.is_regenerated,
+        "is_deleted": message.is_deleted or conversation.is_deleted,
+    }
+
+
+def write_csv(assessment: Assessment, target: IO[str]) -> None:
+    writer = csv.writer(target)
+    writer.writerow(EXPORT_COLUMNS)
+    for message in transcript_messages(assessment).iterator():
+        row = transcript_row(message)
+        row["sent_at"] = row["sent_at"].isoformat()
+        writer.writerow(_plain_cell(row[column]) for column in EXPORT_COLUMNS)
+
+
+def _model_label(message: Message) -> str:
+    if message.llm_id:
+        return message.llm.name
+    return message.llm_name or message.litellm_model_name or ""
+
+
+def _plain_cell(value):
+    if isinstance(value, str) and value.startswith(_FORMULA_LEADS):
+        return f"'{value}"
+    return value

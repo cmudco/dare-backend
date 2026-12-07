@@ -21,6 +21,7 @@ from asgiref.sync import sync_to_async
 from core.utils.db import db_reconnect_on_stale
 import socketio
 
+from assessments.services.lock import write_refusal
 from conversations.socket_server import sio
 from conversations.models import Conversation, Artifact
 from conversations.constants import (
@@ -34,6 +35,7 @@ from conversations.services.message_validation_service import MessageValidationS
 from conversations.services.audio_transcription_service import AudioTranscriptionService
 from conversations.services.websocket_response_service import WebSocketResponseService
 from conversations.namespaces.utils import detect_platform_from_socketio_environ
+from users.models import User
 from users.sso import user_for_access_token
 from core.services.conversation_service import ConversationService
 
@@ -63,6 +65,20 @@ class ChatNamespace(socketio.AsyncNamespace):
         self.coordinators: Dict[str, MessageCoordinator] = {}
 
     # ==================== Connection Lifecycle ====================
+
+    async def trigger_event(self, event, *args):
+        if event not in {'connect', 'disconnect'} and args:
+            session = self.sessions.get(args[0])
+            if session and session.get('user'):
+                active = await sync_to_async(db_reconnect_on_stale)(
+                    User.objects.filter(
+                        pk=session['user'].pk, is_active=True, is_deleted=False
+                    ).exists
+                )
+                if not active:
+                    await sio.disconnect(args[0], namespace=self.namespace)
+                    return {'error': 'Account inactive or unavailable'}
+        return await super().trigger_event(event, *args)
 
     async def on_connect(self, sid: str, environ: dict, auth: Optional[dict] = None):
         """
@@ -111,7 +127,7 @@ class ChatNamespace(socketio.AsyncNamespace):
     async def _connect_with_jwt(self, sid: str, environ: dict, token: str) -> bool:
         """Handle JWT-based authentication for authenticated users."""
         user = await self._get_user(token)
-        if not user:
+        if not user or not user.is_active or user.is_deleted:
             raise socketio.exceptions.ConnectionRefusedError('Invalid or expired token')
 
         # Detect platform from Origin/Referer headers
@@ -180,6 +196,7 @@ class ChatNamespace(socketio.AsyncNamespace):
 
         # Send conversation history
         await coordinator.send_conversation_history()
+        await coordinator.sync_generations()
 
         # Send latest learning progress if applicable
         await coordinator.send_latest_learning_progress()
@@ -272,22 +289,17 @@ class ChatNamespace(socketio.AsyncNamespace):
             await sio.enter_room(sid, room_name, namespace='/chat')
             session['subscriptions'].add(conv_id)
 
-            # A coordinator still running a turn owns that turn's task; reuse it
-            # so Stop keeps working after the user switches chats and back.
-            coordinator_key = f"{sid}_{conv_id}"
-            coordinator = self.coordinators.get(coordinator_key)
-            if coordinator is None or not coordinator.active_generation_ids():
-                coordinator = MessageCoordinator(
-                    conversation=conversation,
-                    user=user,
-                    platform=platform,
-                    send_callback=self._create_send_callback(sid, conv_id),
-                )
-                self.coordinators[coordinator_key] = coordinator
+            coordinator = MessageCoordinator(
+                conversation=conversation,
+                user=user,
+                platform=platform,
+                send_callback=self._create_send_callback(sid, conv_id),
+            )
+            self.coordinators[f"{sid}_{conv_id}"] = coordinator
 
             # Send conversation history
             await coordinator.send_conversation_history()
-            await coordinator.send_active_generations()
+            await coordinator.sync_generations()
 
             # Send latest learning progress if applicable
             await coordinator.send_latest_learning_progress()
@@ -327,13 +339,10 @@ class ChatNamespace(socketio.AsyncNamespace):
             # Pause any in-progress artifacts
             await self._pause_conversation_artifacts(conv_id)
             
-            # Keep a coordinator that is still running a turn: the turn keeps
-            # streaming to the room, and re-subscribing must find its task.
-            coordinator_key = f"{sid}_{conv_id}"
-            coordinator = self.coordinators.get(coordinator_key)
-            if coordinator is None or not coordinator.active_generation_ids():
-                self.coordinators.pop(coordinator_key, None)
-            
+            # A running turn outlives its coordinator here: it keeps streaming
+            # to the room and is found again through the generation registry.
+            self.coordinators.pop(f"{sid}_{conv_id}", None)
+
             logger.info(f"Unsubscribed from conversation: conv_id={conv_id}")
             return {'success': True}
             
@@ -509,8 +518,12 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
             
-            # Edit message through conversation service
             conversation = coordinator.conversation
+            refusal = await sync_to_async(write_refusal)(coordinator.user, conversation)
+            if refusal:
+                return {'error': str(refusal.label), 'code': refusal.value}
+
+            # Edit message through conversation service
             updated_message = await coordinator.conversation_service.edit_message(
                 message_id, new_content, conversation
             )
@@ -607,8 +620,10 @@ class ChatNamespace(socketio.AsyncNamespace):
         """
         Stop the in-flight AI response for a conversation.
 
-        Cancels the generation task on this worker, which unwinds the
-        provider stream and finalizes the partial message.
+        The turn may run on another worker or under an earlier socket, so the
+        request goes through the generation registry; the owning worker
+        cancels it, which unwinds the provider stream and finalizes the
+        partial message.
 
         Args:
             sid: Socket session ID
@@ -636,11 +651,11 @@ class ChatNamespace(socketio.AsyncNamespace):
             except (TypeError, ValueError):
                 message_id = None
 
-            cancelled = coordinator.cancel_generation(message_id)
+            requested = await coordinator.request_stop(message_id)
             logger.info(
-                f"Stop generation: conv_id={conv_id}, message_id={message_id}, cancelled={cancelled}"
+                f"Stop generation: conv_id={conv_id}, message_id={message_id}, requested={requested}"
             )
-            return {'success': cancelled}
+            return {'success': requested}
 
         except Exception as e:
             logger.exception(f"Stop generation error: {str(e)}")

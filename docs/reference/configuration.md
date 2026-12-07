@@ -52,35 +52,71 @@ them differently for local development.
 
 ## LLM providers
 
-`OPENAI_API_KEY`, `CLAUDE_API_KEY`, `GEMINI_API_KEY`, `PINECONE_API_KEY` and
-`PINECONE_INDEX_NAME` must be present in the environment, or startup fails with
-`ImproperlyConfigured`. An empty value is allowed and disables that provider.
+Every provider key is optional. A provider with no key here and none in Django admin
+(Provider API Keys) is unavailable: a request to one of its models fails with a clear
+error and the rest of DARE keeps working.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | **Required** (may be empty) | OpenAI API key, for GPT models. |
-| `CLAUDE_API_KEY` | **Required** (may be empty) | Anthropic API key, for Claude models. |
-| `GEMINI_API_KEY` | **Required** (may be empty) | Google AI API key, for Gemini models. |
+| `OPENAI_API_KEY` | *(none)* | OpenAI API key, for GPT models. |
+| `CLAUDE_API_KEY` | *(none)* | Anthropic API key, for Claude models. |
+| `GEMINI_API_KEY` | *(none)* | Google AI API key, for Gemini models. |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama server URL for self-hosted LLaMA models. |
 | `BACKGROUND_MODEL` | `gpt-5.6-luna` | Model for titles, summaries, memory extraction and Advanced RAG query analysis. |
 | `LLM_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | How long a provider stream may stay silent before the tool loop fails the round. |
 | `LLM_SANDBOX_IDLE_TIMEOUT_SECONDS` | `300` | The same limit while sandbox code runs or files upload. |
 | `BOT_WALLET_ENFORCEMENT_ENABLED` | `0` | `1` applies bot wallet routing (the chatter pays; anonymous chats fall back to the bot owner). |
 
+## Vertex AI
+
+DARE can call Claude, Gemini and Gemini embeddings on Google Cloud Vertex AI with a
+service account instead of API keys, without a LiteLLM proxy.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `GOOGLE_CLOUD_PROJECT` | *(required for Vertex)* | Project that hosts Vertex AI. |
+| `GOOGLE_APPLICATION_CREDENTIALS` | *(Application Default Credentials)* | Path to a service-account JSON key. Leave unset on a VM or GKE workload with an attached service account. |
+| `VERTEX_PROVIDERS` | *(none)* | Comma-separated chat providers served by Vertex: `claude`, `gemini`, or both. |
+| `VERTEX_CHAT_LOCATION` | `global` | Vertex location for chat. The global endpoint serves every current Claude and Gemini model at list price; a regional one costs 10% more. |
+| `GOOGLE_CLOUD_LOCATION` | `us-central1` | Vertex region for embeddings (see [Embeddings](#embeddings)). |
+
+The service account needs the **Vertex AI User** role (`roles/aiplatform.user`). Claude
+models must also be enabled once in Vertex Model Garden; Gemini needs no extra step.
+
+```bash
+VERTEX_PROVIDERS=claude,gemini
+GOOGLE_CLOUD_PROJECT=my-project
+GOOGLE_APPLICATION_CREDENTIALS=/secrets/vertex-sa.json
+```
+
+With a provider in `VERTEX_PROVIDERS`, every call DARE pays for goes to Vertex, and
+`CLAUDE_API_KEY` / `GEMINI_API_KEY` and admin Provider API Keys for it are ignored. A
+user's own key and LiteLLM keys still go where they did. Model ids stay the same: DARE
+converts dated Claude ids from before 4.6 (`claude-haiku-4-5-20251001`) to Vertex's
+`claude-haiku-4-5@20251001`. Vertex's global prices match the providers' own, so billing
+and usage need no change.
+
+Vertex serves Claude without some Anthropic features, so with Claude on Vertex:
+
+- **Web fetch** and the **code sandbox** are off for Claude models. Web search works.
+- The research gateway's `web_search` tool searches through Vertex; its `fetch_page` tool
+  is unavailable.
+
 ## Embeddings
 
 Documents, retrieval, shared libraries and memory embed text through any
-OpenAI-compatible `/v1/embeddings` endpoint. These are deployment settings, not user
+OpenAI-compatible `/v1/embeddings` endpoint or through Vertex AI. These are deployment settings, not user
 choices: documents and the questions asked of them must be embedded by the same model.
 Unset, DARE uses OpenAI exactly as before.
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `EMBEDDING_PROVIDER` | `openai` | `openai` for any OpenAI-compatible endpoint, `vertexai` for Vertex AI (see below). |
 | `EMBEDDING_BASE_URL` | *(OpenAI)* | Base URL of the embedding server, e.g. `http://localhost:11434/v1`. |
-| `EMBEDDING_API_KEY` | `OPENAI_API_KEY` | Key sent to the embedding server. Servers without auth ignore it. |
-| `EMBEDDING_MODEL` | `text-embedding-3-large` | Model for documents, retrieval and shared libraries. |
+| `EMBEDDING_API_KEY` | `OPENAI_API_KEY` | Key sent to the embedding server. Servers without auth ignore it. Not used with Vertex. |
+| `EMBEDDING_MODEL` | `text-embedding-3-large` (`gemini-embedding-001` on Vertex) | Model for documents, retrieval and shared libraries, until an admin picks another (see [Changing the embedding model](#changing-the-embedding-model)). |
 | `EMBEDDING_DIMENSIONS` | `3072` | Vector length the model returns. Every generated vector is checked against it, and new shared libraries record it. |
-| `MEMORY_EMBEDDING_MODEL` | `text-embedding-3-small` | Model for memory rows and memory retrieval, on the same server. Memory always requests 512 dimensions (its column is `vector(512)`). |
+| `MEMORY_EMBEDDING_MODEL` | `text-embedding-3-small` (`gemini-embedding-001` on Vertex) | Model for memory rows and memory retrieval, on the same server. Memory always requests 512 dimensions (its column is `vector(512)`). |
 
 On OpenAI, DARE sends `EMBEDDING_DIMENSIONS` in the request, so `text-embedding-3-large`
 can be shortened (e.g. to `1024`). With `EMBEDDING_BASE_URL` set it does not, because many
@@ -102,27 +138,73 @@ from the same server.
 vLLM works the same way: `vllm serve <model> --task embed` and point
 `EMBEDDING_BASE_URL` at `http://<host>:8000/v1`.
 
+### Vertex AI
+
+With `EMBEDDING_PROVIDER=vertexai`, DARE embeds on Vertex AI with the service account
+described in [Vertex AI](#vertex-ai); no proxy or OpenAI key is needed.
+`GOOGLE_CLOUD_LOCATION` picks the region.
+
+```bash
+EMBEDDING_PROVIDER=vertexai
+GOOGLE_CLOUD_PROJECT=my-project
+GOOGLE_CLOUD_LOCATION=us-central1
+GOOGLE_APPLICATION_CREDENTIALS=/secrets/vertex-sa.json
+```
+
+`gemini-embedding-001` returns up to 3072 dimensions and DARE always requests
+`EMBEDDING_DIMENSIONS`, so the defaults work unchanged, and memory gets its 512-dimension
+vectors from the same model. DARE splits large batches to stay under Vertex's
+per-request limits.
+
 Memory embeddings that the server rejects, or that are not 512 long, are dropped, and
 memory ranks on its lexical and recency signals alone. To keep semantic memory on a local
 server, use a model that can return 512 dimensions.
 
 ### Changing the embedding model
 
-Vectors from different models are not comparable, and the vector stores fix their length
-on first write. A Pinecone index has one dimension set at creation, so writes of any other
-length fail. A Weaviate collection takes its vector length from the first object, so writes
-of another length fail too. Changing `EMBEDDING_MODEL` or `EMBEDDING_DIMENSIONS` therefore
-needs a fresh container and a re-embed:
+Vectors from different models are not comparable, so a new model means re-embedding every
+document. An admin does this in Django admin, under **Platform settings → Embeddings**,
+without a restart:
 
-1. Point DARE at an empty container: a new `WEAVIATE_COLLECTION_NAME`, or a new Pinecone
-   index with the new dimension in `PINECONE_INDEX_NAME`.
-2. Restart the backend and the workers.
-3. Re-embed documents: `python manage.py reprocess_documents --all --limit 100000`.
-4. Re-import shared libraries: `python manage.py import_library --library <slug> ...`,
-   which re-embeds with the configured model. Update the library's `embedding_model` and
-   `dims` in Django admin.
+1. Pick a model. The list shows what the provider in `EMBEDDING_PROVIDER` serves: on
+   OpenAI and Vertex AI, their embedding models; on a custom endpoint such as LiteLLM or
+   Ollama, every model it serves.
+2. Tick **Re-embed every document with the new model** and save.
 
-Until a document is re-embedded, retrieval cannot find it.
+DARE first embeds a test text with the model, which rejects a model that can't embed. It
+stores the model's vectors at `EMBEDDING_DIMENSIONS`, or at the model's own length if that
+is shorter or the endpoint ignores the requested size. Each model gets its own Weaviate
+collection (`<WEAVIATE_COLLECTION_NAME>_<model>_<dimensions>`), and a background job
+re-embeds every processed document into it. Search finds each document again once it is
+re-embedded. The old collection is left in place. Choosing **Environment default** returns
+to `EMBEDDING_MODEL` and re-embeds into `WEAVIATE_COLLECTION_NAME`.
+
+The provider, its URL and its key stay in the environment. Memory keeps
+`MEMORY_EMBEDDING_MODEL`, since its column is fixed at 512 dimensions.
+
+A Pinecone index has one dimension, set when it is created, so while any user stores
+vectors in Pinecone, DARE refuses a model whose vectors are a different length. To move
+Pinecone to another length, create an index with the new dimension, set
+`PINECONE_INDEX_NAME`, restart, and re-embed with
+`python manage.py reprocess_documents --all --limit 100000`.
+
+Shared libraries are not re-embedded: re-import each one with
+`python manage.py import_library --library <slug> ...`.
+
+## Audio transcription
+
+Voice input, audio and video transcription, and video attachments in chat all transcribe
+through one OpenAI-compatible `/v1/audio/transcriptions` endpoint. Unset, DARE uses OpenAI
+exactly as before.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `TRANSCRIPTION_BASE_URL` | *(OpenAI)* | Base URL of the transcription server or gateway, e.g. `https://gateway.example.org/v1`. |
+| `TRANSCRIPTION_API_KEY` | the OpenAI key | Key sent to that server. Unset, DARE uses the OpenAI key from Django admin or `OPENAI_API_KEY`. |
+| `TRANSCRIPTION_MODEL` | `whisper-1` | Model for voice input and video attachments. A transcription model picked in chat is sent by its own name. |
+
+Behind a gateway, every transcription model in DARE's catalog (for example
+`gpt-4o-transcribe-diarize`) must exist on the gateway under the same name.
 
 ## Vector stores
 
@@ -131,8 +213,8 @@ preferences.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `PINECONE_API_KEY` | **Required** (may be empty) | Pinecone API key. |
-| `PINECONE_INDEX_NAME` | **Required** (may be empty) | Pinecone index for document embeddings. |
+| `PINECONE_API_KEY` | *(none)* | Pinecone API key. |
+| `PINECONE_INDEX_NAME` | *(none)* | Pinecone index for document embeddings. |
 | `WEAVIATE_HOST` | `localhost` | Weaviate host. |
 | `WEAVIATE_PORT` | `8080` | Weaviate HTTP port. |
 | `WEAVIATE_GRPC_PORT` | `50051` | Weaviate gRPC port. Searches use gRPC, so remap it whenever you remap the HTTP port. |
@@ -174,6 +256,7 @@ These are read from Django settings first, then the environment. Boolean flags t
 | `RAG_ENTITY_NER_ENABLED` | `true` | Run the GLiNER named-entity lane at ingest alongside the regex identifier lane. Identifiers still run when it is off. |
 | `RAG_ENTITY_MODEL` | `urchade/gliner_small-v2.1` | GLiNER checkpoint for the NER lane, loaded on first use. |
 | `RAG_ENTITY_HOPS_ENABLED` | `true` | With two or more files selected, follow a hit's rarest shared entity into one chunk of another selected file during the expand stage. |
+| `RAG_GRAPH_WALK_ENABLED` | `true` | Send questions the query analyzer routes to the graph through the Personalized PageRank walk, and add stored connections to the context. Off, they use the one-hop expand and no stored connections are added. |
 
 ## Email
 
@@ -241,6 +324,70 @@ Used for unified authentication, email links and inter-service calls.
 | `SOCRATIC_BOTS_BACKEND_URL` | *(none)* | Socratic Bots backend URL (optional). |
 | `DARE_INTERNAL_KEY` | `local-dev-internal-key` | Shared secret for partner backends calling internal endpoints. Replace it in production. |
 
+## Single sign-on (OpenID Connect)
+
+Users can sign in through the deployment's own identity provider (Entra ID, Okta, Keycloak
+or any OpenID Connect provider). It is on when `OIDC_SERVER_URL` and `OIDC_CLIENT_ID` are
+both set; the login page then shows a "Sign in with …" button beside the password form.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `OIDC_SERVER_URL` | *(empty)* | The provider's issuer URL. DARE reads `/.well-known/openid-configuration` under it. |
+| `OIDC_CLIENT_ID` | *(empty)* | Client ID of the app registered for DARE. |
+| `OIDC_CLIENT_SECRET` | *(empty)* | That app's client secret. |
+| `OIDC_PROVIDER_ID` | `sso` | Short name used in the redirect URL. |
+| `OIDC_PROVIDER_NAME` | `SSO` | Label on the sign-in button. |
+| `OIDC_SCOPES` | `openid,profile,email` | Scopes requested. Okta needs `groups` added to send group membership. |
+| `OIDC_ALLOWED_EMAIL_DOMAINS` | *(any)* | Comma-separated email domains allowed to sign in. |
+| `OIDC_AUTO_CREATE_USERS` | `True` | Create a DARE account on a person's first sign-in. `False` admits only people who already have one. |
+| `OIDC_ACCESS_CODE` | *(none)* | Access code of the group new SSO users join, which sets their wallet credit and any group LiteLLM key. |
+| `OIDC_GROUPS_CLAIM` | `groups` | Claim that lists the user's groups. |
+| `OIDC_ROLE_MAP` | `{}` | JSON object from provider group to DARE role, e.g. `{"dare-admins":"SUPERADMIN","dare-staff":"USER"}`. |
+
+Register this redirect URL with the provider, as a confidential web application using the
+authorization code flow:
+
+```text
+<DARE_BACKEND_URL>/account/oidc/<OIDC_PROVIDER_ID>/login/callback/
+```
+
+`DARE_BACKEND_URL` and `DARE_FRONTEND_URL` must be set: the first decides whether the
+redirect URL is sent as `https`, the second is where the user lands after signing in.
+
+How accounts are matched and created:
+
+- A person is recognised by the provider's subject ID. On a first sign-in, an existing DARE
+  account with the same email is linked instead of duplicated.
+- The provider is trusted to assert email addresses, so register DARE as a single-tenant
+  app. A sign-in whose `email_verified` claim is `false`, or that has no email, is refused.
+- With `OIDC_ROLE_MAP` set, the role is recomputed on every sign-in: the highest role among
+  the user's mapped groups, or `USER` when none is mapped. Keys must match the claim's
+  values exactly (Entra ID sends group object IDs, not names). Leave it empty to manage
+  roles in DARE.
+- Groups are read from the ID token and the userinfo response.
+
+To try it locally, `devops/keycloak/city-test-realm.json` is a Keycloak realm with a `dare`
+client, three groups and five test users (`admin`, `supervisor`, `staff`, `existing` at
+`city.test`, and `outsider@other.test`). It holds no credentials: choose them when you
+start Keycloak.
+
+```bash
+docker run -d --name dare-keycloak -p 8081:8080 \
+  -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=<admin password> \
+  -e KC_TEST_USER_PASSWORD=<password for the test users> \
+  -e KC_TEST_CLIENT_SECRET=<client secret> \
+  -v "$PWD/devops/keycloak:/opt/keycloak/data/import:ro" \
+  quay.io/keycloak/keycloak:26.8.2 start-dev --import-realm
+```
+
+```bash
+OIDC_PROVIDER_ID=city
+OIDC_SERVER_URL=http://localhost:8081/realms/city-test
+OIDC_CLIENT_ID=dare
+OIDC_CLIENT_SECRET=<the same client secret>
+OIDC_ROLE_MAP={"city-admins":"SUPERADMIN","city-supervisors":"SUPERVISOR"}
+```
+
 ## Research mode (Hermes)
 
 | Variable | Default | Description |
@@ -288,6 +435,11 @@ Used for unified authentication, email links and inter-service calls.
 
 [SyftBox](https://syftbox.net) integration for federated data sharing.
 
+SyftBox is optional. It needs the private `syftbox-connect` package, which is not part of
+`requirements/prod.txt` or `local.txt`. With access to it, install it on top:
+`pip install -r requirements/prod.txt -r requirements/syftbox.txt`. Without it, DARE stores files
+locally, the `syftbox/` API is not mounted, and the variables below have no effect.
+
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SYFTBOX_ENABLED` | `False` | Enable SyftBox sync. |
@@ -333,3 +485,40 @@ the `web` and `worker` containers.
 python manage.py check
 python manage.py shell -c "from config import env; print(env.OPENAI_API_KEY[:7])"
 ```
+
+## Reviewed signup
+
+Optional-code registration can be enabled in Django admin under Access request
+settings. Select existing active staff approvers with change-access-request
+permission, configure the public admin origin and registration URL, and retain
+mandatory email verification. The feature is disabled until configured. See
+[signup administration](../how-to/administer-dare.md#signup-and-approval).
+
+| Environment variable | Default | Purpose |
+|---|---|---|
+| `EMAIL_REPLY_TO` | Empty | Support reply address; explicit per-message Reply-To takes precedence. |
+| `EMAIL_TIMEOUT` | `10` | Mail connection timeout in seconds. |
+| `ACCESS_REQUEST_THROTTLE_RATE` | `300/hour` | Shared per-client request and registration limit while approval is enabled. Defaults support classrooms on a shared network. |
+| `ACCESS_REQUEST_REVIEW_CC` | Empty | Comma-separated copies for registration reviews, once per request. Invitation-request reviews have no copy from this setting. |
+| `TRUSTED_PROXY_COUNT` | `0` | Number of sanitizing trusted proxies used for per-client throttling. Direct backend access must be blocked when trusting forwarded headers. |
+| `ACCESS_REQUEST_ALLOWED_HTTP_ORIGINS` | Empty | Explicit complete HTTP origins for a deliberately network-restricted deployment; otherwise public signup URLs require HTTPS. This adds no TLS. |
+
+Use the shared `EMAIL_PROVIDER` settings above. `emailDeliveryConfigured` in
+registration/resend responses indicates provider selection, not confirmed SMTP/API
+submission or inbox delivery. Clients must retain `approvalRequired` independently
+and must not treat successful registration as authentication. Verification is
+required even if an administrator approves first.
+
+Configure Site domain and Site name for
+public URLs and email branding; retain backend routes while the frontend proxy
+serves verification and password-reset SPA pages.
+
+The new code-free approval gate applies to DARE registration. Socratic Bots retains
+its existing registration and response behavior; it is not enrolled into the DARE
+approval policy. Supplied invitation codes still receive validation and atomic
+consumption on either platform.
+
+Approval is opt-in. With the policy absent or disabled, DARE retains normal
+code-free registration. `GET /users/api/signup-options/` advertises
+`approvalSignupEnabled` only when the configured approval workflow is ready.
+The frontend uses this flag for approval text and invitation-request links.

@@ -1,11 +1,11 @@
 from unittest.mock import MagicMock
 
-from django.test import SimpleTestCase
+from django.test import TestCase
 
 from core.services.document_processor import DocumentProcessor
 
 
-class DocumentVectorReplacementTests(SimpleTestCase):
+class DocumentVectorReplacementTests(TestCase):
     def setUp(self):
         self.processor = object.__new__(DocumentProcessor)
         self.processor.vector_service = MagicMock()

@@ -26,6 +26,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 from api_keys.models import UserProviderAPIKey
+from assessments.services.lock import gateway_key_allowed
 from billing import litellm_models_service
 from billing.constants import UserWalletPreferenceTypeChoice
 from billing.exceptions import BotModelUnavailable
@@ -36,7 +37,7 @@ from billing.wallet_router import (
     resolve_active_wallet,
     sponsored_litellm_key,
 )
-from conversations.constants import Provider
+from conversations.constants import DEFAULT_MAX_INPUT_TOKENS, Provider
 from conversations.models import LLM
 from core.services.dtos.llm_descriptor_dto import (
     litellm_picker_id,
@@ -111,9 +112,11 @@ def _llm_entry(model: LLM) -> Dict[str, Any]:
         "supports_adaptive_thinking": model.supports_adaptive_thinking,
         "reasoning_level": model.reasoning_level,
         "default_effort": model.default_effort,
+        "max_effort": model.max_effort,
         "default_adaptive_thinking_enabled": model.default_adaptive_thinking_enabled,
         "is_image_generator": model.is_image_generator,
         "is_audio_transcriber": model.is_audio_transcriber,
+        "max_input_tokens": model.max_input_tokens,
         "input_token_rate_per_million": model.input_token_rate_per_million,
         "output_token_rate_per_million": model.output_token_rate_per_million,
         "tier": model.tier,
@@ -148,10 +151,13 @@ def _litellm_entry(litellm_key, model_name: str) -> Dict[str, Any]:
             family and family.supports_adaptive_thinking
         ),
         "default_effort": "high",
+        "max_effort": "max",
         "default_adaptive_thinking_enabled": False,
         "is_image_generator": False,
         "is_audio_transcriber": False,
         "supports_web_search": gateway_web_search(model_name) is not None,
+        # A gateway does not report its models' windows.
+        "max_input_tokens": DEFAULT_MAX_INPUT_TOKENS,
         "input_token_rate_per_million": 0,
         "output_token_rate_per_million": 0,
         "tier": None,
@@ -247,7 +253,9 @@ def filter_for_active_wallet(user, base_qs) -> Tuple[List[Dict[str, Any]], Walle
         key = None
         if resolved.ref_id is not None:
             key = LiteLLMKey.objects.filter(pk=resolved.ref_id).first()
-        return _filter_for_litellm(key)
+        # A key the user's assessment does not allow leaves the DARE catalog.
+        if key is None or gateway_key_allowed(user, key):
+            return _filter_for_litellm(key)
 
     return _filter_for_dare(base_qs)
 

@@ -15,12 +15,13 @@ from typing import Any, Dict, List, Optional
 
 from channels.db import database_sync_to_async
 
-from conversations.constants import SenderType
+from conversations.constants import MAX_TOOL_ROUNDS, SenderType
 from conversations.models import Artifact, Conversation, Message
 
 from .db_helpers import convert_file_to_base64_dict
 from .tool_turn_helpers import (
     build_history_tool_turns,
+    build_tool_budget_spent_turn,
     has_stored_web_search_results,
     summarize_tool_usage,
 )
@@ -41,6 +42,36 @@ WEB_SOURCES_HISTORY_NOTE = (
     "cited the sources below. Only their titles, URLs and quoted passages "
     "are kept in history, not the page text.]"
 )
+
+
+def files_read_turn(names: List[str]) -> Dict[str, str]:
+    """Note naming the files a user turn read in full, sent then and in every replay.
+
+    Identical text both times keeps each prompt a prefix of the next, so caches hit.
+    """
+    return {
+        "role": "user",
+        "content": (
+            f"[Full text of {', '.join(names)} was in the prompt for this turn. "
+            "File text is dropped from history after its turn, so later turns "
+            "see only this note; answers on this turn were grounded in that "
+            "text.]"
+        ),
+    }
+
+
+def _files_read(reply: Optional[Message]) -> List[str]:
+    """Names of the files a reply's context trace says were read in full."""
+    trace = reply.context_trace if reply else None
+    if not trace:
+        return []
+    return [
+        file["name"]
+        for stage in trace["stages"]
+        if stage["kind"] == "files"
+        for file in stage["files"]
+        if not file.get("sandbox")
+    ]
 
 
 @database_sync_to_async
@@ -94,6 +125,11 @@ def get_conversation_history(
         messages = messages[skip : limit + skip] if limit > 0 else messages[skip:]
 
     ordered = list(reversed(messages))
+    replies = {
+        prompt.id: reply
+        for prompt, reply in zip(ordered, ordered[1:])
+        if reply.sender_type == SenderType.AI_ASSISTANT
+    }
 
     # Rank assistant messages from the newest backwards to apply the window.
     assistant_recency: Dict[int, int] = {}
@@ -133,6 +169,9 @@ def get_conversation_history(
                     )
             if not parts:
                 continue
+            files_read = _files_read(replies.get(msg.id))
+            if files_read:
+                result.append(files_read_turn(files_read))
             content = (
                 parts
                 if any(part["type"] == "image_url" for part in parts)
@@ -152,6 +191,10 @@ def get_conversation_history(
             result.extend(
                 build_history_tool_turns(msg.id, tool_calls, _web_quotes(msg))
             )
+            # Tools that ran in the last allowed round mean the turn was cut
+            # off there, and the model was told so before it answered.
+            if max(call.round_index for call in tool_calls) >= MAX_TOOL_ROUNDS:
+                result.append(build_tool_budget_spent_turn())
         elif tool_calls:
             suffix = summarize_tool_usage(tool_calls)
             content = f"{content}\n\n{suffix}" if content else suffix

@@ -18,12 +18,14 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from agents.services.agent_service import apply_agent
+from assessments.services.lock import scope_to_running_assessment
+from assessments.services.participation import running_assessment_for
 from conversations.api.content_negotiation import ArtifactDownloadContentNegotiation
 from conversations.api.mixins import ConversationSharingMixin
 from conversations.constants import (
@@ -45,6 +47,10 @@ from conversations.models import (
     Snippet,
 )
 from conversations.services.artifact_service import open_snippet_artifact
+from conversations.services.chat_attachment_service import (
+    InvalidChatAttachment,
+    attach_chat_files,
+)
 from conversations.services.conversation_preference_service import (
     ConversationPreferenceError,
     ConversationPreferenceService,
@@ -60,7 +66,10 @@ from conversations.services.llm_filter_service import (
     filter_for_bot,
     parse_scope,
 )
-from conversations.services.message_query_service import messages_for_display
+from conversations.services.message_query_service import (
+    message_file_prefetches,
+    messages_for_display,
+)
 from conversations.services.sharing_service import (
     ConversationSharingService,
     SharingValidationError,
@@ -71,6 +80,7 @@ from dare_tools.services.artifact_pdf_generator import (
     generate_pptx_pdf_bytes,
 )
 from dare_tools.services.pptx_generator import generate_pptx_bytes
+from feature_flags.permissions import IsRagEnabled
 from projects.services.project_service import start_chat_in_project
 from sharing.services.sharing_service import SharingService
 from users.constants import AuthSourceChoice
@@ -81,6 +91,8 @@ from .serializers import (
     ArtifactCheckpointSerializer,
     ArtifactListSerializer,
     ArtifactSerializer,
+    ChatAttachmentRequestSerializer,
+    ChatAttachmentResponseSerializer,
     ConversationSerializer,
     ConversationSummarySerializer,
     FeedbackSerializer,
@@ -95,6 +107,10 @@ from .serializers import (
 # fmt: on
 
 logger = logging.getLogger(__name__)
+
+MESSAGE_REACTION_FIELDS = frozenset(
+    {"feedback_type", "feedback_text", "feedback_source"}
+)
 
 
 class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
@@ -165,7 +181,7 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
                     is_published=True, source=platform_source
                 )
             return self._annotate_fallback_llm(
-                self._with_list_relations(queryset)
+                self._with_list_relations(self._within_assessment(queryset))
             ).order_by("-published_at")
 
         anonymous_session_id = self.request.query_params.get(
@@ -200,8 +216,22 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
             queryset = queryset.filter(project_id=int(project))
 
         return self._annotate_fallback_llm(
-            self._with_list_relations(queryset)
+            self._with_list_relations(self._within_assessment(queryset))
         ).order_by("sort_order", "-created_at")
+
+    def _within_assessment(self, queryset):
+        """During the requester's assessment, only that assessment's chats exist."""
+        user = self.request.user
+        if not user.is_authenticated:
+            return queryset
+        return scope_to_running_assessment(queryset, user)
+
+    def perform_destroy(self, instance):
+        # An assessment chat is its instructor's record: deleting only hides it.
+        if instance.assessment_id:
+            instance.soft_delete()
+        else:
+            instance.delete()
 
     def perform_create(self, serializer):
         platform_source = detect_platform_from_request(self.request)
@@ -216,6 +246,9 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
         extra = {}
         if platform_source == AuthSourceChoice.SOCRATIC_BOTS:
             extra["history_limit"] = SOCRATIC_HISTORY_LIMIT
+        elif user:
+            # Only DARE chats run under an assessment's rules, so only they join it.
+            extra["assessment"] = running_assessment_for(user)
         serializer.save(user=user, source=platform_source, **extra)
         if user and hasattr(user, "default_prompt") and user.default_prompt:
             serializer.instance.prompt = user.default_prompt
@@ -356,9 +389,9 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
                 "conversation_id"
             )
             instance = self._annotate_fallback_llm(
-                Conversation.active_objects.filter(
-                    conversation_id=conversation_id
-                ).select_related("selected_model", "prompt", "user")
+                self._within_assessment(Conversation.active_objects)
+                .filter(conversation_id=conversation_id)
+                .select_related("selected_model", "prompt", "user")
             ).first()
             if not instance:
                 raise NotFound("Conversation not found")
@@ -458,6 +491,31 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
             self.get_serializer(self.get_queryset().get(pk=conversation.pk)).data
         )
 
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="files",
+        permission_classes=[IsAuthenticated, IsRagEnabled],
+    )
+    def attach_files(self, request, conversation_id=None):
+        """Store dropped documents unindexed and read them in full in this chat."""
+        conversation = get_object_or_404(
+            Conversation.active_objects,
+            conversation_id=conversation_id,
+            user=request.user,
+        )
+        payload = ChatAttachmentRequestSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        try:
+            files = attach_chat_files(conversation, payload.validated_data["files"])
+        except InvalidChatAttachment as error:
+            return Response({"error": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        response = ChatAttachmentResponseSerializer(
+            {"files": files, "selected_file_ids": conversation.selected_file_ids},
+            context=self.get_serializer_context(),
+        )
+        return Response(response.data, status=status.HTTP_201_CREATED)
+
     @action(detail=True, methods=["get"], url_path="messages")
     def list_messages(self, request, conversation_id=None):
         """
@@ -465,9 +523,11 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
         Allows access if user is the owner or the conversation is published.
         Used for read-only message loading of shared conversations.
         """
-        conversation = Conversation.active_objects.filter(
-            conversation_id=conversation_id
-        ).first()
+        conversation = (
+            self._within_assessment(Conversation.active_objects)
+            .filter(conversation_id=conversation_id)
+            .first()
+        )
 
         if not conversation:
             raise SharingAPIException(
@@ -831,14 +891,42 @@ class MessageViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         return (
-            Message.active_objects.filter(conversation__user=self.request.user)
+            scope_to_running_assessment(
+                Message.active_objects.filter(conversation__user=self.request.user),
+                self.request.user,
+                field="conversation__assessment",
+            )
             .select_related("llm", "conversation")
-            .prefetch_related("files", "tags", "snippets__file", "web_search_sources")
+            .prefetch_related(*message_file_prefetches(), "tags", "web_search_sources")
         )
 
-    def get_serializer_context(self):
-        context = super().get_serializer_context()
-        return context
+    def perform_create(self, serializer):
+        self._keep_assessment_record(
+            serializer.validated_data["conversation"], serializer.validated_data
+        )
+        serializer.save()
+
+    def perform_update(self, serializer):
+        self._keep_assessment_record(
+            serializer.instance.conversation, serializer.validated_data
+        )
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        if instance.conversation.assessment_id:
+            instance.soft_delete()
+        else:
+            instance.delete()
+
+    @staticmethod
+    def _keep_assessment_record(conversation, changes) -> None:
+        """An assessment chat is its instructor's record.
+
+        Only the chat itself writes its messages; over REST they take a
+        reaction and nothing else.
+        """
+        if conversation.assessment_id and changes.keys() - MESSAGE_REACTION_FIELDS:
+            raise PermissionDenied("Messages in an assessment chat can't be changed.")
 
     @action(detail=True, methods=["post"], url_path="soft-delete")
     def soft_delete_message(self, request, pk=None):

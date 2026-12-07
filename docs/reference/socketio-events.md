@@ -319,6 +319,11 @@ Error during message processing.
 }
 ```
 
+Assessment mode adds two codes. `assessment_locked`: the chat is not part of
+the assessment running for this user. `assessment_ended`: the chat belongs to
+an assessment that is not running, so it takes no more turns. Both refuse
+`send_message` and `regenerate_response` before anything is saved.
+
 ## /workflow namespace
 
 ### Client → server events
