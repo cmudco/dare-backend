@@ -180,6 +180,15 @@ class Migration(migrations.Migration):
                     ),
                 ),
                 (
+                    "rev",
+                    models.CharField(
+                        blank=True,
+                        default="",
+                        help_text="The forgotten revision; empty for the whole memory.",
+                        max_length=255,
+                    ),
+                ),
+                (
                     "forgotten_at",
                     models.DateTimeField(help_text="When the memory was forgotten."),
                 ),
@@ -230,7 +239,7 @@ class Migration(migrations.Migration):
         migrations.AddConstraint(
             model_name="memorytombstone",
             constraint=models.UniqueConstraint(
-                fields=("user", "origin", "identifier"),
+                fields=("user", "origin", "identifier", "rev"),
                 name="one_tombstone_per_forgotten_memory",
             ),
         ),

@@ -7,7 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from memory.services import api_service as memory_service
-from memory.services import backfill, omp_export, omp_import, portability
+from memory.services import backfill, omp_bundle, omp_export, omp_import, portability
 
 from .serializers import (
     ClearResponseSerializer,
@@ -189,8 +189,13 @@ class MemoryViewSet(viewsets.ViewSet):
         responses={201: MemoryImportRunSerializer},
     )
     def omp_import(self, request):
+        bundle = request.FILES.get("file")
         try:
-            run = omp_import.import_archive(request.user, request.data)
+            run = (
+                omp_bundle.import_bundle(request.user, bundle)
+                if bundle
+                else omp_import.import_archive(request.user, request.data)
+            )
         except omp_import.OmpImportError as error:
             return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(

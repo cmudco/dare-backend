@@ -108,16 +108,21 @@ TOKEN_WARNING = round(TOKEN_BUDGET * 0.8)
 
 # Open Memory Protocol exchange
 
-# Editors' draft v0.5, minimal profile. The draft is not an adopted standard.
-OMP_PROTOCOL_VERSION = "0.5"
+# Editors' draft v0.6.1, minimal profile. The draft is not an adopted standard.
+OMP_PROTOCOL_VERSION = "0.6"
 OMP_PROFILE = "minimal"
+# DARE's own fields travel under this prefix, so they cannot collide with a
+# standard field name.
+OMP_EXTENSION_PREFIX = "dare."
 OMP_WRITER_ID = "agent:dare-memory-writer"
 # Left out of an export unless the person opts in: a receiver that does not
 # know DARE's held state would treat these as ordinary active memories.
 OMP_WITHHELD_SENSITIVITIES = frozenset({Sensitivity.HEALTH, Sensitivity.THIRD_PARTY})
-OMP_IMPORT_VERSIONS = frozenset({"0.2", OMP_PROTOCOL_VERSION})
+OMP_IMPORT_VERSIONS = frozenset({"0.2", "0.5", OMP_PROTOCOL_VERSION})
+OMP_FORGET_REASONS = frozenset({"user_request", "legal", "retention_expiry", "error"})
 OMP_TEXT_MEDIA_TYPES = frozenset({"text/plain", "text/markdown"})
 OMP_IMPORT_MAX_RECORDS = 3000
+OMP_BUNDLE_MAX_BYTES = 32 * 1024 * 1024
 OMP_IMPORT_BODY_LIMIT = 4000
 
 

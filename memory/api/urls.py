@@ -5,7 +5,7 @@ working unchanged; the v2 surface exposes the layered store for round 2.
 """
 
 from django.urls import include, path
-from rest_framework.parsers import JSONParser
+from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.renderers import JSONRenderer
 from rest_framework.routers import DefaultRouter
 
@@ -65,8 +65,10 @@ urlpatterns = [
     path(
         "v2/omp/import/",
         # The file's own field names must arrive untouched, so this route
-        # skips the global camel-case parser.
-        MemoryViewSet.as_view({"post": "omp_import"}, parser_classes=[JSONParser]),
+        # skips the global camel-case parser. A bundle arrives as an upload.
+        MemoryViewSet.as_view(
+            {"post": "omp_import"}, parser_classes=[JSONParser, MultiPartParser]
+        ),
         name="memory-v2-omp-import",
     ),
     path(

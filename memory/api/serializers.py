@@ -40,6 +40,10 @@ class OmpReceiptEntrySerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=OmpOutcome.choices)
     reason = serializers.CharField(allow_blank=True)
     record_id = serializers.CharField(allow_blank=True)
+    label = serializers.CharField(
+        allow_blank=True,
+        help_text="The memory's title, path or opening words; empty when withheld.",
+    )
 
 
 class MemoryImportRunSerializer(serializers.Serializer):

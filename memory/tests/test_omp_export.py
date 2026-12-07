@@ -51,17 +51,26 @@ class OmpExportTests(TestCase):
         archive = export_archive(self.user)
         profile, memory = archive["memories"]
 
-        self.assertEqual(archive["manifest"]["selection"], "snapshot")
-        self.assertEqual(
-            archive["manifest"]["media_types"], ["text/markdown", "text/plain"]
-        )
+        self.assertEqual(archive["protocol_version"], "0.6")
+        self.assertEqual(archive["selection"], "snapshot")
+        self.assertEqual(archive["media_types"], ["text/markdown", "text/plain"])
         self.assertEqual(profile["path"], "USER.md")
         self.assertIn("They are called Abbas", profile["body"])
         self.assertNotIn("provenance", profile)
 
         self.assertEqual(memory["identifier"], str(record.id))
         self.assertEqual(memory["body"], "They are vegetarian.")
-        self.assertEqual(memory["evidence"], ["I'm vegetarian"])
+        self.assertEqual(
+            memory["links"],
+            [{"rel": "supported_by", "type": "quote", "target": "I'm vegetarian"}],
+        )
+        # The revision id only changes when the memory is written again.
+        self.assertEqual(export_archive(self.user)["memories"][1]["rev"], memory["rev"])
+        record.text = "They are vegan."
+        record.save()
+        self.assertNotEqual(
+            export_archive(self.user)["memories"][1]["rev"], memory["rev"]
+        )
         self.assertEqual(memory["provenance"][0]["contribution"], "authored")
         self.assertEqual(memory["provenance"][0]["kind"], "agent")
         # A one-day fact still ends after it begins.
@@ -87,13 +96,13 @@ class OmpExportTests(TestCase):
             self.bodies(archive),
             {"They are vegetarian.", "They are allergic to peanuts."},
         )
-        self.assertEqual(archive["manifest"]["selection"], "selection")
-        self.assertEqual(archive["manifest"]["x_dare_omitted"]["held_or_sensitive"], 2)
+        self.assertEqual(archive["selection"], "selection")
+        self.assertEqual(archive["dare.omitted"]["held_or_sensitive"], 2)
 
         everything = export_archive(self.user, include_sensitive=True)
         self.assertEqual(len(everything["memories"]), 4)
         held = next(m for m in everything["memories"] if "Sam" in m["body"])
-        self.assertEqual(held["status"], MemoryState.HELD)
+        self.assertEqual(held["dare.state"], MemoryState.HELD)
 
     def test_another_persons_memories_never_appear(self):
         self.fact()
@@ -114,7 +123,14 @@ class OmpExportTests(TestCase):
         self.assertEqual(memory["body"], "They live in Islamabad.")
         self.assertEqual(
             memory["links"],
-            [{"target": str(old.id), "rel": "supersedes", "dangling": True}],
+            [
+                {
+                    "rel": "supersedes",
+                    "type": "memory",
+                    "target": str(old.id),
+                    "dangling": True,
+                }
+            ],
         )
 
     def test_a_memory_holding_a_credential_is_not_exported(self):
@@ -126,11 +142,11 @@ class OmpExportTests(TestCase):
         archive = export_archive(self.user)
 
         self.assertEqual(self.bodies(archive), {"They are vegetarian."})
-        self.assertEqual(archive["manifest"]["x_dare_omitted"]["credentials"], 1)
+        self.assertEqual(archive["dare.omitted"]["credentials"], 1)
 
     def test_the_origin_is_the_same_on_every_export(self):
-        first = export_archive(self.user)["manifest"]["origin"]
-        second = export_archive(self.other)["manifest"]["origin"]
+        first = export_archive(self.user)["origin"]
+        second = export_archive(self.other)["origin"]
 
         self.assertTrue(first.startswith("dare:"))
         self.assertEqual(first, second)
@@ -152,7 +168,7 @@ class OmpExportApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         (memory,) = response.json()["memories"]
         self.assertEqual(memory["media_type"], "text/plain")
-        self.assertIn("exported_at", response.json()["manifest"])
+        self.assertIn("exported_at", response.json())
 
     def test_one_memory_can_be_read_as_its_record(self):
         user = get_user_model().objects.create_user(

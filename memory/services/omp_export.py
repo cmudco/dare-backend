@@ -23,8 +23,10 @@ from memory.services.store import row_from_record
 def export_archive(user, *, include_sensitive: bool = False) -> Dict[str, Any]:
     """Current memories and the authored profile, as one copy archive.
 
-    Retired memories are history and stay out of a snapshot. Tombstones always
-    travel, so a receiver can refuse an older copy of a forgotten memory.
+    The inline form: the manifest, with tombstones and then memories beside
+    it. Retired memories are history and stay out of a snapshot. Tombstones
+    always travel, so a receiver can refuse an older copy of a forgotten
+    memory.
     """
     origin = MemoryStoreOrigin.current()
     person = f"user:{_opaque(origin.id, 'user', user.pk)}"
@@ -80,7 +82,9 @@ def export_archive(user, *, include_sensitive: bool = False) -> Dict[str, Any]:
                     origin=arrived.origin,
                     identifier=arrived.identifier,
                     body=record.text,
-                    status=record.state,
+                    state=record.state,
+                    arrived_at=arrived.created_at.isoformat(),
+                    updated_at=record.updated_at.isoformat(),
                     provenance=[
                         omp.contributor(
                             WriterAction.IMPORT,
@@ -115,7 +119,7 @@ def export_archive(user, *, include_sensitive: bool = False) -> Dict[str, Any]:
         )
 
     return {
-        "manifest": omp.manifest(
+        **omp.manifest(
             origin=origin.label,
             exported_at=datetime.now(timezone.utc).isoformat(),
             memories=memories,
@@ -123,19 +127,22 @@ def export_archive(user, *, include_sensitive: bool = False) -> Dict[str, Any]:
             credentials=credentials,
             collisions=collisions,
         ),
-        "memories": memories,
         "tombstones": [
             omp.tombstone(
                 origin=tombstone.origin,
+                exporter=origin.label,
                 identifier=tombstone.identifier,
+                rev=tombstone.rev,
                 forgotten_at=tombstone.forgotten_at.isoformat(),
-                reason=tombstone.reason,
+                # Every forget made here is the person's own request.
+                reason=tombstone.reason if tombstone.import_run_id else "user_request",
                 person=None if tombstone.import_run_id else person,
             )
             for tombstone in MemoryTombstone.objects.filter(user=user).order_by(
                 "forgotten_at"
             )
         ],
+        "memories": memories,
     }
 
 
@@ -145,15 +152,17 @@ def export_record(user, record_id: str) -> Optional[Dict[str, Any]]:
     if record is None:
         return None
     ((origin, identifier),) = exchange_identities(user, [record])
-    archive = export_archive(user, include_sensitive=True)
-    for memory in archive["memories"]:
+    manifest = export_archive(user, include_sensitive=True)
+    memories = manifest.pop("memories")
+    del manifest["tombstones"]
+    for memory in memories:
         if (
             memory["identifier"] == identifier
-            and memory.get("x_omp_origin", archive["manifest"]["origin"]) == origin
+            and memory.get("x_omp_origin", manifest["origin"]) == origin
         ):
             return {
                 "origin": origin,
-                "manifest": archive["manifest"],
+                "manifest": manifest,
                 "memory": memory,
                 "fields": omp.field_map(
                     row_from_record(record),

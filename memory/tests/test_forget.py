@@ -113,9 +113,12 @@ class ForgetTests(TestCase):
             {tombstone["identifier"] for tombstone in archive["tombstones"]},
             {str(self.new.id), str(self.old.id)},
         )
+        # A forget made here needs no origin: the manifest already names it.
         self.assertEqual(
-            archive["tombstones"][0]["origin"], archive["manifest"]["origin"]
+            set(archive["tombstones"][0]),
+            {"identifier", "forgotten_at", "reason", "provenance"},
         )
+        self.assertEqual(archive["tombstones"][0]["reason"], "user_request")
 
     def test_forgetting_an_earlier_version_keeps_the_current_one(self):
         forget_item(self.user, str(self.old.id))

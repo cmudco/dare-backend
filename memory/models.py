@@ -355,6 +355,12 @@ class MemoryTombstone(BaseModel):
         max_length=255,
         help_text=_("The forgotten memory's identifier in that store."),
     )
+    rev = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text=_("The forgotten revision; empty for the whole memory."),
+    )
     forgotten_at = models.DateTimeField(
         help_text=_("When the memory was forgotten."),
     )
@@ -381,13 +387,13 @@ class MemoryTombstone(BaseModel):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["user", "origin", "identifier"],
+                fields=["user", "origin", "identifier", "rev"],
                 name="one_tombstone_per_forgotten_memory",
             ),
         ]
 
     def __str__(self):
-        return f"Tombstone for {self.origin} {self.identifier}"
+        return f"Tombstone for {self.origin} {self.identifier} {self.rev}".rstrip()
 
 
 class MemoryImportRun(BaseModel):

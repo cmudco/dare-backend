@@ -8,7 +8,7 @@ and whatever is accepted waits as held until the person releases it.
 import hashlib
 import logging
 from dataclasses import replace
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, NamedTuple, Set, Tuple
 
 from django.db import transaction
 from django.utils import timezone
@@ -36,6 +36,15 @@ from memory.services.ledger import LedgerEvent, record_event
 logger = logging.getLogger(__name__)
 
 Identity = Tuple[str, str]
+# An identity plus one revision of it; an empty revision means all of them.
+Revision = Tuple[str, str, str]
+
+
+class Held(NamedTuple):
+    """A memory already here: its text and, for an import, the revision that came."""
+
+    text: str
+    rev: str
 
 
 class OmpImportError(Exception):
@@ -44,35 +53,44 @@ class OmpImportError(Exception):
 
 def import_archive(user, data: Any) -> MemoryImportRun:
     """Store what the file offers and return the run with its receipt."""
-    origin, raw_memories, raw_tombstones = _envelope(data)
-    originals = omp.identity_map(data["manifest"])
+    archive = _inline(data)
+    origin, raw_memories, raw_tombstones = _envelope(archive)
+    originals = omp.identity_map(archive)
     local = MemoryStoreOrigin.current().label
 
-    forgotten: Set[Identity] = set(
-        MemoryTombstone.objects.filter(user=user).values_list("origin", "identifier")
+    forgotten: Set[Revision] = set(
+        MemoryTombstone.objects.filter(user=user).values_list(
+            "origin", "identifier", "rev"
+        )
     )
-    # What is already here, keyed the way a file names it, with its text.
-    here: Dict[Identity, str] = {
-        (local, str(pk)): text
+    # What is already here, keyed the way a file names it.
+    here: Dict[Identity, Held] = {
+        (local, str(pk)): Held(text, "")
         for pk, text in MemoryRecord.objects.filter(user=user).values_list("pk", "text")
     }
     here.update(
         {
-            (row_origin, identifier): text
-            for row_origin, identifier, text in MemoryImportedRecord.objects.filter(
-                user=user
-            ).values_list("origin", "identifier", "record__text")
+            (row_origin, identifier): Held(text, raw.get("rev", ""))
+            for row_origin, identifier, text, raw in (
+                MemoryImportedRecord.objects.filter(user=user).values_list(
+                    "origin", "identifier", "record__text", "raw"
+                )
+            )
         }
     )
 
     entries: List[Dict[str, Any]] = []
-    markers = []
+    markers: List[omp.Forgotten] = []
     for raw in raw_tombstones:
-        marker = omp.read_tombstone(raw)
+        marker = omp.read_tombstone(raw, origin)
         if marker is None:
             continue
-        identity = marker[:2]
-        if identity in here:
+        identity = (marker.origin, marker.identifier)
+        held = here.get(identity)
+        # A marker for one revision is about our copy unless we know ours is another.
+        if held is not None and (
+            not marker.rev or not held.rev or marker.rev == held.rev
+        ):
             entries.append(
                 _entry(
                     "tombstone",
@@ -82,10 +100,10 @@ def import_archive(user, data: Any) -> MemoryImportRun:
                     "here; forget it yourself if you want it gone.",
                 )
             )
-        elif identity in forgotten:
+        elif {(*identity, ""), (*identity, marker.rev)} & forgotten:
             entries.append(_entry("tombstone", identity, OmpOutcome.UNCHANGED))
         else:
-            forgotten.add(identity)
+            forgotten.add((*identity, marker.rev))
             markers.append(marker)
             entries.append(_entry("tombstone", identity, OmpOutcome.ACCEPTED))
 
@@ -101,17 +119,27 @@ def import_archive(user, data: Any) -> MemoryImportRun:
             )
         identity = (parsed.origin, parsed.identifier)
         if isinstance(parsed, omp.Refusal):
-            entries.append(_entry("memory", identity, parsed.status, parsed.reason))
+            entries.append(
+                _entry(
+                    "memory",
+                    identity,
+                    parsed.status,
+                    parsed.reason,
+                    label=parsed.label,
+                )
+            )
         elif identity in seen:
             entries.append(
                 _entry(
                     "memory",
                     identity,
                     OmpOutcome.REJECTED,
-                    "It appears more than once in this file.",
+                    "It appears more than once in this file. Only the first "
+                    "was read.",
+                    label=omp.receipt_label(raw),
                 )
             )
-        elif identity in forgotten:
+        elif {(*identity, ""), (*identity, parsed.rev)} & forgotten:
             entries.append(
                 _entry(
                     "memory",
@@ -121,13 +149,14 @@ def import_archive(user, data: Any) -> MemoryImportRun:
                 )
             )
         elif identity in here:
-            same = here[identity] == parsed.text
+            same = here[identity].text == parsed.text
             entries.append(
                 _entry(
                     "memory",
                     identity,
                     OmpOutcome.UNCHANGED if same else OmpOutcome.REJECTED,
                     "" if same else "A different version is already here.",
+                    label=omp.receipt_label(raw),
                 )
             )
         else:
@@ -145,13 +174,14 @@ def import_archive(user, data: Any) -> MemoryImportRun:
             [
                 MemoryTombstone(
                     user=user,
-                    origin=marker_origin,
-                    identifier=identifier,
-                    forgotten_at=forgotten_at or timezone.now(),
-                    reason=reason,
+                    origin=marker.origin,
+                    identifier=marker.identifier,
+                    rev=marker.rev,
+                    forgotten_at=marker.forgotten_at or timezone.now(),
+                    reason=marker.reason,
                     import_run=run,
                 )
-                for marker_origin, identifier, forgotten_at, reason in markers
+                for marker in markers
             ],
             ignore_conflicts=True,
         )
@@ -203,6 +233,7 @@ def import_archive(user, data: Any) -> MemoryImportRun:
                     OmpOutcome.TRANSFORMED if item.notes else OmpOutcome.ACCEPTED,
                     " ".join(notes),
                     record_id=str(record.id),
+                    label=omp.receipt_label(item.raw),
                 )
             )
 
@@ -270,12 +301,35 @@ def _held_imports(user):
     )
 
 
-def _envelope(data: Any) -> Tuple[str, List[Any], List[Any]]:
-    if not isinstance(data, dict) or not isinstance(data.get("manifest"), dict):
+def _inline(data: Any) -> Dict[str, Any]:
+    """The file in the inline form: the manifest with its records beside it.
+
+    Drafts before 0.6 nested the manifest under its own key and dated a
+    forget with ``deleted_at``. Remove this once no sender we read writes that.
+    """
+    if not isinstance(data, dict):
         raise OmpImportError("This is not an Open Memory Protocol file.")
-    manifest = data["manifest"]
-    version = manifest.get("protocol_version")
-    if version not in OMP_IMPORT_VERSIONS:
+    manifest = data.get("manifest")
+    if not isinstance(manifest, dict):
+        return data
+    tombstones = data.get("tombstones", [])
+    if isinstance(tombstones, list):
+        tombstones = [
+            (
+                {**marker, "forgotten_at": marker.get("deleted_at")}
+                if isinstance(marker, dict) and "forgotten_at" not in marker
+                else marker
+            )
+            for marker in tombstones
+        ]
+    return {**manifest, "memories": data.get("memories"), "tombstones": tombstones}
+
+
+def _envelope(manifest: Dict[str, Any]) -> Tuple[str, List[Any], List[Any]]:
+    if "protocol_version" not in manifest:
+        raise OmpImportError("This is not an Open Memory Protocol file.")
+    version = manifest["protocol_version"]
+    if not isinstance(version, str) or version not in OMP_IMPORT_VERSIONS:
         raise OmpImportError(
             f"This file uses protocol version {version!r}. Versions "
             f"{', '.join(sorted(OMP_IMPORT_VERSIONS))} can be imported."
@@ -285,8 +339,12 @@ def _envelope(data: Any) -> Tuple[str, List[Any], List[Any]]:
         raise OmpImportError("The file does not say which store it came from.")
     if manifest.get("intent", "copy") != "copy":
         raise OmpImportError("Only a copy can be imported, not a move.")
-    memories = data.get("memories")
-    tombstones = data.get("tombstones", [])
+    if "files" in manifest and "memories" not in manifest:
+        raise OmpImportError(
+            "This is the manifest of a bundle. Import a single-file export instead."
+        )
+    memories = manifest.get("memories")
+    tombstones = manifest.get("tombstones", [])
     if not isinstance(memories, list) or not isinstance(tombstones, list):
         raise OmpImportError("The file has no list of memories.")
     if len(memories) > OMP_IMPORT_MAX_RECORDS:
@@ -303,6 +361,7 @@ def _entry(
     status: str,
     reason: str = "",
     record_id: str = "",
+    label: str = "",
 ) -> Dict[str, Any]:
     return {
         "kind": kind,
@@ -311,6 +370,7 @@ def _entry(
         "status": status,
         "reason": reason,
         "record_id": record_id,
+        "label": label,
     }
 
 

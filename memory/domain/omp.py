@@ -1,16 +1,19 @@
 """Translate archive rows into Open Memory Protocol memory objects.
 
 OMP is a transfer format, so storage and recall stay as they are and every
-field mapping lives in this one module. The target is the editors' draft v0.5
-minimal profile, which is not an adopted standard.
+field mapping lives in this one module. The target is the editors' draft
+v0.6.1 minimal profile, which is not an adopted standard.
 """
 
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import AbstractSet, Any, Dict, List, Optional, Tuple, Union
 
 from memory.constants import (
+    OMP_EXTENSION_PREFIX,
+    OMP_FORGET_REASONS,
     OMP_IMPORT_BODY_LIMIT,
     OMP_PROFILE,
     OMP_PROTOCOL_VERSION,
@@ -36,6 +39,9 @@ _PERSON_CONTRIBUTIONS = {
 CONTRIBUTING_ACTIONS = _WRITER_ACTIONS | frozenset(_PERSON_CONTRIBUTIONS)
 
 _FOLDERS = {MemoryKind.FACT: "facts", MemoryKind.PROCEDURE: "rules"}
+# The sentence a memory was learned from, carried as a link to a plain string.
+_QUOTE = "quote"
+_PROFILE = "profile"
 
 
 def contributor(action: str, at: str, person: str) -> Dict[str, str]:
@@ -69,19 +75,28 @@ def record_memory(
     A missing ``provenance`` means the author is unknown, so it is left out
     when the ledger has nothing rather than filled with a guess.
     """
-    evidence: List[Any] = []
-    if row.provenance:
-        evidence.append(row.provenance)
-    if source_ref:
-        # The transcript stays in DARE, so a receiver cannot follow this.
-        evidence.append({"ref": source_ref, "relation": "stated", "dangling": True})
-
     links: List[Dict[str, Any]] = []
     if row.replaces:
-        link: Dict[str, Any] = {"target": row.replaces, "rel": "supersedes"}
+        link: Dict[str, Any] = {
+            "rel": "supersedes",
+            "type": "memory",
+            "target": row.replaces,
+        }
         if row.replaces not in exported_ids:
             link["dangling"] = True
         links.append(link)
+    if row.provenance:
+        links.append({"rel": "supported_by", "type": _QUOTE, "target": row.provenance})
+    if source_ref:
+        # The transcript stays in DARE, so a receiver cannot follow this.
+        links.append(
+            {
+                "rel": "supported_by",
+                "type": "transcript",
+                "target": source_ref,
+                "dangling": True,
+            }
+        )
 
     tags = [row.kind]
     if row.sensitivity != Sensitivity.NONE:
@@ -90,6 +105,7 @@ def record_memory(
     return _present(
         {
             "identifier": row.id,
+            "rev": _rev(row.id, updated_at, row.text),
             "protocol_version": OMP_PROTOCOL_VERSION,
             "media_type": "text/plain",
             "path": (
@@ -101,25 +117,20 @@ def record_memory(
             "updated_at": updated_at,
             "valid_from": _day_start(row.valid_from),
             "valid_until": _day_end(row.valid_until),
-            "status": row.state,
             "weight": row.importance,
             "provenance": provenance,
-            "evidence": evidence,
             "links": links,
-            "attributes": {
-                "dare": _present(
-                    {
-                        "kind": row.kind,
-                        "key": row.key,
-                        "sensitivity": row.sensitivity,
-                        "confidence": row.confidence,
-                        "reinforced": row.reinforced,
-                        "occurred_at": row.occurred_at,
-                        "pinned_to": row.pinned_to,
-                        "applies_when": row.applies_when,
-                    }
-                )
-            },
+            **_own(
+                state=row.state,
+                kind=row.kind,
+                key=row.key,
+                sensitivity=row.sensitivity,
+                confidence=row.confidence,
+                reinforced=row.reinforced,
+                occurred_at=row.occurred_at,
+                pinned_to=row.pinned_to,
+                applies_when=row.applies_when,
+            ),
             "body": row.text,
         }
     )
@@ -152,17 +163,18 @@ def field_map(
             "note": note,
         }
 
-    in_dare = "No standard field yet, so it travels in DARE's own section."
+    in_dare = "No standard field yet, so it travels under DARE's own prefix."
+    state = _own_name("state")
     entries = [
         entry("text", row.text, ["body"], _KEPT, "The memory itself, word for word."),
-        entry("state", row.state, ["status"], _KEPT, "Active or held."),
+        entry("state", row.state, [state], _KEPT, f"Active or held. {in_dare}"),
     ]
     if imported:
         entries += [
             entry(
                 "id",
                 row.id,
-                ["identifier", "x_omp_origin"],
+                ["identifier", "x_omp_origin", "rev"],
                 _RESHAPED,
                 "DARE keeps its own id and sends the identity its origin gave it.",
             ),
@@ -178,7 +190,7 @@ def field_map(
                 "kept exactly as it arrived",
                 sorted(
                     set(memory)
-                    - {"body", "status", "identifier", "x_omp_origin", "provenance"}
+                    - {"body", state, "identifier", "x_omp_origin", "rev", "provenance"}
                 ),
                 _KEPT,
                 "Fields DARE does not use are passed on untouched.",
@@ -188,41 +200,54 @@ def field_map(
         folder = _FOLDERS[row.kind]
         candidates = [
             ("id", row.id, ["identifier"], _KEPT, "With the origin, its identity."),
-            ("kind", row.kind, ["tags"], _RESHAPED, "A fact or a rule becomes a tag."),
+            (
+                "kind",
+                row.kind,
+                ["tags", _own_name("kind")],
+                _RESHAPED,
+                "A fact or a rule becomes a tag.",
+            ),
             (
                 "key",
                 row.key,
-                ["path"],
+                ["path", _own_name("key")],
                 _RESHAPED,
                 f"Becomes a folder-style path under {folder}/.",
             ),
             (
                 "applies when",
                 row.applies_when,
-                ["attributes"],
+                [_own_name("applies_when")],
                 _KEPT,
                 in_dare,
             ),
             ("importance", row.importance, ["weight"], _KEPT, "Same number."),
-            ("confidence", row.confidence, ["attributes"], _KEPT, in_dare),
+            ("confidence", row.confidence, [_own_name("confidence")], _KEPT, in_dare),
+            (
+                "times confirmed",
+                row.reinforced,
+                [_own_name("reinforced")],
+                _KEPT,
+                in_dare,
+            ),
             (
                 "sensitivity",
                 row.sensitivity,
-                ["tags"] if row.sensitivity != Sensitivity.NONE else ["attributes"],
+                ["tags", _own_name("sensitivity")],
                 _RESHAPED,
-                "A health, safety or third-party label becomes a tag.",
+                "A health, safety or third-party label also becomes a tag.",
             ),
             (
                 "source sentence",
                 row.provenance,
-                ["evidence"],
+                ["links"],
                 _RESHAPED,
-                "What you said that it was learned from. OMP calls this evidence.",
+                "What you said that it was learned from, as a supporting link.",
             ),
             (
                 "source chat",
                 "conversation" if row.source_conversation_id else "",
-                ["evidence"],
+                ["links"],
                 _RESHAPED,
                 "Sent as a reference only. The chat itself stays in DARE.",
             ),
@@ -249,8 +274,14 @@ def field_map(
                 _RESHAPED,
                 "A day becomes a UTC timestamp.",
             ),
-            ("happened on", row.occurred_at, ["attributes"], _KEPT, in_dare),
-            ("pinned to", row.pinned_to, ["attributes"], _KEPT, in_dare),
+            (
+                "happened on",
+                row.occurred_at,
+                [_own_name("occurred_at")],
+                _KEPT,
+                in_dare,
+            ),
+            ("pinned to", row.pinned_to, [_own_name("pinned_to")], _KEPT, in_dare),
             (
                 "replaces",
                 row.replaces,
@@ -296,24 +327,42 @@ def forwarded_memory(
     origin: str,
     identifier: str,
     body: str,
-    status: str,
+    state: str,
+    arrived_at: str,
+    updated_at: str,
     provenance: List[Dict[str, str]],
 ) -> Dict[str, Any]:
     """An imported memory on its way out again, under its original identity.
 
-    Everything that arrived is passed on, including fields DARE does not use.
-    Only what changed here is overlaid, and a checksum that no longer matches
-    the text is dropped rather than passed on stale.
+    Everything that arrived is passed on, including fields DARE does not use,
+    and its revision id is kept. Text edited here makes a new revision that
+    supersedes the one that arrived, and its stale checksum is dropped.
     """
+    received = raw.get("rev")
+    arrived = (
+        received if _label(received) else _rev(identifier, arrived_at, raw["body"])
+    )
     memory = {
         **raw,
         "identifier": identifier,
         "x_omp_origin": origin,
+        "rev": arrived,
         "body": body,
-        "status": status,
+        _own_name("state"): state,
     }
-    if body != raw.get("body"):
+    if body != raw["body"].strip():
         memory.pop("checksum", None)
+        memory["rev"] = _rev(identifier, updated_at, body)
+        memory["ancestors"] = [arrived, *raw.get("ancestors", [])]
+        memory["links"] = [
+            *raw.get("links", []),
+            {
+                "rel": "supersedes",
+                "type": "memory",
+                "target": identifier,
+                "rev": arrived,
+            },
+        ]
     memory["provenance"] = [*raw.get("provenance", []), *provenance]
     return memory
 
@@ -334,6 +383,7 @@ def document_memory(
     """
     return {
         "identifier": identifier,
+        "rev": _rev(identifier, updated_at, markdown),
         "protocol_version": OMP_PROTOCOL_VERSION,
         "media_type": "text/markdown",
         "path": "USER.md",
@@ -341,7 +391,7 @@ def document_memory(
         "scope": scope,
         "created_at": created_at,
         "updated_at": updated_at,
-        "attributes": {"dare": {"kind": "profile"}},
+        **_own(kind=_PROFILE),
         "body": markdown,
     }
 
@@ -349,22 +399,28 @@ def document_memory(
 def tombstone(
     *,
     origin: str,
+    exporter: str,
     identifier: str,
+    rev: str,
     forgotten_at: str,
     reason: str,
     person: Optional[str],
 ) -> Dict[str, Any]:
     """A forgotten memory as it travels: when, who and why, never the content.
 
-    ``person`` is left out for a forget another store reported, because who
-    did it there is not known here.
+    Without a ``rev`` the whole memory is retired. ``origin`` is named only
+    when another store issued the identifier. ``person`` is left out for a
+    forget another store reported, because who did it there is not known here.
     """
-    marker: Dict[str, Any] = {
-        "origin": origin,
-        "identifier": identifier,
-        "deleted_at": forgotten_at,
-        "reason": reason,
-    }
+    marker = _present(
+        {
+            "identifier": identifier,
+            "rev": rev,
+            "origin": origin if origin != exporter else None,
+            "forgotten_at": forgotten_at,
+            "reason": reason if reason in OMP_FORGET_REASONS else None,
+        }
+    )
     if person:
         marker["provenance"] = [
             {
@@ -402,7 +458,7 @@ def manifest(
         "media_types": sorted({memory["media_type"] for memory in memories}),
     }
     if omitted:
-        result["x_dare_omitted"] = {
+        result[_own_name("omitted")] = {
             "held_or_sensitive": withheld,
             "credentials": credentials,
             "identifier_collisions": collisions,
@@ -412,6 +468,21 @@ def manifest(
 
 def _present(fields: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in fields.items() if value not in (None, "", [])}
+
+
+def _own_name(name: str) -> str:
+    return f"{OMP_EXTENSION_PREFIX}{name}"
+
+
+def _own(**fields: Any) -> Dict[str, Any]:
+    """Fields with no standard name, under DARE's prefix."""
+    return {_own_name(name): value for name, value in fields.items()}
+
+
+def _rev(identifier: str, written_at: str, body: str) -> str:
+    """An id for one revision: it changes whenever the memory is written again."""
+    stamp = f"{identifier}\n{written_at}\n{body}"
+    return hashlib.sha256(stamp.encode()).hexdigest()[:16]
 
 
 def _day_start(day: Optional[str]) -> Optional[str]:
@@ -431,6 +502,7 @@ class Incoming:
 
     origin: str
     identifier: str
+    rev: str
     kind: str
     key: str
     text: str
@@ -455,10 +527,11 @@ class Refusal:
     identifier: str
     status: str
     reason: str
+    label: str = ""
 
 
 _KEY = re.compile(r"^[a-z0-9_\-]+(:[a-z0-9_\-]+)*$")
-_LIST_FIELDS = ("tags", "scope", "provenance", "evidence", "links")
+_LIST_FIELDS = ("tags", "scope", "provenance", "links", "ancestors")
 
 
 def read_memory(raw: Any, manifest_origin: str) -> Union[Incoming, Refusal]:
@@ -473,12 +546,15 @@ def read_memory(raw: Any, manifest_origin: str) -> Union[Incoming, Refusal]:
     identifier = raw.get("identifier")
     origin = raw.get("x_omp_origin", manifest_origin)
 
-    def refuse(reason: str, status: str = OmpOutcome.REJECTED) -> Refusal:
+    def refuse(
+        reason: str, status: str = OmpOutcome.REJECTED, named: bool = True
+    ) -> Refusal:
         return Refusal(
             origin if _label(origin) else manifest_origin,
             identifier if _label(identifier) else "",
             status,
             reason,
+            receipt_label(raw) if named else "",
         )
 
     if not _label(identifier) or not _label(origin):
@@ -491,11 +567,18 @@ def read_memory(raw: Any, manifest_origin: str) -> Union[Incoming, Refusal]:
         or media_type.split(";")[0].strip().lower() not in OMP_TEXT_MEDIA_TYPES
     ):
         return refuse("Only plain text and markdown memories can be imported.")
+    if raw.get("stub") or raw.get("body_encoding"):
+        return refuse("Its text is not in the file, only a pointer to it.")
+    rev = raw.get("rev", "")
+    if rev != "" and not _label(rev):
+        return refuse("Its revision id is malformed.")
 
-    attributes = raw.get("attributes")
-    dare = attributes.get("dare") if isinstance(attributes, dict) else None
-    dare = dare if isinstance(dare, dict) else {}
-    if dare.get("kind") == "profile":
+    dare = {
+        name[len(OMP_EXTENSION_PREFIX) :]: value
+        for name, value in raw.items()
+        if name.startswith(OMP_EXTENSION_PREFIX)
+    }
+    if dare.get("kind") == _PROFILE:
         return refuse(
             "A hand-written profile is not imported. Copy the lines you want.",
             OmpOutcome.OMITTED,
@@ -515,14 +598,22 @@ def read_memory(raw: Any, manifest_origin: str) -> Union[Incoming, Refusal]:
         key = ""
     applies_when = str(dare.get("applies_when") or "")[:300] if is_rule else ""
     source_sentence = next(
-        (item[:400] for item in raw.get("evidence", []) if isinstance(item, str)), ""
+        (
+            link["target"][:400]
+            for link in raw.get("links", [])
+            if isinstance(link, dict)
+            and link.get("rel") == "supported_by"
+            and link.get("type") == _QUOTE
+            and isinstance(link.get("target"), str)
+        ),
+        "",
     )
 
     policy = inspect_write("\n".join([key, applies_when, text, source_sentence]))
     if policy.credential:
-        return refuse("It contains a credential.")
+        return refuse("It contains a credential.", named=False)
     if policy.override:
-        return refuse("It tries to override instructions.")
+        return refuse("It tries to override instructions.", named=False)
 
     notes = []
     sensitivity = dare.get("sensitivity")
@@ -536,6 +627,7 @@ def read_memory(raw: Any, manifest_origin: str) -> Union[Incoming, Refusal]:
     return Incoming(
         origin=origin,
         identifier=identifier,
+        rev=rev,
         kind=MemoryKind.PROCEDURE if is_rule else MemoryKind.FACT,
         key=key,
         text=text,
@@ -555,19 +647,47 @@ def read_memory(raw: Any, manifest_origin: str) -> Union[Incoming, Refusal]:
     )
 
 
-def read_tombstone(raw: Any) -> Optional[Tuple[str, str, Optional[datetime], str]]:
-    """A file's forget marker as (origin, identifier, when, why), if well formed."""
+@dataclass(frozen=True)
+class Forgotten:
+    """A file's forget marker. An empty ``rev`` retires the whole memory."""
+
+    origin: str
+    identifier: str
+    rev: str
+    forgotten_at: Optional[datetime]
+    reason: str
+
+
+def receipt_label(raw: Dict[str, Any]) -> str:
+    """A short name for a memory in a receipt: its title, its path, or how it starts.
+
+    Never used for a memory refused for what it contains, or for a forgotten
+    one, so a receipt cannot keep what was turned away.
+    """
+    for field in ("title", "path", "body"):
+        value = raw.get(field)
+        if isinstance(value, str) and value.strip():
+            return " ".join(value.split())[:80]
+    return ""
+
+
+def read_tombstone(raw: Any, manifest_origin: str) -> Optional[Forgotten]:
+    """A file's forget marker, if well formed."""
     if not isinstance(raw, dict):
         return None
-    origin, identifier = raw.get("origin"), raw.get("identifier")
+    origin = raw.get("origin", manifest_origin)
+    identifier, rev = raw.get("identifier"), raw.get("rev", "")
     if not _label(origin) or not _label(identifier):
         return None
+    if rev != "" and not _label(rev):
+        return None
     reason = raw.get("reason")
-    return (
-        origin,
-        identifier,
-        _moment(raw.get("deleted_at")),
-        reason[:255] if isinstance(reason, str) else "",
+    return Forgotten(
+        origin=origin,
+        identifier=identifier,
+        rev=rev,
+        forgotten_at=_moment(raw.get("forgotten_at")),
+        reason=reason[:255] if isinstance(reason, str) else "",
     )
 
 
