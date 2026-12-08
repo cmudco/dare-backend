@@ -123,6 +123,9 @@ MIDDLEWARE = [
     "assessments.middleware.AssessmentLockMiddleware",
 ]
 
+# The frontend is on another origin; without this, downloads lose the server's filename.
+CORS_EXPOSE_HEADERS = ["Content-Disposition"]
+
 ROOT_URLCONF = "dare.urls"
 
 TEMPLATES = [
