@@ -10,6 +10,7 @@ production tier (DARE production) so behavior is preserved on rollout.
 
 ENABLE_RAG = "enable_rag"
 ENABLE_OCR = "enable_ocr"
+ENABLE_GROUP_MEMORY = "enable_group_memory"
 
 DEFAULT_FLAG_DEFINITIONS = [
     {
@@ -59,6 +60,15 @@ DEFAULT_FLAG_DEFINITIONS = [
     {
         "key": "enable_memory",
         "description": "Conversation memory feature (seed/recall).",
+        "default_enabled": False,
+    },
+    {
+        "key": ENABLE_GROUP_MEMORY,
+        "description": (
+            "Group memory: a member proposes one of their memories to their "
+            "group, the group's owner approves or declines it, and approved "
+            "memories are shown to members and used in their chats."
+        ),
         "default_enabled": False,
     },
     {

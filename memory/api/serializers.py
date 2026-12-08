@@ -6,9 +6,9 @@ declare snake_case and the frontend sees ``memoryType`` / ``createdAt``.
 
 from rest_framework import serializers
 
-from memory.constants import OmpOutcome
+from memory.constants import GroupMemoryDecision, OmpOutcome
 from memory.models import MemoryBackfillRun
-from memory.services import omp_import
+from memory.services import group_memory, omp_import
 
 
 class MemoryItemSerializer(serializers.Serializer):
@@ -132,3 +132,77 @@ class MemoryBackfillRequestSerializer(serializers.Serializer):
                 {"until": "End date must be on or after the start date."}
             )
         return attrs
+
+
+class GroupSummarySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    member_count = serializers.IntegerField()
+
+
+class SharedGroupMemorySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    content = serializers.CharField()
+    memory_type = serializers.CharField()
+    contributed_by = serializers.CharField(allow_blank=True)
+    approved_by = serializers.CharField(allow_blank=True)
+    approved_at = serializers.DateTimeField()
+    mine = serializers.BooleanField(help_text="The caller contributed it.")
+
+
+class GroupSharedResponseSerializer(serializers.Serializer):
+    group = GroupSummarySerializer(allow_null=True)
+    memories = SharedGroupMemorySerializer(many=True)
+
+
+class GroupProposalSerializer(serializers.Serializer):
+    """One of the caller's own proposals and what became of it."""
+
+    id = serializers.IntegerField()
+    record_id = serializers.UUIDField()
+    content = serializers.CharField(source="text")
+    status = serializers.CharField()
+    reason = serializers.CharField(allow_blank=True)
+    group_name = serializers.SerializerMethodField()
+    created_at = serializers.DateTimeField()
+    decided_at = serializers.DateTimeField(allow_null=True)
+
+    def get_group_name(self, proposal) -> str:
+        return group_memory.group_name(proposal.group)
+
+
+class GroupProposeRequestSerializer(serializers.Serializer):
+    record_id = serializers.UUIDField()
+
+
+class PendingGroupProposalSerializer(serializers.Serializer):
+    """All a group's owner is shown of a proposal: the offered wording."""
+
+    id = serializers.IntegerField()
+    content = serializers.CharField()
+    memory_type = serializers.CharField()
+    proposed_by = serializers.CharField()
+    created_at = serializers.DateTimeField()
+    changed_since = serializers.BooleanField(
+        help_text="The memory no longer matches what was offered."
+    )
+    readers = serializers.IntegerField(
+        help_text="How many group members will be able to read it."
+    )
+
+
+class GroupReviewSerializer(serializers.Serializer):
+    group = GroupSummarySerializer()
+    pending = PendingGroupProposalSerializer(many=True)
+    memories = SharedGroupMemorySerializer(many=True)
+
+
+class GroupDecideRequestSerializer(serializers.Serializer):
+    decision = serializers.ChoiceField(choices=GroupMemoryDecision.choices)
+    reason = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class GroupDecisionSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    status = serializers.CharField()
+    reason = serializers.CharField(allow_blank=True)

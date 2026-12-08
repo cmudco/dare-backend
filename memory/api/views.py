@@ -7,10 +7,24 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from memory.services import api_service as memory_service
-from memory.services import backfill, omp_bundle, omp_export, omp_import, portability
+from memory.services import (
+    backfill,
+    group_memory,
+    omp_bundle,
+    omp_export,
+    omp_import,
+    portability,
+)
 
+from .permissions import IsGroupMemoryEnabled
 from .serializers import (
     ClearResponseSerializer,
+    GroupDecideRequestSerializer,
+    GroupDecisionSerializer,
+    GroupProposalSerializer,
+    GroupProposeRequestSerializer,
+    GroupReviewSerializer,
+    GroupSharedResponseSerializer,
     MemoryBackfillRequestSerializer,
     MemoryBackfillResponseSerializer,
     MemoryBackfillRunSerializer,
@@ -292,3 +306,92 @@ class MemoryViewSet(viewsets.ViewSet):
             {"run": MemoryBackfillRunSerializer(run).data},
             status=status.HTTP_202_ACCEPTED if created else status.HTTP_200_OK,
         )
+
+
+class GroupMemoryViewSet(viewsets.ViewSet):
+    """Memories a person shares with their group once its owner approves."""
+
+    permission_classes = [IsAuthenticated, IsGroupMemoryEnabled]
+
+    @extend_schema(
+        summary="Memories the caller's group shares with them",
+        responses={200: GroupSharedResponseSerializer},
+    )
+    def shared(self, request):
+        payload = group_memory.shared_for_member(request.user)
+        return Response(GroupSharedResponseSerializer(payload).data)
+
+    @extend_schema(summary="Remove a shared group memory", responses={204: None})
+    def remove_shared(self, request, memory_id):
+        try:
+            group_memory.remove_shared(request.user, memory_id)
+        except memory_service.MemoryServiceError as error:
+            return _service_error_response(error)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @extend_schema(
+        methods=["GET"],
+        summary="The caller's own group memory proposals",
+        responses={200: GroupProposalSerializer(many=True)},
+    )
+    @extend_schema(
+        methods=["POST"],
+        summary="Propose one of the caller's memories to their group",
+        request=GroupProposeRequestSerializer,
+        responses={201: GroupProposalSerializer},
+    )
+    def proposals(self, request):
+        if request.method.lower() == "get":
+            proposals = group_memory.my_proposals(request.user)
+            return Response(GroupProposalSerializer(proposals, many=True).data)
+
+        serializer = GroupProposeRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            proposal = group_memory.propose(
+                request.user, serializer.validated_data["record_id"]
+            )
+        except memory_service.MemoryServiceError as error:
+            return _service_error_response(error)
+        return Response(
+            GroupProposalSerializer(proposal).data, status=status.HTTP_201_CREATED
+        )
+
+    @extend_schema(
+        summary="Withdraw an undecided proposal",
+        request=None,
+        responses={200: GroupProposalSerializer},
+    )
+    def withdraw(self, request, proposal_id):
+        try:
+            proposal = group_memory.withdraw(request.user, proposal_id)
+        except memory_service.MemoryServiceError as error:
+            return _service_error_response(error)
+        return Response(GroupProposalSerializer(proposal).data)
+
+    @extend_schema(
+        summary="Proposals and shared memories of each group the caller owns",
+        responses={200: GroupReviewSerializer(many=True)},
+    )
+    def review(self, request):
+        reviews = group_memory.review(request.user)
+        return Response(GroupReviewSerializer(reviews, many=True).data)
+
+    @extend_schema(
+        summary="Approve or decline a proposal as the group's owner",
+        request=GroupDecideRequestSerializer,
+        responses={200: GroupDecisionSerializer},
+    )
+    def decide(self, request, proposal_id):
+        serializer = GroupDecideRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            proposal = group_memory.decide(
+                request.user,
+                proposal_id,
+                serializer.validated_data["decision"],
+                serializer.validated_data["reason"],
+            )
+        except memory_service.MemoryServiceError as error:
+            return _service_error_response(error)
+        return Response(GroupDecisionSerializer(proposal).data)
