@@ -20,10 +20,12 @@ from assessments.models import Assessment
 from assessments.services.participation import (
     JoinRefused,
     join_by_code,
+    participants,
     running_assessment_for,
     upcoming_assessments,
 )
 from assessments.services.transcripts import (
+    export_filename,
     participant_summaries,
     transcript_messages,
     transcript_row,
@@ -124,13 +126,21 @@ class OwnedAssessmentViewSet(viewsets.GenericViewSet):
 
     @action(detail=True, methods=["get"])
     def export(self, request, group_id=None):
-        """The whole transcript as a CSV file."""
+        """The transcript as a CSV file: every student, or one ``student``."""
+        query = TranscriptQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
         assessment = self._assessment()
+        student_id = query.validated_data.get("student")
+        student = (
+            get_object_or_404(participants(assessment), pk=student_id)
+            if student_id is not None
+            else None
+        )
         response = HttpResponse(content_type="text/csv")
         response["Content-Disposition"] = (
-            f'attachment; filename="assessment-{assessment.pk}-transcript.csv"'
+            f'attachment; filename="{export_filename(assessment, student)}"'
         )
-        write_csv(assessment, response)
+        write_csv(assessment, response, student_id=student_id)
         return response
 
     def _assessment(self) -> Assessment:
