@@ -9,7 +9,7 @@ from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.renderers import JSONRenderer
 from rest_framework.routers import DefaultRouter
 
-from memory.api.views import MemoryViewSet
+from memory.api.views import GroupMemoryViewSet, MemoryViewSet
 
 router = DefaultRouter()
 router.register(r"items", MemoryViewSet, basename="memory")
@@ -97,5 +97,35 @@ urlpatterns = [
             {"get": "backfill", "post": "backfill", "delete": "backfill"}
         ),
         name="memory-v2-backfill",
+    ),
+    path(
+        "v2/group/shared/",
+        GroupMemoryViewSet.as_view({"get": "shared"}),
+        name="memory-v2-group-shared",
+    ),
+    path(
+        "v2/group/shared/<int:memory_id>/",
+        GroupMemoryViewSet.as_view({"delete": "remove_shared"}),
+        name="memory-v2-group-shared-detail",
+    ),
+    path(
+        "v2/group/proposals/",
+        GroupMemoryViewSet.as_view({"get": "proposals", "post": "proposals"}),
+        name="memory-v2-group-proposals",
+    ),
+    path(
+        "v2/group/proposals/<int:proposal_id>/withdraw/",
+        GroupMemoryViewSet.as_view({"post": "withdraw"}),
+        name="memory-v2-group-proposal-withdraw",
+    ),
+    path(
+        "v2/group/review/",
+        GroupMemoryViewSet.as_view({"get": "review"}),
+        name="memory-v2-group-review",
+    ),
+    path(
+        "v2/group/review/<int:proposal_id>/decide/",
+        GroupMemoryViewSet.as_view({"post": "decide"}),
+        name="memory-v2-group-decide",
     ),
 ]

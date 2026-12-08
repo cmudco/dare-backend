@@ -50,6 +50,22 @@ class MemoryBackfillStatus(models.TextChoices):
     FAILED = "failed", _("Failed")
 
 
+class GroupMemoryProposalStatus(models.TextChoices):
+    PROPOSED = "proposed", _("Proposed")
+    ACCEPTED = "accepted", _("Accepted")
+    REJECTED = "rejected", _("Rejected")
+    STALE = "stale", _("Stale")
+    WITHDRAWN = "withdrawn", _("Withdrawn")
+
+
+class GroupMemoryDecision(models.TextChoices):
+    ACCEPT = "accept", _("Accept")
+    REJECT = "reject", _("Reject")
+
+
+GROUP_DECLINE_REASON_MAX = 500
+
+
 ACTIVE_BACKFILL_STATUSES = (
     MemoryBackfillStatus.QUEUED,
     MemoryBackfillStatus.RUNNING,
@@ -173,6 +189,15 @@ SHORTLIST_LEXICAL_SHARE = 0.6
 SHORTLIST_IMPORTANCE_SHARE = 0.25
 SHORTLIST_RECENT_SHARE = 0.25
 SHORTLIST_SEMANTIC_SHARE = 0.5
+
+# Shared group memories reach a member's turn on meaning alone, so each kind
+# keeps the semantic bar its personal counterpart is held to.
+GROUP_TOP_K = 3
+GROUP_SHORTLIST_LIMIT = 12
+GROUP_RELEVANCE_FLOORS = {
+    MemoryKind.FACT: RELEVANCE_FLOOR,
+    MemoryKind.PROCEDURE: PROCEDURE_RELEVANCE_FLOOR,
+}
 
 KEY_SPACE_LIMIT = 300
 WRITER_RETRIEVE_TOP_K = 12
