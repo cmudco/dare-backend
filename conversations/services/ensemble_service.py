@@ -30,7 +30,11 @@ from conversations.services.tool_loop_binding import ChatStreamSink
 from conversations.services.tool_loop_service import ToolLoopResult
 from core.services.billing_service import BillingService
 from core.services.dtos.builder import ARTIFACT_TOOL_SLUGS
-from core.services.dtos.ensemble_dto import EnsembleBriefs, EnsembleRequest
+from core.services.dtos.ensemble_dto import (
+    MAX_RESPONDERS,
+    EnsembleBriefs,
+    EnsembleRequest,
+)
 from core.services.workflow_execution_service import WorkflowExecutionService
 from feature_flags.services import is_flag_enabled_for_user
 from workflows.services.ensemble_workflow_builder import (
@@ -459,6 +463,8 @@ class EnsembleTurnService:
     ) -> ToolLoopResult:
         if user is None:
             raise EnsembleError("Panels are available to signed-in users only.")
+        if len(ensemble.responder_ids) > MAX_RESPONDERS:
+            raise EnsembleError(f"A panel takes at most {MAX_RESPONDERS} seats.")
 
         depth = ensemble.depth
         responders = [await self._resolve_llm(rid) for rid in ensemble.responder_ids]

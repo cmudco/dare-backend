@@ -3,19 +3,22 @@
 from importlib import import_module
 from types import SimpleNamespace
 
+from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIClient
 
 from conversations.models import Conversation, Message
 from conversations.services.ensemble_service import (
+    EnsembleError,
     EnsembleTurn,
+    EnsembleTurnService,
     _parse_evaluation,
     ensemble_enabled_for,
     ensemble_participants,
 )
 from core.services.dtos.builder import ARTIFACT_TOOL_SLUGS
-from core.services.dtos.ensemble_dto import EnsembleRequest
+from core.services.dtos.ensemble_dto import MAX_RESPONDERS, EnsembleRequest
 from feature_flags.models import FeatureFlag, UserFeatureOverride
 from users.models import User
 
@@ -188,6 +191,28 @@ class RepeatedSeatTests(SimpleTestCase):
         self.assertEqual(snapshots["evaluator-1"]["label"], "GPT · 1")
         self.assertIsNone(snapshots["chairman"]["seat"])
         self.assertEqual(snapshots["chairman"]["label"], "Claude")
+
+
+class SeatCapTests(SimpleTestCase):
+    def test_a_line_up_over_the_seat_cap_is_refused_before_any_model_runs(self):
+        ensemble = EnsembleRequest.parse(
+            {
+                "depth": "council",
+                "responder_ids": [5] * (MAX_RESPONDERS + 1),
+                "chairman_id": 5,
+            }
+        )
+        service = EnsembleTurnService(send=None, resolve_descriptor=None)
+
+        with self.assertRaisesMessage(EnsembleError, f"at most {MAX_RESPONDERS}"):
+            async_to_sync(service.run)(
+                ensemble=ensemble,
+                message_data={},
+                message_obj=None,
+                conversation=None,
+                user=object(),
+                platform=None,
+            )
 
 
 class SavedDeliberationBackfillTests(TestCase):
