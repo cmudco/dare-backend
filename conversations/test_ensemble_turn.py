@@ -7,6 +7,7 @@ from django.apps import apps
 from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIClient
 
+from conversations.models import Conversation, Message
 from conversations.services.ensemble_service import (
     EnsembleTurn,
     _parse_evaluation,
@@ -19,6 +20,9 @@ from feature_flags.models import FeatureFlag, UserFeatureOverride
 from users.models import User
 
 ensemble_flag = import_module("feature_flags.migrations.0007_seed_ensemble_flag")
+seat_backfill = import_module(
+    "conversations.migrations.0121_backfill_deliberation_seats"
+)
 
 
 class EnsembleRequestTests(SimpleTestCase):
@@ -184,6 +188,46 @@ class RepeatedSeatTests(SimpleTestCase):
         self.assertEqual(snapshots["evaluator-1"]["label"], "GPT · 1")
         self.assertIsNone(snapshots["chairman"]["seat"])
         self.assertEqual(snapshots["chairman"]["label"], "Claude")
+
+
+class SavedDeliberationBackfillTests(TestCase):
+    def test_saved_deliberations_get_the_seats_a_live_one_sends(self):
+        user = User.objects.create_user(
+            email="ensemble-backfill@example.com", password="password"
+        )
+        conversation = Conversation.active_objects.create(user=user)
+        saved = Message.active_objects.create(
+            conversation=conversation,
+            sender_type=2,
+            deliberation={
+                "responders": [
+                    {"modelName": "GPT"},
+                    {"modelName": "Claude"},
+                    {"modelName": "GPT"},
+                ],
+                "chairman": {"modelName": "Claude"},
+            },
+        )
+        live = {
+            "responders": [{"seat": 1, "label": "GPT", "modelName": "GPT"}],
+            "chairman": {"seat": None, "label": "Chair", "modelName": "GPT"},
+        }
+        current = Message.active_objects.create(
+            conversation=conversation, sender_type=2, deliberation=live
+        )
+
+        seat_backfill.backfill(apps, None)
+
+        saved.refresh_from_db()
+        responders = saved.deliberation["responders"]
+        self.assertEqual(
+            [(r["seat"], r["label"]) for r in responders],
+            [(1, "GPT · 1"), (2, "Claude"), (3, "GPT · 2")],
+        )
+        self.assertIsNone(saved.deliberation["chairman"]["seat"])
+        self.assertEqual(saved.deliberation["chairman"]["label"], "Claude")
+        current.refresh_from_db()
+        self.assertEqual(current.deliberation, live)
 
 
 class EnsemblePresetApiTests(TestCase):
