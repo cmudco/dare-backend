@@ -34,10 +34,19 @@ from core.services.dtos.ensemble_dto import EnsembleBriefs, EnsembleRequest
 from core.services.workflow_execution_service import WorkflowExecutionService
 from feature_flags.services import is_flag_enabled_for_user
 from workflows.services.ensemble_workflow_builder import (
-    CHAIRMAN_NODE_ID, DEPTH_COUNCIL, ROLE_CHAIRMAN, ROLE_EVALUATOR,
-    ROLE_RESPONDER, ensemble_role, evaluator_node_id,
-    get_or_create_ensemble_workflow, responder_node_id, responder_seat,
-    role_prompt_content)
+    CHAIRMAN_NODE_ID,
+    DEPTH_COUNCIL,
+    ROLE_CHAIRMAN,
+    ROLE_EVALUATOR,
+    ROLE_RESPONDER,
+    ensemble_role,
+    evaluator_node_id,
+    get_or_create_ensemble_workflow,
+    responder_node_id,
+    responder_seat,
+    role_prompt_content,
+    seat_labels,
+)
 from workflows.services.workflow_run_repository import WorkflowRunRepository
 
 logger = logging.getLogger(__name__)
@@ -143,6 +152,8 @@ class Participant:
     node_id: str
     role: str
     llm: Any
+    # The seat's name in the graph; a model on several seats is numbered.
+    label: str
     status: str = "pending"
     text: str = ""
     started: Optional[float] = None
@@ -153,6 +164,8 @@ class Participant:
 
     def snapshot(self, cost: Optional[str]) -> Dict[str, Any]:
         return {
+            "seat": responder_seat(self.node_id) or None,
+            "label": self.label,
             "modelId": str(self.llm.id),
             "modelName": self.llm.name,
             "provider": self.llm.provider,
@@ -252,7 +265,7 @@ class DeliberationTracker:
                 ranking, notes = _parse_evaluation(participant.text)
                 self.evaluations.append(
                     {
-                        "evaluatorName": participant.llm.name,
+                        "evaluatorName": participant.label,
                         "ranking": ranking,
                         "notes": notes,
                     }
@@ -385,6 +398,32 @@ class DeliberationTracker:
         ]
 
 
+def ensemble_participants(
+    depth: str, responders: List[Any], chairman: Any, briefs: EnsembleBriefs
+) -> List[Participant]:
+    """One participant per node, labelled the way the graph labels its steps."""
+    labels = seat_labels([llm.name for llm in responders])
+    participants = [
+        Participant(
+            responder_node_id(i),
+            ROLE_RESPONDER,
+            llm,
+            labels[i - 1],
+            angle=briefs.angle_for(i),
+        )
+        for i, llm in enumerate(responders, start=1)
+    ]
+    if depth == DEPTH_COUNCIL:
+        participants += [
+            Participant(evaluator_node_id(i), ROLE_EVALUATOR, llm, labels[i - 1])
+            for i, llm in enumerate(responders, start=1)
+        ]
+    participants.append(
+        Participant(CHAIRMAN_NODE_ID, ROLE_CHAIRMAN, chairman, chairman.name)
+    )
+    return participants
+
+
 class EnsembleTurnService:
     """Runs one panel or council turn and returns it in the tool loop's shape."""
 
@@ -435,18 +474,7 @@ class EnsembleTurnService:
             raise EnsembleError("The panel could not be started.")
 
         briefs = ensemble.briefs
-        participants = [
-            Participant(
-                responder_node_id(i), ROLE_RESPONDER, llm, angle=briefs.angle_for(i)
-            )
-            for i, llm in enumerate(responders, start=1)
-        ]
-        if depth == DEPTH_COUNCIL:
-            participants += [
-                Participant(evaluator_node_id(i), ROLE_EVALUATOR, llm)
-                for i, llm in enumerate(responders, start=1)
-            ]
-        participants.append(Participant(CHAIRMAN_NODE_ID, ROLE_CHAIRMAN, chairman))
+        participants = ensemble_participants(depth, responders, chairman, briefs)
 
         tracker = DeliberationTracker(
             depth=depth,

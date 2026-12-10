@@ -1,6 +1,7 @@
 """Boundary and policy decisions behind a panel/council turn."""
 
 from importlib import import_module
+from types import SimpleNamespace
 
 from django.apps import apps
 from django.test import SimpleTestCase, TestCase
@@ -10,6 +11,7 @@ from conversations.services.ensemble_service import (
     EnsembleTurn,
     _parse_evaluation,
     ensemble_enabled_for,
+    ensemble_participants,
 )
 from core.services.dtos.builder import ARTIFACT_TOOL_SLUGS
 from core.services.dtos.ensemble_dto import EnsembleRequest
@@ -153,6 +155,35 @@ class EnsembleBriefTests(SimpleTestCase):
         self.assertIn("Lead with data", seat_two)
         self.assertEqual(turn.instructions_for("chairman", "LIB"), "LIB")
         self.assertNotIn("Lead with data", turn.instructions_for("evaluator-2", "LIB"))
+
+
+class RepeatedSeatTests(SimpleTestCase):
+    def test_each_seat_of_a_repeated_model_has_its_own_number_and_label(self):
+        gpt = SimpleNamespace(id=5, name="GPT", provider="openai")
+        claude = SimpleNamespace(id=7, name="Claude", provider="anthropic")
+        briefs = EnsembleRequest.parse(
+            {
+                "depth": "council",
+                "responder_ids": [5, 5, 7],
+                "chairman_id": 7,
+                "briefs": {"angles": ["", "Skeptic"]},
+            }
+        ).briefs
+
+        participants = ensemble_participants(
+            "council", [gpt, gpt, claude], claude, briefs
+        )
+        snapshots = {p.node_id: p.snapshot(None) for p in participants}
+
+        self.assertEqual(
+            [snapshots[f"responder-{i}"]["seat"] for i in (1, 2, 3)], [1, 2, 3]
+        )
+        self.assertEqual(snapshots["responder-2"]["label"], "GPT · 2")
+        self.assertEqual(snapshots["responder-2"]["modelId"], "5")
+        self.assertEqual(snapshots["responder-2"]["angle"], "Skeptic")
+        self.assertEqual(snapshots["evaluator-1"]["label"], "GPT · 1")
+        self.assertIsNone(snapshots["chairman"]["seat"])
+        self.assertEqual(snapshots["chairman"]["label"], "Claude")
 
 
 class EnsemblePresetApiTests(TestCase):
