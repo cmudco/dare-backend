@@ -173,13 +173,15 @@ class PersonalProjectSerializer(serializers.ModelSerializer):
             if "default_model" in attrs
             else (project.default_model if project else None)
         )
+        user = self.context["request"].user
         size = measure_files(
             selected_source_files(
-                self.context["request"].user,
+                user,
                 [file.pk for file in files],
                 [folder.pk for folder in folders],
             ),
             llm,
+            user,
         )
         token_budget = full_files_token_budget(llm)
         if not size.fits(token_budget):
