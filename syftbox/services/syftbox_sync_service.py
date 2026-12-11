@@ -4,14 +4,14 @@ import logging
 import mimetypes
 
 from django_rq import enqueue
+from syftbox_connect.sync import LocalSyftBoxFile, diff
+from syftbox_connect.utils import normalize_syftbox_path
 
 from core.services.file_upload_service import FileUploadService
 from core.storage.constants import StorageBackendChoice
 from files.models import File
 from files.tasks import process_file_embeddings, refresh_file_embeddings
 from syftbox.dtos import RemoteSyftBoxFile, SyftBoxSyncResult
-from syftbox_connect.sync import LocalSyftBoxFile, diff
-from syftbox_connect.utils import normalize_syftbox_path
 from users.models import User
 
 logger = logging.getLogger(__name__)
@@ -139,6 +139,7 @@ class SyftBoxSyncService:
 
         is_valid, _ = FileUploadService.validate_file_metadata(
             size=size,
+            file_name=remote_file.name,
             content_type=content_type,
         )
 

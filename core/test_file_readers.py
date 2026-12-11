@@ -1,9 +1,29 @@
+import io
+import zipfile
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
-from core.services.file_readers import read_pdf
+from core.services.file_readers import read_bytes_as_text, read_pdf
+
+
+def slide_xml(*lines: str) -> str:
+    runs = "".join(f"<a:p><a:r><a:t>{line}</a:t></a:r></a:p>" for line in lines)
+    return (
+        '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        f"<p:cSld><p:spTree><p:sp><p:txBody>{runs}</p:txBody></p:sp></p:spTree></p:cSld>"
+        "</p:sld>"
+    )
+
+
+def pptx(slides: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, xml in slides.items():
+            archive.writestr(name, xml)
+    return buffer.getvalue()
 
 
 class PdfReaderTests(SimpleTestCase):
@@ -61,3 +81,20 @@ class PdfReaderTests(SimpleTestCase):
         open_pdf.return_value = document
 
         self.assertEqual(read_pdf(b"pdf"), "Alpha\n\nBeta")
+
+
+class PptxReaderTests(SimpleTestCase):
+    def test_slide_text_is_read_in_slide_number_order(self):
+        deck = pptx(
+            {
+                "ppt/slides/slide10.xml": slide_xml("Next steps"),
+                "ppt/slides/slide2.xml": slide_xml("Pittsburgh 311 calls", "Up 12%"),
+                "ppt/slides/slide1.xml": slide_xml("Quarterly review"),
+                "ppt/slides/_rels/slide1.xml.rels": "<Relationships/>",
+            }
+        )
+
+        self.assertEqual(
+            read_bytes_as_text(deck, "review.pptx"),
+            "Quarterly review\n\nPittsburgh 311 calls\nUp 12%\n\nNext steps",
+        )

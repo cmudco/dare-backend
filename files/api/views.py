@@ -41,7 +41,7 @@ from core.services.vision_model_service import (
 from core.storage.constants import StorageBackendChoice
 from feature_flags.permissions import IsOcrEnabled, IsRagEnabled
 
-from ..constants import ALLOWED_FILES, FileStatus
+from ..constants import FileStatus
 from ..models import DocumentChunk, File, FileShare, Folder, Tag
 from ..services.document_map_service import DocumentMapService
 from ..services.document_ocr_approval_service import (
