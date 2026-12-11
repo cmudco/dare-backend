@@ -296,6 +296,7 @@ class FileUploadService:
         overlap_size: int | None = None,
         processing_mode: str = DocumentProcessingMode.ADVANCED,
         index: bool = True,
+        folder: Folder | None = None,
     ) -> List[File]:
         """
         Upload multiple files and create file instances.
@@ -305,6 +306,7 @@ class FileUploadService:
             file_names: List of file names
             user: User instance
             tag_ids: List of tag IDs to associate with files
+            folder: The user's folder to add the files to, in the same transaction
 
         Returns:
             List of File instances
@@ -332,6 +334,8 @@ class FileUploadService:
                 except Exception as e:
                     logger.error(f"Failed to upload file {file_name}: {str(e)}")
                     raise
+            if folder is not None:
+                folder.files.add(*file_instances)
 
         return file_instances
 
@@ -361,10 +365,7 @@ class FileUploadService:
             tuple: (Folder instance, List of File instances)
         """
         with transaction.atomic():
-            # Create folder
             folder = Folder.objects.create(name=folder_name, user=user)
-
-            # Upload files
             file_instances = FileUploadService.upload_files(
                 uploaded_files,
                 file_names,
@@ -373,10 +374,8 @@ class FileUploadService:
                 chunk_size=chunk_size,
                 overlap_size=overlap_size,
                 processing_mode=processing_mode,
+                folder=folder,
             )
-
-            # Add files to folder
-            folder.files.add(*file_instances)
 
         return folder, file_instances
 
