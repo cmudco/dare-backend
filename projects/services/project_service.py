@@ -104,7 +104,7 @@ def chat_reads_full_files(project: PersonalProject, file_ids: Tuple[int, ...]) -
         return False
     files = _document_files(project.user).filter(id__in=file_ids)
     budget = full_files_token_budget(project.default_model)
-    return measure_files(files, project.default_model).fits(budget)
+    return measure_files(files, project.default_model, project.user).fits(budget)
 
 
 def start_chat_in_project(conversation: Conversation) -> None:
