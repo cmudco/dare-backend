@@ -18,7 +18,14 @@ from core.services.image_formats import (
     to_provider_image,
 )
 from core.storage.constants import StorageBackendChoice
-from files.constants import ALLOWED_FILES, DocumentProcessingMode, FileStatus
+from files.constants import (
+    ALLOWED_EXTENSIONS,
+    ALLOWED_MIME_SUBTYPES,
+    MAX_UPLOAD_SIZE,
+    MAX_UPLOAD_SIZE_MB,
+    DocumentProcessingMode,
+    FileStatus,
+)
 from files.models import File, Folder, Tag
 from files.tasks import process_file_embeddings
 
@@ -98,42 +105,41 @@ class FileUploadService:
         Returns:
             tuple: (is_valid, error_message)
         """
-        if uploaded_file.size == 0:
-            return False, "Empty file not allowed"
-
-        file_type = uploaded_file.content_type
-        if not FileUploadService.is_allowed_type(file_name, file_type):
-            return False, f"File type {file_type} not allowed"
-
-        return True, None
-
-    @staticmethod
-    def is_allowed_type(file_name: str, content_type: str | None) -> bool:
-        """Accept a file by its extension or by the MIME type the client sent.
-
-        Browsers disagree on MIME types for the same extension (.md arrives as
-        text/markdown, text/x-markdown, or application/octet-stream), so the
-        extension is the reliable signal and the MIME check is the fallback.
-        """
-        extension = Path(file_name).suffix.lstrip(".").lower()
-        if extension in ALLOWED_FILES:
-            return True
-        return not content_type or content_type.split("/")[-1] in ALLOWED_FILES
+        return FileUploadService.validate_file_metadata(
+            size=uploaded_file.size,
+            file_name=file_name,
+            content_type=uploaded_file.content_type,
+        )
 
     @staticmethod
     def validate_file_metadata(
-        *,
-        size: int | None,
-        content_type: str | None,
+        *, size: int | None, file_name: str, content_type: str | None
     ) -> tuple[bool, Optional[str]]:
-        """Validate file metadata when no uploaded file object exists."""
-        if not size or size == 0:
+        """Validate a file by its size, name and MIME type."""
+        if not size:
             return False, "Empty file not allowed"
-
-        if not FileUploadService.is_allowed_type("", content_type):
-            return False, f"File type {content_type} not allowed"
-
+        if size > MAX_UPLOAD_SIZE:
+            return False, f"File is larger than {MAX_UPLOAD_SIZE_MB} MB"
+        extension = Path(file_name).suffix.lstrip(".").lower()
+        if not FileUploadService.is_allowed_type(extension, content_type):
+            kind = f".{extension}" if extension else content_type or "Unknown"
+            return False, f"{kind} files are not supported"
         return True, None
+
+    @staticmethod
+    def is_allowed_type(extension: str, content_type: str | None) -> bool:
+        """Judge a file by its extension, or by its MIME type when it has none.
+
+        Browsers disagree on MIME types for the same extension (.md arrives as
+        text/markdown, text/x-markdown, or application/octet-stream), so an
+        extension always decides, and an unsupported one is never let in by
+        its MIME type.
+        """
+        if extension:
+            return extension in ALLOWED_EXTENSIONS
+        return (
+            bool(content_type) and content_type.split("/")[-1] in ALLOWED_MIME_SUBTYPES
+        )
 
     @staticmethod
     def create_file_record(
