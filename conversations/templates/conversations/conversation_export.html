@@ -120,6 +120,13 @@
             background: #ffffff;
         }
         
+        .message-image {
+            display: block;
+            max-width: 100%;
+            margin: 10px 0;
+            page-break-inside: avoid;
+        }
+
         .message-text {
             line-height: 1.6;
             font-size: 13px;
@@ -546,6 +553,9 @@
                 {% endif %}
 
                 <div class="message-text">{{ message.message|safe }}</div>
+                {% for image in message.export_images %}
+                <img class="message-image" src="{{ image }}" alt="">
+                {% endfor %}
             </div>
         </div>
         {% endfor %}
