@@ -32,7 +32,7 @@ from core.services.ingestion_lifecycle import (
     locked_ingestion_file,
     persist_ingestion_file,
 )
-from core.services.rag.dtos import CitationCounter
+from core.services.rag.dtos import CitationLedger, citation_source
 from core.services.rag.entity_extractor import EntityMention, extract_entities
 from core.services.rag.reference_resolver import ResolvedReference, build_references
 from core.services.rag.structured_chunker import (
@@ -315,9 +315,7 @@ class DocumentProcessor:
                         file, previous_key, file.user.id, previous_backend
                     )
                 )
-                transaction.on_commit(
-                    lambda: sync_clusters_after_ingest(file.user_id)
-                )
+                transaction.on_commit(lambda: sync_clusters_after_ingest(file.user_id))
 
             if owns_journey:
                 journey.complete_attempt()
@@ -726,6 +724,7 @@ class DocumentProcessor:
                         text=snippet_data["text"],
                         similarity_score=snippet_data["similarity_score"],
                         chunk_index=snippet_data["chunk_index"],
+                        citation_tag=snippet_data["citation_tag"],
                     )
                     successful_saves += 1
                 except File.DoesNotExist:
@@ -776,7 +775,7 @@ class DocumentProcessor:
         message_obj=None,
         workflow_run_step_obj=None,
         failures: Optional[List[str]] = None,
-        citations: Optional[CitationCounter] = None,
+        citations: Optional[CitationLedger] = None,
     ) -> str:
         """Search for similar documents based on the query text.
 
@@ -824,11 +823,12 @@ class DocumentProcessor:
         similarity_threshold: float,
         message_obj=None,
         workflow_run_step_obj=None,
-        citations: Optional[CitationCounter] = None,
+        citations: Optional[CitationLedger] = None,
     ) -> str:
         """Process search results and collect context."""
         context_parts = []
         snippets_to_save = []
+        ledger = citations if citations is not None else CitationLedger()
 
         for match in results:
             score = match.get("score", 0.0)
@@ -843,10 +843,9 @@ class DocumentProcessor:
             vector_db_source = metadata.get("vector_db_source")
 
             if text:
-                # Numbered [S#] tag so the model can cite the exact source inline.
-                offset = citations.count if citations is not None else 0
-                tag = f"S{offset + len(context_parts) + 1}"
-                context_parts.append(f"[{tag}] {file_name}:\n{text}")
+                # A passage keeps its [S#] tag for the whole conversation.
+                number = ledger.tag(citation_source(file_id, None, ""), chunk_index)
+                context_parts.append(f"[S{number}] {file_name}:\n{text}")
 
                 if message_obj:
                     snippets_to_save.append(
@@ -856,6 +855,7 @@ class DocumentProcessor:
                             "text": text,
                             "similarity_score": score,
                             "chunk_index": chunk_index,
+                            "citation_tag": number,
                         }
                     )
                 elif workflow_run_step_obj:
@@ -877,8 +877,6 @@ class DocumentProcessor:
                 snippets_to_save, workflow_run_step_obj
             )
 
-        if citations is not None:
-            citations.count += len(context_parts)
         return "\n\n".join(context_parts)
 
     def delete_file_vectors(self, file_id: int, user_id: int) -> bool:

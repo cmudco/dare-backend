@@ -84,7 +84,7 @@ class RetrievalToolExecutor:
         # this turn must be cleared once per turn; multiple search calls
         # within the same turn keep appending.
         target = target if target is not None else TransientRetrievalTarget()
-        target.begin_agentic_search()
+        await sync_to_async(target.begin_agentic_search)()
 
         document_processor = DocumentProcessor()
         blocks = []

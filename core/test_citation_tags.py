@@ -1,0 +1,72 @@
+from django.test import SimpleTestCase, TestCase
+
+from conversations.constants import SenderType
+from conversations.models import Conversation, Message, Snippet
+from core.services.llm_helpers.retrieval_targets import ChatRetrievalTarget
+from core.services.rag.assembler import ContextAssembler
+from core.services.rag.dtos import CitationLedger, RetrievedChunk
+from files.models import File
+from users.models import User
+
+
+def passage(file_id, chunk_index, name="report.md"):
+    return RetrievedChunk(
+        text=f"Passage {chunk_index}",
+        source_ref=name,
+        score=0.9,
+        chunk_index=chunk_index,
+        source_type="document",
+        file_id=str(file_id),
+        file_name=name,
+    )
+
+
+class CitationLedgerTests(SimpleTestCase):
+    def test_a_passage_keeps_its_tag_in_a_later_turn(self):
+        ledger = CitationLedger()
+        assembler = ContextAssembler()
+        first = assembler.assemble([passage(1, 0), passage(1, 1)], citations=ledger)
+
+        second = assembler.assemble(
+            [passage(2, 0, "budget.md"), passage(1, 0)], citations=ledger
+        )
+
+        self.assertEqual([block[:4] for block in first], ["[S1]", "[S2]"])
+        self.assertEqual([block[:4] for block in second], ["[S3]", "[S1]"])
+
+
+class EarlierCitationsTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(email="tags@example.test", password="x")
+        self.file = File.active_objects.create(
+            user=self.user, file="files/report.md", name="report.md"
+        )
+        self.conversation = Conversation.active_objects.create(user=self.user)
+
+    def reply(self, *tags):
+        message = Message.active_objects.create(
+            conversation=self.conversation,
+            sender_type=SenderType.AI_ASSISTANT,
+            message="answer",
+        )
+        for chunk_index, tag in tags:
+            Snippet.active_objects.create(
+                message=message,
+                file=self.file,
+                text="passage",
+                similarity_score=0.9,
+                chunk_index=chunk_index,
+                citation_tag=tag,
+            )
+        return message
+
+    def test_a_turn_starts_from_the_tags_of_the_conversations_other_replies(self):
+        self.reply((0, 1), (4, 2))
+        regenerated = self.reply((7, 3))
+        target = ChatRetrievalTarget(regenerated)
+
+        target.reset_trace()
+
+        source = f"file:{self.file.pk}"
+        self.assertEqual(target.citations.tags, {(source, 0): 1, (source, 4): 2})
+        self.assertEqual(target.citations.tag(source, 7), 3)

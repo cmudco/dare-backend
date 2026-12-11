@@ -135,8 +135,7 @@ async def add_semantic_context_to_messages(
         target = ChatRetrievalTarget(message_obj)
     elif workflow_run_step_obj is not None:
         target = WorkflowRetrievalTarget(workflow_run_step_obj)
-    if target is not None:
-        target.reset_trace()
+    await sync_to_async(target.reset_trace)()
 
     effective_threshold = 0.05 if is_socratic_mode else similarity_threshold
 
@@ -253,9 +252,9 @@ def run_library_search(
     )
     pipeline = build_pipeline("library", document_processor.openai_client)
 
-    def _persist(_position, chunk) -> None:
+    def _persist(tag, chunk) -> None:
         if target:
-            target.save_library_snippet(chunk)
+            target.save_library_snippet(tag, chunk)
 
     result = pipeline.run(request, on_keep=_persist)
     if target and result.trace:
@@ -304,9 +303,9 @@ def run_document_search(
     )
     pipeline = build_pipeline("document", document_processor.openai_client)
 
-    def _persist(_position, chunk) -> None:
+    def _persist(tag, chunk) -> None:
         if target:
-            target.save_document_snippet(chunk)
+            target.save_document_snippet(tag, chunk)
 
     result = pipeline.run(request, on_keep=_persist)
     if target and result.trace:
@@ -387,9 +386,9 @@ def _run_naive_library_search(
         for match in matches
     ]
 
-    def _persist(_position, chunk) -> None:
+    def _persist(tag, chunk) -> None:
         if target:
-            target.save_library_snippet(chunk)
+            target.save_library_snippet(tag, chunk)
 
     return ContextAssembler().assemble(
         chunks,

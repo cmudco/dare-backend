@@ -4,7 +4,9 @@ from unittest.mock import MagicMock, patch
 from django.test import SimpleTestCase
 
 from core.services.llm_helpers.retrieval_targets import (
-    ChatRetrievalTarget, WorkflowRetrievalTarget)
+    ChatRetrievalTarget,
+    WorkflowRetrievalTarget,
+)
 
 
 def _chunk(**overrides):
@@ -30,8 +32,8 @@ class ChatRetrievalTargetTests(SimpleTestCase):
         with patch(
             "core.services.llm_helpers.retrieval_targets.save_document_snippet"
         ) as save_doc:
-            target.save_document_snippet(chunk)
-        save_doc.assert_called_once_with(message, chunk)
+            target.save_document_snippet(3, chunk)
+        save_doc.assert_called_once_with(message, 3, chunk)
 
         with patch(
             "core.services.llm_helpers.retrieval_targets.save_retrieval_trace"
@@ -39,7 +41,8 @@ class ChatRetrievalTargetTests(SimpleTestCase):
             target.save_trace({"stages": []})
         save_trace.assert_called_once_with(message, {"stages": []})
 
-    def test_begin_agentic_search_resets_trace_exactly_once(self):
+    @patch.object(ChatRetrievalTarget, "earlier_citations", return_value={})
+    def test_begin_agentic_search_resets_trace_exactly_once(self, _earlier):
         message = SimpleNamespace(retrieval_trace={"old": True})
         target = ChatRetrievalTarget(message)
 
@@ -64,7 +67,7 @@ class WorkflowRetrievalTargetTests(SimpleTestCase):
             ) as snippet_model,
         ):
             file_model.active_objects.get.return_value = file_row
-            target.save_document_snippet(_chunk())
+            target.save_document_snippet(1, _chunk())
 
         file_model.active_objects.get.assert_called_once_with(id=4)
         kwargs = snippet_model.active_objects.create.call_args.kwargs
@@ -82,7 +85,7 @@ class WorkflowRetrievalTargetTests(SimpleTestCase):
         with patch(
             "core.services.llm_helpers.retrieval_targets.WorkflowStepSnippet"
         ) as snippet_model:
-            target.save_library_snippet(_chunk(library=library, rerank_score=None))
+            target.save_library_snippet(1, _chunk(library=library, rerank_score=None))
 
         kwargs = snippet_model.active_objects.create.call_args.kwargs
         self.assertIsNone(kwargs["file"])
@@ -114,4 +117,4 @@ class WorkflowRetrievalTargetTests(SimpleTestCase):
             "core.services.llm_helpers.retrieval_targets.WorkflowStepSnippet"
         ) as snippet_model:
             snippet_model.active_objects.create.side_effect = RuntimeError("db down")
-            target.save_library_snippet(_chunk(library=MagicMock()))
+            target.save_library_snippet(1, _chunk(library=MagicMock()))

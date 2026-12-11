@@ -13,14 +13,15 @@ trace exactly once even when the model searches repeatedly in a turn.
 """
 
 import logging
-from typing import Any
+from typing import Any, Dict, Tuple
 
+from conversations.models import Snippet
 from core.services.llm_helpers.db_helpers import (
     save_document_snippet,
     save_library_snippet,
     save_retrieval_trace,
 )
-from core.services.rag.dtos import CitationCounter
+from core.services.rag.dtos import CitationLedger, citation_source
 from files.models import File
 from workflows.models import WorkflowStepSnippet
 
@@ -31,21 +32,25 @@ class TransientRetrievalTarget:
     """Own citations when retrieval has no persisted chat or workflow host."""
 
     def __init__(self):
-        self.citations = CitationCounter()
+        self.citations = CitationLedger()
         self._agentic_reset_done = False
 
     def reset_trace(self):
-        self.citations.count = 0
+        """Start a turn; reads the database, so call it from sync code."""
+        self.citations.reset(self.earlier_citations())
+
+    def earlier_citations(self) -> Dict[Tuple[str, int], int]:
+        return {}
 
     def begin_agentic_search(self):
         if not self._agentic_reset_done:
             self.reset_trace()
             self._agentic_reset_done = True
 
-    def save_document_snippet(self, chunk):
+    def save_document_snippet(self, tag, chunk):
         pass
 
-    def save_library_snippet(self, chunk):
+    def save_library_snippet(self, tag, chunk):
         pass
 
     def save_trace(self, payload):
@@ -72,11 +77,28 @@ class ChatRetrievalTarget(TransientRetrievalTarget):
         self._agentic_reset_done = True
         self.reset_trace()
 
-    def save_document_snippet(self, chunk: Any) -> None:
-        save_document_snippet(self.message, chunk)
+    def earlier_citations(self) -> Dict[Tuple[str, int], int]:
+        """Tags the conversation's other replies gave, so a passage keeps its [S#]."""
+        rows = (
+            Snippet.active_objects.filter(
+                message__conversation_id=self.message.conversation_id,
+                citation_tag__isnull=False,
+            )
+            .exclude(message_id=self.message.pk)
+            .values_list(
+                "file_id", "library_id", "source_ref", "chunk_index", "citation_tag"
+            )
+        )
+        return {
+            (citation_source(file_id, library_id, source_ref), chunk_index): tag
+            for file_id, library_id, source_ref, chunk_index, tag in rows
+        }
 
-    def save_library_snippet(self, chunk: Any) -> None:
-        save_library_snippet(self.message, chunk)
+    def save_document_snippet(self, tag: int, chunk: Any) -> None:
+        save_document_snippet(self.message, tag, chunk)
+
+    def save_library_snippet(self, tag: int, chunk: Any) -> None:
+        save_library_snippet(self.message, tag, chunk)
 
     def save_trace(self, payload: Any) -> None:
         save_retrieval_trace(self.message, payload)
@@ -100,7 +122,7 @@ class WorkflowRetrievalTarget(TransientRetrievalTarget):
         self._agentic_reset_done = True
         self.reset_trace()
 
-    def save_document_snippet(self, chunk: Any) -> None:
+    def save_document_snippet(self, tag: int, chunk: Any) -> None:
         """Best-effort, never raises — mirrors the chat snippet helpers."""
         try:
             file = File.active_objects.get(id=int(chunk.file_id))
@@ -119,7 +141,7 @@ class WorkflowRetrievalTarget(TransientRetrievalTarget):
         except Exception as exc:
             logger.warning("Failed to save workflow document snippet: %s", exc)
 
-    def save_library_snippet(self, chunk: Any) -> None:
+    def save_library_snippet(self, tag: int, chunk: Any) -> None:
         try:
             WorkflowStepSnippet.active_objects.create(
                 workflow_run_step=self.run_step,
