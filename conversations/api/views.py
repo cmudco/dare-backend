@@ -55,6 +55,7 @@ from conversations.services.conversation_preference_service import (
     ConversationPreferenceError,
     ConversationPreferenceService,
 )
+from conversations.services.export_images import image_data_urls
 from conversations.services.llm_deletion_service import (
     LLMDeletionConflictError,
     LLMDeletionError,
@@ -796,6 +797,8 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
                             "count": 0,
                         }
                     models_counter[key]["count"] += 1
+
+                processed_message.export_images = image_data_urls(message.files.all())
 
                 # Collect unique files
                 for f in message.files.all():
