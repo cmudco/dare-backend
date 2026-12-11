@@ -8,6 +8,7 @@ from django.contrib.auth import get_user_model
 from django.db.models import BooleanField, Count, Exists, OuterRef, Prefetch, Q, Value
 from django.db.models.functions import Lower
 from django.http import FileResponse, Http404, HttpResponse
+from django.shortcuts import get_object_or_404
 from django_rq import get_queue
 from djangorestframework_camel_case.parser import CamelCaseJSONParser
 from drf_spectacular.utils import extend_schema, inline_serializer
@@ -151,6 +152,12 @@ class FileViewSet(viewsets.ModelViewSet):
 
         options = FileUploadOptionsSerializer(data=request.data)
         options.is_valid(raise_exception=True)
+        folder_id = options.validated_data.get("folder_id")
+        folder = (
+            get_object_or_404(Folder, pk=folder_id, user=request.user)
+            if folder_id is not None
+            else None
+        )
         tags_data = request.data.get("tags", "[]")
         tag_ids = FileUploadService.parse_tags(tags_data)
         chunk_size = request.data.get("chunk_size")
@@ -165,6 +172,7 @@ class FileViewSet(viewsets.ModelViewSet):
                 chunk_size=chunk_size,
                 overlap_size=overlap_size,
                 processing_mode=options.validated_data["processing_mode"],
+                folder=folder,
             )
             serializer = self.get_serializer(file_instances, many=True)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
