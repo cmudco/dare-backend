@@ -289,12 +289,12 @@ if (env.DARE_BACKEND_URL or "").startswith("https://"):
 
 # Signed with the key Research Tools also uses, and identified by email rather
 # than primary key, so a token from either product authenticates against both.
+# A refresh returns a new refresh token and blacklists the one it used, so a
+# stolen refresh token stops working as soon as either party refreshes.
 SIMPLE_JWT = {
-    "ACCESS_TOKEN_LIFETIME": timedelta(
-        hours=12
-    ),  # TODO: Change to 1 hour or few mins when refresh logic is implemented
-    "REFRESH_TOKEN_LIFETIME": timedelta(days=1),  # TODO: Change to 1 day
-    "ROTATE_REFRESH_TOKENS": False,
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=env.JWT_ACCESS_TOKEN_MINUTES),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=env.JWT_REFRESH_TOKEN_DAYS),
+    "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": False,
     "SIGNING_KEY": env.SSO_JWT_KEY,
