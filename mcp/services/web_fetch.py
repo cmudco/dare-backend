@@ -22,6 +22,8 @@ import io
 import ipaddress
 import logging
 import socket
+from collections.abc import Iterator
+from contextlib import contextmanager
 from urllib.parse import urljoin, urlsplit
 
 import anthropic
@@ -105,13 +107,9 @@ def _probe_reason(url):
     else falls back to the generic no-text message. Streams so we read the
     status line without downloading the body."""
     try:
-        with httpx.stream(
-            "GET",
-            url,
-            follow_redirects=True,
-            timeout=8,
-            headers={"User-Agent": _PROBE_UA},
-        ) as resp:
+        with _public_get(url, timeout=8) as resp:
+            if resp is None:
+                return None
             code = resp.status_code
     except Exception as exc:  # noqa: BLE001 - probe is best-effort
         logger.info("fetch_page status probe failed for %s: %s", url, exc)
@@ -128,58 +126,91 @@ def _probe_reason(url):
 
 
 _PDF_MAX_BYTES = 20 * 1024 * 1024
-_PDF_MAX_REDIRECTS = 3
+_MAX_REDIRECTS = 3
 
 
-def _is_public_url(url):
-    """True when every address the URL's host resolves to is on the public internet."""
+def _public_address(url: str) -> str | None:
+    """The address to connect to for the URL's host, or None unless every address
+    the host resolves to is on the public internet."""
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        return False
+        return None
     try:
         infos = socket.getaddrinfo(parts.hostname, parts.port or None)
     except OSError:
-        return False
-    return bool(infos) and all(
-        ipaddress.ip_address(info[4][0]).is_global for info in infos
-    )
+        return None
+    addresses = [info[4][0] for info in infos]
+    if not addresses or not all(
+        ipaddress.ip_address(address).is_global for address in addresses
+    ):
+        return None
+    return addresses[0]
+
+
+@contextmanager
+def _public_get(url: str, timeout: float) -> Iterator[httpx.Response | None]:
+    """Stream a GET from DARE's own server, following redirects by hand.
+
+    The URL comes from the model, so every hop must resolve to a public address:
+    this never reaches DARE's own network. Each hop connects to the address that
+    was checked, with the Host header and TLS name kept for the real host, so a
+    name that resolves differently a second time cannot slip past the check.
+    Yields the final response, or None when a hop was refused or the redirects
+    ran out.
+    """
+    with httpx.Client(timeout=timeout) as client:
+        for _ in range(_MAX_REDIRECTS + 1):
+            address = _public_address(url)
+            if address is None:
+                break
+            target = httpx.URL(url)
+            request = client.build_request(
+                "GET",
+                target.copy_with(host=address),
+                headers={
+                    "User-Agent": _PROBE_UA,
+                    "Host": target.netloc.decode("ascii"),
+                },
+                extensions={"sni_hostname": target.raw_host.decode("ascii")},
+            )
+            resp = client.send(request, stream=True)
+            try:
+                location = resp.headers.get("location")
+                if not (resp.is_redirect and location):
+                    yield resp
+                    return
+            finally:
+                resp.close()
+            url = urljoin(url, location)
+        yield None
 
 
 def _direct_pdf_text(url):
     """Download a public PDF and extract its text, or return "".
 
     The reader skips some large official PDFs that a plain download serves fine.
-    Each hop must resolve to a public address, so this never reaches DARE's own
-    network.
     """
-    for _ in range(_PDF_MAX_REDIRECTS + 1):
-        if not _is_public_url(url):
-            return ""
-        try:
-            with httpx.stream(
-                "GET", url, timeout=20, headers={"User-Agent": _PROBE_UA}
-            ) as resp:
-                if resp.is_redirect and resp.headers.get("location"):
-                    url = urljoin(url, resp.headers["location"])
-                    continue
-                if resp.status_code != 200 or "pdf" not in resp.headers.get(
-                    "content-type", ""
-                ):
+    try:
+        with _public_get(url, timeout=20) as resp:
+            if (
+                resp is None
+                or resp.status_code != 200
+                or "pdf" not in resp.headers.get("content-type", "")
+            ):
+                return ""
+            body = bytearray()
+            for chunk in resp.iter_bytes():
+                body.extend(chunk)
+                if len(body) > _PDF_MAX_BYTES:
                     return ""
-                body = bytearray()
-                for chunk in resp.iter_bytes():
-                    body.extend(chunk)
-                    if len(body) > _PDF_MAX_BYTES:
-                        return ""
-        except httpx.HTTPError as exc:
-            logger.info("Direct PDF download failed for %s: %s", url, exc)
-            return ""
-        try:
-            return _pdf_bytes_text(bytes(body))
-        except Exception as exc:  # noqa: BLE001 - unreadable PDF; report as a miss
-            logger.info("Direct PDF extraction failed for %s: %s", url, exc)
-            return ""
-    return ""
+    except httpx.HTTPError as exc:
+        logger.info("Direct PDF download failed for %s: %s", url, exc)
+        return ""
+    try:
+        return _pdf_bytes_text(bytes(body))
+    except Exception as exc:  # noqa: BLE001 - unreadable PDF; report as a miss
+        logger.info("Direct PDF extraction failed for %s: %s", url, exc)
+        return ""
 
 
 def _fetch_result(message):
