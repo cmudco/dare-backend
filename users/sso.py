@@ -1,11 +1,13 @@
 """
 The claims this project's tokens carry for Research Tools.
 
-Both products sign with the same key and name the user by email, so a token
-from here authenticates there. A user arriving at Research Tools for the first
-time has no account yet and one is built from these claims -- which is why the
-name travels with the token rather than being looked up afterwards. There is
-no API between the two products to look it up through.
+Both products sign with the same key and name the user by email, so Research
+Tools' sign-in page can swap a token from here for one of its own. A user
+arriving there for the first time has no account yet and one is built from these
+claims -- which is why the name travels with the token rather than being looked
+up afterwards. There is no API between the two products to look it up through.
+Every token is stamped with the "dare" audience, so outside that swap a token
+from one product is not a session in the other.
 
 Provisioning is deliberately one-way. Research Tools creates an account for an
 email it has not seen; this project does not, because an account here is

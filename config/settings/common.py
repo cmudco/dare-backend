@@ -288,12 +288,15 @@ if (env.DARE_BACKEND_URL or "").startswith("https://"):
     ACCOUNT_DEFAULT_HTTP_PROTOCOL = "https"
 
 # Signed with the key Research Tools also uses, and identified by email rather
-# than primary key, so a token from either product authenticates against both.
+# than primary key, so its sign-in page can swap a token from here for its own.
+# The audience keeps them apart everywhere else: only a token stamped "dare" is a
+# session here (Socratic Bots, which runs on DARE sessions, checks the same).
 # A refresh returns a new refresh token and blacklists the one it used, so a
 # stolen refresh token stops working as soon as either party refreshes.
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=env.JWT_ACCESS_TOKEN_MINUTES),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=env.JWT_REFRESH_TOKEN_DAYS),
+    "AUDIENCE": "dare",
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": False,
