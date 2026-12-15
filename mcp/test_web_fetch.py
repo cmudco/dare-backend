@@ -3,14 +3,15 @@ from unittest.mock import patch
 import httpx
 from django.test import SimpleTestCase
 
-from mcp.services.web_fetch import _direct_pdf_text, _probe_reason, _public_address
+from mcp.services.public_http import public_address
+from mcp.services.web_fetch import _direct_pdf_text, _probe_reason
 
 PUBLIC_ADDRESS = "93.184.215.14"
 
 
 def _resolves_to(address):
     return patch(
-        "mcp.services.web_fetch.socket.getaddrinfo",
+        "mcp.services.public_http.socket.getaddrinfo",
         return_value=[(2, 1, 6, "", (address, 443))],
     )
 
@@ -19,7 +20,7 @@ def _resolves_by_host(hosts):
     def getaddrinfo(host, port):
         return [(2, 1, 6, "", (hosts.get(host, host), 443))]
 
-    return patch("mcp.services.web_fetch.socket.getaddrinfo", side_effect=getaddrinfo)
+    return patch("mcp.services.public_http.socket.getaddrinfo", side_effect=getaddrinfo)
 
 
 def _resolves_public_then(address):
@@ -30,7 +31,7 @@ def _resolves_public_then(address):
     def getaddrinfo(host, port):
         return [(2, 1, 6, "", (next(answers, address), 443))]
 
-    return patch("mcp.services.web_fetch.socket.getaddrinfo", side_effect=getaddrinfo)
+    return patch("mcp.services.public_http.socket.getaddrinfo", side_effect=getaddrinfo)
 
 
 def _serving(routes):
@@ -99,13 +100,11 @@ class DirectPdfGuardTests(SimpleTestCase):
     def test_internal_addresses_are_never_fetched(self):
         for address in ("127.0.0.1", "10.0.0.5", "169.254.169.254", "::1"):
             with self.subTest(address=address), _resolves_to(address):
-                self.assertIsNone(_public_address("https://example.org/report.pdf"))
+                self.assertIsNone(public_address("example.org"))
 
     def test_a_public_address_is_allowed(self):
         with _resolves_to(PUBLIC_ADDRESS):
-            self.assertEqual(
-                _public_address("https://example.org/report.pdf"), PUBLIC_ADDRESS
-            )
+            self.assertEqual(public_address("example.org"), PUBLIC_ADDRESS)
 
     def test_a_host_resolving_inside_is_not_downloaded(self):
         sent, _, transport = _serving({})
