@@ -20,7 +20,7 @@ them differently for local development.
 | --- | --- | --- |
 | `DJANGO_SETTINGS_MODULE` | `config.settings.production` | Settings module. `manage.py`, `dare/asgi.py` and `dare/wsgi.py` fall back to production when unset; `.example.env` sets `config.settings.local`. |
 | `DJANGO_SECRET_KEY` | **Required** | Django secret key. Replace the example value before any non-local use. |
-| `SSO_JWT_KEY` | *(empty)* | Signs the JWTs DARE issues (SimpleJWT `SIGNING_KEY`). Set it in every deployment. |
+| `SSO_JWT_KEY` | **Required** | Signs the JWTs DARE issues (SimpleJWT `SIGNING_KEY`). At least 32 characters, or the app refuses to start: anyone could sign a token with an empty or short key. |
 | `DJANGO_DEBUG` | `False` | Debug responses when exactly `True`. Must be `False` in production. |
 | `ENVIRONMENT` | `local` | One of `local`, `dare-staging`, `dare-production`, `gt-production` (`config/environment.py`). Any other value logs a warning and falls back to `local`. |
 | `SITE_ID` | `1` | Django sites framework site ID. |

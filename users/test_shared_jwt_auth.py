@@ -12,6 +12,9 @@ just work. This project does not: an account here is granted wallet credit
 through an access-code group, so it stays behind the normal signup.
 """
 
+import os
+import subprocess
+import sys
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -19,8 +22,9 @@ from uuid import uuid4
 import jwt
 import socketio
 from asgiref.sync import async_to_sync
+from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.test import APIRequestFactory
@@ -233,3 +237,27 @@ class SocketTokenTests(SharedKeyTestCase):
         forged = research_tools_token(self.user.email, key=OTHER_KEY)
         with self.assertRaises(socketio.exceptions.ConnectionRefusedError):
             self._connect(ChatNamespace(), forged)
+
+
+class SigningKeyTests(SimpleTestCase):
+    """With an empty or short key anyone could sign a token for any email."""
+
+    def _load_config(self, key):
+        env = {**os.environ, "SSO_JWT_KEY": key}
+        return subprocess.run(
+            [sys.executable, "-c", "import config.env"],
+            cwd=settings.BASE_DIR,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_an_empty_or_short_key_stops_the_app(self):
+        for key in ("", "x" * 31):
+            with self.subTest(length=len(key)):
+                result = self._load_config(key)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("SSO_JWT_KEY must be at least 32", result.stderr)
+
+    def test_a_long_enough_key_loads(self):
+        self.assertEqual(self._load_config("k" * 32).returncode, 0)
