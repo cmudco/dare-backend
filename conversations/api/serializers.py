@@ -32,6 +32,7 @@ from core.services.energy_service import compute_relatable_stats
 from dare_tools.models import DareTool
 from files.api.serializers import AttachedFileSerializer, FileSerializer, TagSerializer
 from mcp.models import MCPServer
+from mcp.services.server_access import visible_servers
 from projects.models import PersonalProject
 from projects.services.project_service import project_model_ref
 from prompts.api.serializers import PromptSerializer
@@ -160,7 +161,7 @@ class ConversationSerializer(serializers.ModelSerializer):
         ),
     )
     selected_mcp_server_ids = serializers.PrimaryKeyRelatedField(
-        queryset=MCPServer.active_objects.all(),
+        queryset=MCPServer.active_objects.none(),
         source="selected_mcp_servers",
         many=True,
         required=False,
@@ -195,6 +196,14 @@ class ConversationSerializer(serializers.ModelSerializer):
     can_share = serializers.SerializerMethodField()
     owner_email = serializers.SerializerMethodField()
     owner_user_id = serializers.SerializerMethodField()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Only a request can write; without one this serializer only reads.
+        if "request" in self.context:
+            self.fields["selected_mcp_server_ids"].child_relation.queryset = (
+                visible_servers(self.context["request"].user)
+            )
 
     def get_user(self, obj):
         """Return user email or None for anonymous conversations."""
