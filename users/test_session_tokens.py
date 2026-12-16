@@ -19,7 +19,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
-from users.api.session_views import ROTATION_GRACE_SECONDS
+from users.api.session_views import ROTATION_GRACE_SECONDS, RotatingRefreshToken
 from users.sso import NAME_CLAIM, tokens_for
 
 LOGIN_URL = "/users/api/dj-rest-auth/login/"
@@ -99,6 +99,17 @@ class SessionTokenTests(TestCase):
         self._renew(self.refresh)
 
         self.assertEqual(self._renew(self.refresh).status_code, 200)
+
+    def test_a_rotation_landing_during_the_check_does_not_refuse_the_token(self):
+        read = cache.get
+
+        def read_then_rotate(key, *args):
+            before = read(key, *args)
+            RotatingRefreshToken(self.refresh, verify=False).blacklist()
+            return before
+
+        with patch("users.api.session_views.cache.get", side_effect=read_then_rotate):
+            self.assertEqual(self._renew(self.refresh).status_code, 200)
 
     def test_renewed_tokens_still_carry_the_name(self):
         renewed = self._renew(self.refresh)

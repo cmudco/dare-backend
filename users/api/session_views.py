@@ -5,7 +5,7 @@ from dj_rest_auth.views import LoginView
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import update_last_login
 from django.core.cache import cache
-from rest_framework_simplejwt.exceptions import AuthenticationFailed
+from rest_framework_simplejwt.exceptions import AuthenticationFailed, TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
 # A page that reloads mid-renewal never sees the new cookie, and presents the
@@ -32,11 +32,15 @@ class RotatingRefreshToken(RefreshToken):
         return f"rotated_refresh_token:{self['jti']}"
 
     def check_blacklist(self) -> None:
-        if not cache.get(self._grace_key):
+        try:
             super().check_blacklist()
+        except TokenError:
+            if not cache.get(self._grace_key):
+                raise
 
     def blacklist(self):
-        # `add`, so using a token again within the grace does not extend it.
+        # Before the blacklisting, so a token found blacklisted above already has
+        # its grace. `add`, so using it again does not extend the grace.
         cache.add(self._grace_key, True, ROTATION_GRACE_SECONDS)
         return super().blacklist()
 
