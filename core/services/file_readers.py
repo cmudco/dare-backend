@@ -42,6 +42,8 @@ except Exception:
 
 
 DOCX_NAMESPACES = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+PPTX_TEXT_TAG = "{http://schemas.openxmlformats.org/drawingml/2006/main}t"
+PPTX_SLIDE_PART = re.compile(r"ppt/slides/slide(\d+)\.xml")
 
 # Tried in order; the first that decodes cleanly wins.
 TEXT_ENCODINGS = (
@@ -148,6 +150,23 @@ def read_docx(data: bytes) -> str:
     return "\n".join(parts)
 
 
+def read_pptx(data: bytes) -> str:
+    """Extract slide text from a PPTX, one block per ``ppt/slides/slideN.xml``."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        slide_parts = sorted(
+            (int(match.group(1)), name)
+            for name in archive.namelist()
+            if (match := PPTX_SLIDE_PART.fullmatch(name))
+        )
+        slides = [ET.fromstring(archive.read(name)) for _, name in slide_parts]
+
+    blocks = (
+        "\n".join(element.text for element in slide.iter(PPTX_TEXT_TAG) if element.text)
+        for slide in slides
+    )
+    return "\n\n".join(block for block in blocks if block)
+
+
 def read_xlsx(data: bytes) -> str:
     """Extract cell values from an XLSX workbook using openpyxl."""
     if not OPENPYXL_AVAILABLE:
@@ -190,10 +209,12 @@ _READERS = {
     ".pdf": read_pdf,
     ".txt": decode_text,
     ".md": decode_text,
+    ".markdown": decode_text,
     ".json": decode_text,
     ".csv": decode_text,
     ".tsv": decode_text,
     ".docx": read_docx,
+    ".pptx": read_pptx,
     ".xlsx": read_xlsx,
     ".xlsm": read_xlsx,
     ".xls": read_xls,

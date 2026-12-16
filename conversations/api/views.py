@@ -55,6 +55,7 @@ from conversations.services.conversation_preference_service import (
     ConversationPreferenceError,
     ConversationPreferenceService,
 )
+from conversations.services.export_images import image_data_urls
 from conversations.services.llm_deletion_service import (
     LLMDeletionConflictError,
     LLMDeletionError,
@@ -131,6 +132,8 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
         recent DARE model, and `_last_litellm_key_id` /
         `_last_litellm_model` are set when the most recent answer came
         through a LiteLLM key, which has no LLM row to point at.
+        `_last_ensemble_signature` is set when it came from a panel or
+        council, so the chat can reopen on that line-up.
         """
         messages = Message.active_objects.filter(conversation=OuterRef("pk"))
         latest_llm = (
@@ -146,6 +149,9 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
             _last_litellm_key_id=Subquery(latest_answer.values("litellm_key_id")[:1]),
             _last_litellm_model=Subquery(
                 latest_answer.values("litellm_model_name")[:1]
+            ),
+            _last_ensemble_signature=Subquery(
+                latest_answer.values("workflow_run__workflow__ensemble_signature")[:1]
             ),
         )
 
@@ -791,6 +797,8 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
                             "count": 0,
                         }
                     models_counter[key]["count"] += 1
+
+                processed_message.export_images = image_data_urls(message.files.all())
 
                 # Collect unique files
                 for f in message.files.all():

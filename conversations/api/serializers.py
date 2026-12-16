@@ -22,7 +22,11 @@ from conversations.models import (
     Snippet,
     WebSearchSource,
 )
-from core.services.dtos.ensemble_dto import MAX_ANGLE_CHARS, MAX_BRIEF_CHARS
+from core.services.dtos.ensemble_dto import (
+    MAX_ANGLE_CHARS,
+    MAX_BRIEF_CHARS,
+    lineup_from_signature,
+)
 from core.services.dtos.llm_descriptor_dto import litellm_picker_id
 from core.services.energy_service import compute_relatable_stats
 from dare_tools.models import DareTool
@@ -114,6 +118,12 @@ class ConversationSerializer(serializers.ModelSerializer):
             "Picker id to preselect: a stringified LLM PK, or "
             "'litellm:<key>:<model>' when the last answer came through a "
             "LiteLLM key."
+        )
+    )
+    ensemble = serializers.SerializerMethodField(
+        help_text=(
+            "Panel or council line-up of the last answer (depth, responder "
+            "and chairman picker ids), or null when one model answered it."
         )
     )
     selected_model = serializers.PrimaryKeyRelatedField(
@@ -263,6 +273,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "memory_enabled",
             "selected_model",
             "selected_model_ref",
+            "ensemble",
             "selected_media_ids",
             "prompt",
             "prompt_id",
@@ -336,6 +347,10 @@ class ConversationSerializer(serializers.ModelSerializer):
                 return agent_ref
         # A chat that has not answered yet starts on its project's default.
         return project_model_ref(obj.project) if obj.project_id else None
+
+    def get_ensemble(self, obj):
+        signature = getattr(obj, "_last_ensemble_signature", None)
+        return lineup_from_signature(signature) if signature else None
 
 
 class ConversationSummarySerializer(serializers.ModelSerializer):

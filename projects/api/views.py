@@ -94,7 +94,7 @@ class PersonalProjectViewSet(viewsets.ModelViewSet):
             [folder.pk for folder in query.validated_data["folder_ids"]],
         )
         llm = query.validated_data["model_ref"]
-        size = measure_files(files, llm)
+        size = measure_files(files, llm, request.user)
         token_budget = full_files_token_budget(llm)
         return Response(
             SourceSizeSerializer(

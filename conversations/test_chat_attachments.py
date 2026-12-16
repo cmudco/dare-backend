@@ -80,17 +80,13 @@ class ChatAttachmentApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(File.active_objects.exists())
 
-    def test_a_format_without_a_quick_text_reader_is_refused(self, enqueue):
-        deck = note(
-            "deck.pptx",
-            b"PK\x03\x04",
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        )
+    def test_an_unsupported_format_is_refused(self, enqueue):
+        page = note("page.html", b"<h1>Agenda</h1>", "text/html")
 
-        response = self.attach(deck)
+        response = self.attach(page)
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn("Upload it in Sources", response.data["error"])
+        self.assertIn(".html files are not supported", response.data["error"])
         self.assertFalse(File.active_objects.exists())
 
     def test_another_users_chat_is_not_found(self, enqueue):

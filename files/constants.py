@@ -1,70 +1,61 @@
 from django.db import models
 
 APP_NAME = "files"
-ALLOWED_FILES = [
-    # Common extensions
-    "docx",
-    "doc",
-    "pdf",
-    "txt",
-    "md",
-    "markdown",
-    "x-markdown",
-    "json",
-    "csv",
-    "xls",
-    "xlsx",
-    "ipynb",
-    "x-ipynb+json",
-    "pptx",
-    "ppt",
-    "jpg",
-    "jpeg",
-    "png",
-    "gif",
-    "bmp",
-    "tif",
-    "tiff",
-    "webp",
-    # Video extensions (no vectorization - media files only)
-    "mp4",
-    "webm",
-    "quicktime",
-    "x-msvideo",
-    "mpeg",
-    "ogg",
-    # Audio extensions (no vectorization - media files only)
-    "mp3",
-    "mpeg",
-    "wav",
-    "x-wav",
-    "x-m4a",
-    "flac",
-    "aac",
-    "x-ms-wma",
-    "opus",
-    # MIME suffixes
-    "plain",
-    "rtf",
-    "html",
-    "xml",
-    "vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "vnd.ms-excel",
-    # Full MIME types
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/msword",
-    "application/pdf",
-    "text/plain",
-    "text/markdown",
-    "text/html",
-    "text/xml",
-    "text/csv",
-]
+
+MAX_UPLOAD_SIZE_MB = 100
+MAX_UPLOAD_SIZE = MAX_UPLOAD_SIZE_MB * 1024 * 1024
+
+# The files DARE accepts, owned here and mirrored by dare-frontend
+# src/utils/constants/file.ts. A document type belongs here only if a reader
+# extracts its text (file_readers, Docling or the notebook parser).
+DOCUMENT_EXTENSIONS = frozenset(
+    {"pdf", "docx", "pptx", "txt", "md", "markdown", "csv", "json"}
+    | {"xls", "xlsx", "ipynb"}
+)
+IMAGE_EXTENSIONS = frozenset(
+    {"jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff"}
+)
+VIDEO_EXTENSIONS = frozenset({"mp4", "webm", "mov", "avi", "mpeg", "ogg"})
+AUDIO_EXTENSIONS = frozenset({"mp3", "wav", "m4a", "flac", "aac", "wma", "opus"})
+ALLOWED_EXTENSIONS = (
+    DOCUMENT_EXTENSIONS | IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
+)
+
+# The same files by MIME subtype, for a file that arrives without a name.
+ALLOWED_MIME_SUBTYPES = frozenset(
+    {
+        "pdf",
+        "vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "vnd.openxmlformats-officedocument.presentationml.presentation",
+        "vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "vnd.ms-excel",
+        "plain",
+        "markdown",
+        "x-markdown",
+        "csv",
+        "json",
+        "x-ipynb+json",
+        "jpeg",
+        "png",
+        "gif",
+        "webp",
+        "bmp",
+        "tiff",
+        "mp4",
+        "webm",
+        "quicktime",
+        "x-msvideo",
+        "mpeg",
+        "ogg",
+        "wav",
+        "x-wav",
+        "x-m4a",
+        "flac",
+        "aac",
+        "x-ms-wma",
+        "opus",
+    }
+)
 
 
 class FileStatus(models.IntegerChoices):

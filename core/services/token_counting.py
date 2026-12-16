@@ -4,13 +4,17 @@ Each tokenizer counts a file once, the first time a picker or chat asks, and
 the count stays in ``File.token_counts`` until the text changes. OpenAI's
 o200k is counted locally. Claude and Gemini tokenize the same text differently
 (Claude 4.7+ uses about 1.5x more), so their free token-count APIs count it.
+
+A file's text goes to a provider's count API only when a user measures it for
+a model of that provider, with that user's own credentials. Uploads count
+o200k alone, so a file nobody sends to a provider never reaches it.
 """
 
 import logging
 import math
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import anthropic
 import httpx
@@ -19,10 +23,12 @@ from django.db import transaction
 from django.db.models import QuerySet
 from google.genai import errors as genai_errors
 
+from billing.constants import UserWalletPreferenceTypeChoice
+from billing.exceptions import PaymentRequiredError
 from conversations.constants import Provider
 from conversations.models import LLM
 from core.helpers import provider_clients
-from core.services.api_key_service import ProviderKeyMissing, get_provider_api_key_sync
+from core.services.api_key_service import get_dispatch_credentials_for_user_sync
 from core.services.document_parsing_service import DocumentParsingService
 from files.models import File
 
@@ -61,22 +67,33 @@ def _tokenizer(llm: Optional[LLM]) -> str:
     return f"{llm.provider}:{llm.identifier}"
 
 
-def _counter(llm: Optional[LLM]) -> Optional[Counter]:
+def _counter(llm: Optional[LLM], user) -> Optional[Counter]:
+    """The tokenizer for this model, or ``None`` when only an estimate is possible.
+
+    Claude and Gemini count through the user's active wallet. A LiteLLM proxy
+    has no count endpoint, and without a user nothing is sent out.
+    """
     if llm is None or llm.provider == Provider.OPENAI.value:
         return count_tokens
+    if user is None or llm.provider not in (
+        Provider.CLAUDE.value,
+        Provider.GEMINI.value,
+    ):
+        return None
+    credentials = get_dispatch_credentials_for_user_sync(llm.provider, user)
+    if credentials.wallet_type == UserWalletPreferenceTypeChoice.LITELLM:
+        return None
+    api_key = credentials.api_key
     if llm.provider == Provider.CLAUDE.value:
-        api_key = get_provider_api_key_sync(llm.provider)
         claude = provider_clients.claude_client(api_key)
         model = provider_clients.claude_model(llm.identifier, api_key)
         return lambda text: claude.messages.count_tokens(
             model=model, messages=[{"role": "user", "content": text}]
         ).input_tokens
-    if llm.provider == Provider.GEMINI.value:
-        gemini = provider_clients.gemini_client(get_provider_api_key_sync(llm.provider))
-        return lambda text: gemini.models.count_tokens(
-            model=llm.identifier, contents=text
-        ).total_tokens
-    return None
+    gemini = provider_clients.gemini_client(api_key)
+    return lambda text: gemini.models.count_tokens(
+        model=llm.identifier, contents=text
+    ).total_tokens
 
 
 def _count(counter: Counter, file_id: int, text: str) -> Optional[int]:
@@ -98,14 +115,14 @@ def _remember(file_id: int, counts: Dict[str, int]) -> None:
 
 
 def _counts(
-    rows: List[File], counters: Dict[str, Counter]
+    rows: List[File], tokenizers: Set[str], counters: Dict[str, Counter]
 ) -> Dict[str, Dict[int, int]]:
-    """Saved counts per tokenizer, counting the missing ones in parallel."""
+    """Saved counts per tokenizer, counting the missing ones that have a counter."""
     counts = {
         tokenizer: {
             f.pk: f.token_counts[tokenizer] for f in rows if tokenizer in f.token_counts
         }
-        for tokenizer in counters
+        for tokenizer in tokenizers
     }
     jobs = [
         (tokenizer, f.pk)
@@ -137,40 +154,39 @@ def _counts(
 
 
 def measure_files_for_models(
-    files: QuerySet, llms: List[Optional[LLM]]
+    files: QuerySet, llms: List[Optional[LLM]], user
 ) -> List[SourceSize]:
     """Tokens of the text the chat sends for these files, once per model.
 
     A size is ``estimated`` when that model's own tokenizer could not count
-    every file, and falls back to o200k times a per-provider factor.
+    every file, and falls back to o200k times a per-provider factor. With
+    ``user`` set to ``None`` only saved and local counts are used.
     """
     rows = list(files.only("id", "token_counts").distinct())
+    tokenizers = [_tokenizer(llm) for llm in llms]
     counters: Dict[str, Counter] = {}
-    tokenizers: List[Optional[str]] = []
-    for llm in llms:
+    for llm, tokenizer in zip(llms, tokenizers):
+        if tokenizer in counters:
+            continue
         try:
-            counter = _counter(llm)
-        except ProviderKeyMissing:
+            counter = _counter(llm, user)
+        # No usable credentials for this provider: its size is estimated.
+        except (ValueError, PaymentRequiredError):
             counter = None
-        tokenizer = _tokenizer(llm) if counter else None
-        if tokenizer:
-            counters.setdefault(tokenizer, counter)
-        tokenizers.append(tokenizer)
-    exact = _counts(rows, counters)
+        if counter:
+            counters[tokenizer] = counter
+    exact = _counts(rows, set(tokenizers), counters)
 
     uncounted_ids = {
-        f.pk
-        for tokenizer in tokenizers
-        for f in rows
-        if tokenizer is None or f.pk not in exact[tokenizer]
+        f.pk for tokenizer in tokenizers for f in rows if f.pk not in exact[tokenizer]
     }
-    local = _counts([f for f in rows if f.pk in uncounted_ids], {O200K: count_tokens})[
-        O200K
-    ]
+    local = _counts(
+        [f for f in rows if f.pk in uncounted_ids], {O200K}, {O200K: count_tokens}
+    )[O200K]
 
     sizes = []
     for llm, tokenizer in zip(llms, tokenizers):
-        known = exact[tokenizer] if tokenizer else {}
+        known = exact[tokenizer]
         factor = ESTIMATE_FACTOR.get(llm.provider, 1.0) if llm else 1.0
         uncounted = [f for f in rows if f.pk not in known]
         sizes.append(
@@ -184,9 +200,9 @@ def measure_files_for_models(
     return sizes
 
 
-def measure_files(files: QuerySet, llm: Optional[LLM]) -> SourceSize:
+def measure_files(files: QuerySet, llm: Optional[LLM], user) -> SourceSize:
     """Tokens of the text the chat sends for these files on this model."""
-    return measure_files_for_models(files, [llm])[0]
+    return measure_files_for_models(files, [llm], user)[0]
 
 
 PROVIDER_ORDER = (Provider.CLAUDE.value, Provider.OPENAI.value, Provider.GEMINI.value)
@@ -216,26 +232,16 @@ def provider_models() -> List[LLM]:
     return [chosen[provider] for provider in PROVIDER_ORDER if provider in chosen]
 
 
-def provider_counters() -> Dict[str, Counter]:
-    """Each provider's tokenizer, keyed as File.token_counts keys it."""
-    counters: Dict[str, Counter] = {O200K: count_tokens}
-    for llm in provider_models():
-        try:
-            counter = _counter(llm)
-        except ProviderKeyMissing:
-            continue
-        if counter:
-            counters[_tokenizer(llm)] = counter
-    return counters
-
-
-def store_provider_counts(files: QuerySet) -> None:
-    """Count each file once per provider and keep the counts on the file."""
-    _counts(list(files.only("id", "token_counts")), provider_counters())
+def store_local_count(files: QuerySet) -> None:
+    """Count each file with o200k and keep the count on the file."""
+    _counts(list(files.only("id", "token_counts")), {O200K}, {O200K: count_tokens})
 
 
 def measure_file_per_provider(file_id: int) -> List[Tuple[LLM, SourceSize]]:
-    """Tokens of one file on each provider, counted once and kept on the file."""
+    """Tokens of one file on each provider, from saved counts or estimates.
+
+    Nothing is sent to a provider: listing sizes is not choosing a model.
+    """
     llms = provider_models()
-    sizes = measure_files_for_models(File._base_manager.filter(pk=file_id), llms)
+    sizes = measure_files_for_models(File._base_manager.filter(pk=file_id), llms, None)
     return list(zip(llms, sizes))

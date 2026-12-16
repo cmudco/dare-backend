@@ -289,9 +289,50 @@ class TranscriptTests(AssessmentTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response["Content-Type"], "text/csv")
         body = response.content.decode()
-        self.assertIn("student_email,conversation_id", body.splitlines()[0])
+        self.assertIn(
+            "student_name,student_email,conversation_id", body.splitlines()[0]
+        )
         self.assertIn("'=HYPERLINK", body)
         self.assertNotIn(",=HYPERLINK", body)
+
+    def test_export_names_the_exam_and_date_and_is_readable_cross_origin(self):
+        started = timezone.localdate(self.assessment.starts_at).isoformat()
+
+        response = self.client_for(self.owner).get(
+            f"{self.base_url}export/", HTTP_ORIGIN="http://localhost:5173"
+        )
+
+        self.assertEqual(
+            response["Content-Disposition"],
+            f'attachment; filename="transcript-midterm-2-all-students-{started}.csv"',
+        )
+        self.assertIn("Content-Disposition", response["Access-Control-Expose-Headers"])
+
+    def test_export_of_one_student_names_them_and_holds_only_their_chats(self):
+        self.member.first_name, self.member.last_name = "Priya", "Raman"
+        self.member.save()
+        self.make_chat(self.outsider, self.assessment, "Another student's question")
+        self.enroll(self.assessment, self.outsider)
+        started = timezone.localdate(self.assessment.starts_at).isoformat()
+
+        response = self.client_for(self.owner).get(
+            f"{self.base_url}export/", {"student": self.member.pk}
+        )
+
+        self.assertEqual(
+            response["Content-Disposition"],
+            f'attachment; filename="transcript-midterm-2-priya-raman-{started}.csv"',
+        )
+        body = response.content.decode()
+        self.assertIn("Priya Raman,member@example.com", body)
+        self.assertNotIn("outsider@example.com", body)
+
+    def test_export_refuses_a_student_outside_the_assessment(self):
+        response = self.client_for(self.owner).get(
+            f"{self.base_url}export/", {"student": self.outsider.pk}
+        )
+
+        self.assertEqual(response.status_code, 404)
 
     def test_student_cannot_read_transcripts(self):
         client = self.client_for(self.outsider)

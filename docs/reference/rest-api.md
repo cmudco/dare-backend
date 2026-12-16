@@ -142,7 +142,7 @@ signed-in user owns:
 | `PUT /api/assessments/owned/{groupId}/` | Create or replace the settings: `isActive`, `title`, `startsAt`, `endsAt`, `masterPrompt`, `savedPrompt`, `studentNote`, `allowedFeatures`. |
 | `GET /api/assessments/owned/{groupId}/participants/` | Each student with `conversationCount`, `messageCount` and `lastMessageAt`. |
 | `GET /api/assessments/owned/{groupId}/transcript/?student={userId}` | The record as flat message rows, for one student or everyone. |
-| `GET /api/assessments/owned/{groupId}/export/` | The whole record as CSV. |
+| `GET /api/assessments/owned/{groupId}/export/?student={userId}` | The record as CSV, for one student or everyone, named `transcript-<exam>-<student or all-students>-<exam date>.csv`. |
 
 `allowedFeatures` takes `web_search`, `artifacts` and `image_generation`.
 Everything else stays locked.

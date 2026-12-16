@@ -106,6 +106,8 @@ class FileUploadOptionsSerializer(serializers.Serializer):
         choices=DocumentProcessingMode.choices,
         default=DocumentProcessingMode.ADVANCED,
     )
+    # The uploader's folder to save the files into; the view scopes it.
+    folder_id = serializers.IntegerField(required=False)
 
 
 class FileSerializer(serializers.ModelSerializer):
