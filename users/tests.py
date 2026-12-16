@@ -31,7 +31,8 @@ class VerifyEmailRegistrationTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["detail"], "ok")
         self.assertIn("access", response.data)
-        self.assertIn("refresh", response.data)
+        self.assertNotIn("refresh", response.data)
+        self.assertTrue(response.cookies["dare_refresh"]["httponly"])
 
         self.email_address.refresh_from_db()
         self.assertTrue(self.email_address.verified)

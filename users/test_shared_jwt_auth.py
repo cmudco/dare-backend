@@ -242,8 +242,8 @@ class SocketTokenTests(SharedKeyTestCase):
 class SigningKeyTests(SimpleTestCase):
     """With an empty or short key anyone could sign a token for any email."""
 
-    def _load_config(self, key):
-        env = {**os.environ, "SSO_JWT_KEY": key}
+    def _load_config(self, key, **overrides):
+        env = {**os.environ, "SSO_JWT_KEY": key, **overrides}
         return subprocess.run(
             [sys.executable, "-c", "import config.env"],
             cwd=settings.BASE_DIR,
@@ -261,3 +261,11 @@ class SigningKeyTests(SimpleTestCase):
 
     def test_a_long_enough_key_loads(self):
         self.assertEqual(self._load_config("k" * 32).returncode, 0)
+
+    def test_a_lifetime_below_one_stops_the_app_and_names_the_setting(self):
+        for name in ("JWT_ACCESS_TOKEN_MINUTES", "JWT_REFRESH_TOKEN_DAYS"):
+            for value in ("0", "-5"):
+                with self.subTest(name=name, value=value):
+                    result = self._load_config("k" * 32, **{name: value})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"{name} must be at least 1", result.stderr)

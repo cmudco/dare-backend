@@ -10,6 +10,7 @@ from allauth.socialaccount.providers.oauth2.views import (OAuth2CallbackView,
 from allauth.socialaccount.providers.openid_connect.views import \
     OpenIDConnectOAuth2Adapter
 from dj_rest_auth.app_settings import api_settings
+from dj_rest_auth.jwt_auth import set_jwt_refresh_cookie
 from django.contrib.auth import logout
 from django.http import Http404
 from django.shortcuts import redirect
@@ -117,7 +118,9 @@ class SsoTokenView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         refresh, access = tokens_for(user)
-        data = {"user": user, "access": str(access), "refresh": str(refresh)}
-        return Response(
+        data = {"user": user, "access": str(access), "refresh": ""}
+        response = Response(
             api_settings.JWT_SERIALIZER(data, context={"request": request}).data
         )
+        set_jwt_refresh_cookie(response, str(refresh))
+        return response

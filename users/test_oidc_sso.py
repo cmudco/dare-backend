@@ -105,6 +105,7 @@ class LoginCodeTests(TestCase):
         self.assertEqual(first.status_code, 200)
         self.assertEqual(first.json()["user"]["email"], user.email)
         self.assertTrue(first.json()["access"])
+        self.assertTrue(first.cookies["dare_refresh"]["httponly"])
 
         second = client.post("/users/api/sso/token/", {"code": code}, format="json")
         self.assertEqual(second.status_code, 400)
