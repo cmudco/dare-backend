@@ -23,6 +23,7 @@ from users.api.oidc_views import (
 from users.constants import APP_NAME
 from users.api.access_requests import AccessRequestView, SignupOptionsView
 from users.api.registration import CustomRegisterView
+from users.api.session_views import SessionLoginView, SessionRefreshView
 
 app_name = APP_NAME
 
@@ -43,6 +44,12 @@ urlpatterns = [
         "dj-rest-auth/registration/resend-email/",
         CustomResendEmailVerificationView.as_view(),
         name="rest_resend_email",
+    ),
+    path("dj-rest-auth/login/", SessionLoginView.as_view(), name="rest_login"),
+    path(
+        "dj-rest-auth/token/refresh/",
+        SessionRefreshView.as_view(),
+        name="token_refresh",
     ),
     path("dj-rest-auth/", include("dj_rest_auth.urls")),
     path("dj-rest-auth/registration/", include("dj_rest_auth.registration.urls")),

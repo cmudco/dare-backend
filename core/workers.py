@@ -35,14 +35,19 @@ class InspectableWorker(Worker):
                 "Ingestion reconciliation schedule: %s",
                 IngestionReconciliationScheduler().start(),
             )
+        except Exception:
+            logger.exception("Startup ingestion sweep failed; worker continues")
+        finally:
+            connections.close_all()
+        try:
             logger.info(
                 "Expired token flush schedule: %s",
                 ExpiredTokenFlushScheduler().start(),
             )
         except Exception:
-            logger.exception("Startup ingestion sweep failed; worker continues")
-        finally:
-            connections.close_all()
+            logger.exception(
+                "Scheduling the expired token flush failed; worker continues"
+            )
         return super().work(*args, **kwargs)
 
     def fork_work_horse(self, job, queue):

@@ -4,6 +4,7 @@ import uuid
 
 from allauth.account import app_settings as allauth_account_settings
 from allauth.account.models import EmailAddress
+from dj_rest_auth.jwt_auth import set_jwt_refresh_cookie
 from dj_rest_auth.registration.views import (
     ResendEmailVerificationView,
     VerifyEmailView,
@@ -126,7 +127,9 @@ class CustomVerifyEmailView(VerifyEmailView):
         if user.auth_source == AuthSourceChoice.DARE and user.is_active:
             refresh, access = tokens_for(user)
             response_data["access"] = str(access)
-            response_data["refresh"] = str(refresh)
+            response = Response(response_data, status=status.HTTP_200_OK)
+            set_jwt_refresh_cookie(response, str(refresh))
+            return response
 
         return Response(response_data, status=status.HTTP_200_OK)
 

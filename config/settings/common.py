@@ -306,9 +306,19 @@ SIMPLE_JWT = {
     "LEEWAY": timedelta(seconds=10),  # the two servers' clocks will differ
 }
 
+# The refresh token lives only in an HttpOnly cookie, which page scripts cannot
+# read and the browser sends only to the two endpoints that renew and end a
+# session. SameSite=Strict needs the frontend and API on one site (app.example.edu
+# and api.example.edu). Login opens no Django session: that would be a second
+# credential in the browser, outliving the token.
 REST_AUTH = {
     "USE_JWT": True,
-    "JWT_AUTH_HTTPONLY": False,
+    "SESSION_LOGIN": False,
+    "JWT_AUTH_HTTPONLY": True,
+    "JWT_AUTH_REFRESH_COOKIE": "dare_refresh",
+    "JWT_AUTH_REFRESH_COOKIE_PATH": "/users/api/dj-rest-auth/",
+    "JWT_AUTH_SECURE": True,
+    "JWT_AUTH_SAMESITE": "Strict",
     "JWT_TOKEN_CLAIMS_SERIALIZER": "users.sso.SharedClaimsTokenSerializer",
     "USER_DETAILS_SERIALIZER": "users.api.serializers.CustomUserDetailsSerializer",
     "REGISTER_SERIALIZER": "users.api.serializers.CustomRegisterSerializer",
