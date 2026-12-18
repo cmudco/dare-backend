@@ -1,6 +1,6 @@
 from django.test import SimpleTestCase, TestCase
 
-from conversations.constants import SenderType
+from conversations.constants import ConversationSource, SenderType
 from conversations.models import Conversation, Message, Snippet
 from core.services.llm_helpers.retrieval_targets import ChatRetrievalTarget
 from core.services.rag.assembler import ContextAssembler
@@ -70,3 +70,18 @@ class EarlierCitationsTests(TestCase):
         source = f"file:{self.file.pk}"
         self.assertEqual(target.citations.tags, {(source, 0): 1, (source, 4): 2})
         self.assertEqual(target.citations.tag(source, 7), 3)
+
+    def test_a_socratic_bots_turn_numbers_passages_without_showing_tags(self):
+        self.conversation.source = ConversationSource.SOCRATIC_BOTS
+        self.conversation.save()
+        target = ChatRetrievalTarget(self.reply((0, 1)))
+
+        target.reset_trace()
+        blocks = ContextAssembler().assemble(
+            [passage(self.file.pk, 0), passage(self.file.pk, 4)],
+            citations=target.citations,
+        )
+
+        self.assertEqual(blocks, ["report.md:\nPassage 0", "report.md:\nPassage 4"])
+        source = f"file:{self.file.pk}"
+        self.assertEqual(target.citations.tags, {(source, 0): 1, (source, 4): 2})

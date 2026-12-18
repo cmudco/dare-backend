@@ -113,14 +113,31 @@ def citation_source(file_id: Any, library_id: Any, source_ref: str) -> str:
     return f"file:{file_id}"
 
 
+CITE_INSTRUCTION = "When you use a passage, cite it inline with its [S#] tag"
+
+
 @dataclass
 class CitationLedger:
     """[S#] tags for one conversation: a passage keeps its tag in every turn."""
 
     tags: Dict[Tuple[str, int], int] = field(default_factory=dict)
+    # Off: the model sees no [S#] labels and is not asked to cite; the numbers
+    # are still saved on the snippets for the message trace.
+    show_tags: bool = True
 
-    def reset(self, earlier: Dict[Tuple[str, int], int]) -> None:
+    def reset(
+        self, earlier: Dict[Tuple[str, int], int], show_tags: bool = True
+    ) -> None:
         self.tags = dict(earlier)
+        self.show_tags = show_tags
+
+    def label(self, number: int) -> str:
+        return f"[S{number}] " if self.show_tags else ""
+
+    def context_heading(self, heading: str) -> str:
+        if not self.show_tags:
+            return f"{heading}:\n"
+        return f"{heading}. {CITE_INSTRUCTION}:\n"
 
     def tag(self, source: str, chunk_index: int) -> int:
         key = (source, int(chunk_index))

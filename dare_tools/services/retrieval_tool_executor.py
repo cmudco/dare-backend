@@ -23,6 +23,7 @@ from core.services.llm_helpers.semantic_context_helpers import (
     run_document_search,
     run_library_search,
 )
+from core.services.rag.assembler import GROUNDING_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -141,8 +142,11 @@ class RetrievalToolExecutor:
             "partial": bool(failures and blocks),
             "errors": failures,
             "query": query,
-            "passages_found": sum(block.startswith("[S") for block in blocks),
+            "passages_found": sum(
+                not block.startswith(GROUNDING_PREFIX) for block in blocks
+            ),
             "blocks": blocks,
+            "cite": target.citations.show_tags,
         }
 
 

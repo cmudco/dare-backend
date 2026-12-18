@@ -8,6 +8,7 @@ from core.services.rag.dtos import CitationLedger, Grounding, RetrievedChunk
 
 DEFAULT_CHAR_BUDGET = 16000
 DEFAULT_SNIPPET_CAP = 2000
+GROUNDING_PREFIX = "[grounding]"
 
 
 class ContextAssembler:
@@ -29,7 +30,7 @@ class ContextAssembler:
         for chunk in chunks:
             if len(chunk.text) > cap:
                 chunk = replace(chunk, text=chunk.text[:cap].rstrip() + " …")
-            size = len(self._format(0, chunk, {}))
+            size = len(self._format(0, chunk, {}, ledger))
             if used + size > budget and kept:
                 break  # stay within the prompt budget
             used += size
@@ -42,7 +43,7 @@ class ContextAssembler:
         tags = {(c.file_id, c.chunk_index): n for c, n in zip(kept, numbers)}
         blocks = self.grounding_blocks(grounding)
         for chunk, number in zip(kept, numbers):
-            blocks.append(self._format(number, chunk, tags))
+            blocks.append(self._format(number, chunk, tags, ledger))
             if on_keep is not None:
                 on_keep(number, chunk)
         return blocks
@@ -52,25 +53,27 @@ class ContextAssembler:
         if grounding is None or grounding.answer_found:
             return []
         return [
-            "[grounding] Retrieval confidence is low "
+            f"{GROUNDING_PREFIX} Retrieval confidence is low "
             f"(top score {grounding.top_score:.2f}). If the passages below do "
             "not answer the question, say it is not in the sources."
         ]
 
     def _format(
-        self, n: int, chunk: RetrievedChunk, tags: Dict[Tuple[str, int], int]
+        self,
+        n: int,
+        chunk: RetrievedChunk,
+        tags: Dict[Tuple[str, int], int],
+        ledger: CitationLedger,
     ) -> str:
         cap = int(setting("RAG_SNIPPET_CHAR_CAP", DEFAULT_SNIPPET_CAP))
         text = chunk.text
         if len(text) > cap:
             text = text[:cap].rstrip() + " …"
         if chunk.source_type == "library" and chunk.library is not None:
-            header = (
-                f"[S{n}] {chunk.library.name} - {chunk.source_ref} (shared library)"
-            )
+            header = f"{ledger.label(n)}{chunk.library.name} - {chunk.source_ref} (shared library)"
         else:
             name = chunk.source_ref or chunk.file_name or "document"
-            header = f"[S{n}] {name}" + "".join(
+            header = f"{ledger.label(n)}{name}" + "".join(
                 f" · {part}" for part in self._location(chunk)
             )
             if chunk.via is not None:

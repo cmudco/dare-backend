@@ -16,8 +16,8 @@ from assistant.domain.tool_schemas import (
     list_my_files_schema,
     list_my_models_schema,
     list_my_projects_schema,
-    search_my_prompts_schema,
     propose_changes_schema,
+    search_my_prompts_schema,
     search_platform_docs_schema,
     start_page_tour_schema,
 )
@@ -740,9 +740,8 @@ def get_search_documents_tool_openai() -> Dict:
                 "depend on the attached sources — facts, quotes, definitions, "
                 "data, or anything you are not certain about. Write a focused "
                 "search query describing the information you need (not the "
-                "user's message verbatim). Results are passages tagged [S1], "
-                "[S2], ...; when you use a passage in your answer, cite it "
-                "inline with its [S#] tag. If the question is general knowledge "
+                "user's message verbatim). The result says how to cite its "
+                "passages. If the question is general knowledge "
                 "unrelated to the attached documents, answer directly without "
                 "calling this tool."
             ),

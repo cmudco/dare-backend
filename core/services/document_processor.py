@@ -845,7 +845,7 @@ class DocumentProcessor:
             if text:
                 # A passage keeps its [S#] tag for the whole conversation.
                 number = ledger.tag(citation_source(file_id, None, ""), chunk_index)
-                context_parts.append(f"[S{number}] {file_name}:\n{text}")
+                context_parts.append(f"{ledger.label(number)}{file_name}:\n{text}")
 
                 if message_obj:
                     snippets_to_save.append(

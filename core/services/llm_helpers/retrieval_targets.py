@@ -15,7 +15,8 @@ trace exactly once even when the model searches repeatedly in a turn.
 import logging
 from typing import Any, Dict, Tuple
 
-from conversations.models import Snippet
+from conversations.constants import ConversationSource
+from conversations.models import Conversation, Snippet
 from core.services.llm_helpers.db_helpers import (
     save_document_snippet,
     save_library_snippet,
@@ -37,10 +38,13 @@ class TransientRetrievalTarget:
 
     def reset_trace(self):
         """Start a turn; reads the database, so call it from sync code."""
-        self.citations.reset(self.earlier_citations())
+        self.citations.reset(self.earlier_citations(), self.shows_tags())
 
     def earlier_citations(self) -> Dict[Tuple[str, int], int]:
         return {}
+
+    def shows_tags(self) -> bool:
+        return True
 
     def begin_agentic_search(self):
         if not self._agentic_reset_done:
@@ -93,6 +97,15 @@ class ChatRetrievalTarget(TransientRetrievalTarget):
             (citation_source(file_id, library_id, source_ref), chunk_index): tag
             for file_id, library_id, source_ref, chunk_index, tag in rows
         }
+
+    def shows_tags(self) -> bool:
+        """Socratic Bots answers read as plain chat, without [S#] tags."""
+        source = (
+            Conversation._base_manager.filter(pk=self.message.conversation_id)
+            .values_list("source", flat=True)
+            .first()
+        )
+        return source != ConversationSource.SOCRATIC_BOTS
 
     def save_document_snippet(self, tag: int, chunk: Any) -> None:
         save_document_snippet(self.message, tag, chunk)

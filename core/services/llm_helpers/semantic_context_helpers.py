@@ -189,11 +189,10 @@ async def add_semantic_context_to_messages(
             messages.append(
                 {
                     "role": "user",
-                    "content": (
-                        "Relevant context from documents. When you use a passage, "
-                        "cite it inline with its [S#] tag:\n"
-                        f"{context}"
-                    ),
+                    "content": target.citations.context_heading(
+                        "Relevant context from documents"
+                    )
+                    + context,
                 }
             )
 
@@ -215,11 +214,10 @@ async def add_semantic_context_to_messages(
             messages.append(
                 {
                     "role": "user",
-                    "content": (
-                        "Relevant context from shared libraries. When you use a "
-                        "passage, cite it inline with its [S#] tag:\n"
-                        f"{joined}"
-                    ),
+                    "content": target.citations.context_heading(
+                        "Relevant context from shared libraries"
+                    )
+                    + joined,
                 }
             )
 

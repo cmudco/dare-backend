@@ -41,8 +41,9 @@ class ChatRetrievalTargetTests(SimpleTestCase):
             target.save_trace({"stages": []})
         save_trace.assert_called_once_with(message, {"stages": []})
 
+    @patch.object(ChatRetrievalTarget, "shows_tags", return_value=True)
     @patch.object(ChatRetrievalTarget, "earlier_citations", return_value={})
-    def test_begin_agentic_search_resets_trace_exactly_once(self, _earlier):
+    def test_begin_agentic_search_resets_trace_exactly_once(self, _earlier, _tags):
         message = SimpleNamespace(retrieval_trace={"old": True})
         target = ChatRetrievalTarget(message)
 
