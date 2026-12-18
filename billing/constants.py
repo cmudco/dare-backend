@@ -19,11 +19,13 @@ class TransactionSourceChoice(models.TextChoices):
     ADMIN_ADJUSTMENT = "ADMIN_ADJUSTMENT", _("Admin adjustment")
     REGISTRATION = "REGISTRATION", _("Registration credit")
     USAGE = "USAGE", _("LLM usage debit")
+    VOICE_USAGE = "VOICE_USAGE", _("Voice session usage")
     OTHER = "OTHER", _("Other")
 
 
 class PolicySourceChoice(models.TextChoices):
     """Where the effective refill policy for a user came from."""
+
     USER = "USER", _("User override")
     GROUP = "GROUP", _("Group policy")
     SYSTEM = "SYSTEM", _("System default")
@@ -31,6 +33,7 @@ class PolicySourceChoice(models.TextChoices):
 
 class LiteLLMKeySourceChoice(models.TextChoices):
     """Where a LiteLLMKey row originated from."""
+
     USER = "USER", _("User self-served")
     ADMIN_USER = "ADMIN_USER", _("Admin issued to user")
     ADMIN_GROUP = "ADMIN_GROUP", _("Admin issued to group")
@@ -38,6 +41,7 @@ class LiteLLMKeySourceChoice(models.TextChoices):
 
 class UserWalletPreferenceTypeChoice(models.TextChoices):
     """Active wallet type a user has selected for routing LLM calls."""
+
     DARE = "DARE", _("DARE Wallet")
     BYO = "BYO", _("BYO Key")
     LITELLM = "LITELLM", _("LiteLLM Key")
