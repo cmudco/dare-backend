@@ -37,6 +37,7 @@ class RetrievalScope:
     tag_ids: Tuple[int, ...] = ()
     folder_ids: Tuple[int, ...] = ()
     library_ids: Tuple[int, ...] = ()
+    graph_ids: Tuple[int, ...] = ()
     user_id: Optional[int] = None
     payer_bot_id: Optional[int] = None
     file_owner_id: Optional[int] = None
@@ -109,6 +110,7 @@ class RetrievalToolExecutor:
                             max_context_snippets=top_k,
                             similarity_threshold=scope.similarity_threshold,
                             target=target,
+                            graph_ids=scope.graph_ids,
                         )
                     )
                 except Exception as exc:

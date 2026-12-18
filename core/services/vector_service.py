@@ -5,10 +5,10 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.contrib.auth import get_user_model
 
-from core.config.processing import VECTOR_DIMENSION
 from core.config.vector_db import get_user_namespace
 from core.helpers.pinecone import PineconeClient
 from core.helpers.weaviate import WeaviateClient
+from core.services.embedding_settings import active_embedding
 from files.models import File
 from users.constants import VectorDBChoice
 
@@ -164,7 +164,7 @@ class BaseVectorService(ABC):
         """
         filter_query = {"user_id": str(user_id), "file_id": {"$in": [str(file_id)]}}
 
-        dummy_vector = [0] * VECTOR_DIMENSION
+        dummy_vector = [0] * active_embedding().dimensions
 
         results = self.query_vectors(
             vector=dummy_vector,

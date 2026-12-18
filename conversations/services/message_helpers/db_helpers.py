@@ -13,6 +13,7 @@ from typing import Dict, List, Optional
 
 from channels.db import database_sync_to_async
 
+from assessments.services.lock import gateway_key_allowed
 from billing.exceptions import BotModelUnavailable
 from billing.models import LiteLLMKey
 from billing.wallet_router import load_bot_billing, sponsored_litellm_key
@@ -96,6 +97,8 @@ def _resolve_litellm_ref(
     key = LiteLLMKey.visible_for_user(user).filter(pk=key_id).first()
     if key is None:
         logger.info("LiteLLM ref references missing LiteLLMKey id=%s", key_id)
+        return None
+    if not gateway_key_allowed(user, key):
         return None
     return _litellm_descriptor(key, model_name)
 

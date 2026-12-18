@@ -6,7 +6,7 @@ to LLM message arrays via vector similarity search.
 """
 
 import logging
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 from asgiref.sync import sync_to_async
 
@@ -84,6 +84,8 @@ async def add_semantic_context_to_messages(
     rag_mode: str = RagMode.ADVANCED,
     message_obj: Optional[Any] = None,
     workflow_run_step_obj: Optional[Any] = None,
+    recent_turns: Sequence[str] = (),
+    graph_ids: Sequence[int] = (),
 ) -> List[str]:
     """
     Add semantic search results to messages array.
@@ -104,6 +106,7 @@ async def add_semantic_context_to_messages(
         embedding_ids: Direct file IDs
         tag_ids: Tag IDs for file lookup
         folder_ids: Folder IDs for file lookup
+        graph_ids: Knowledge graphs whose relationships retrieval may use
         user_id: Current user ID
         file_owner_id: File owner ID for shared boards
         is_socratic_mode: Whether Socratic mode is enabled
@@ -153,7 +156,7 @@ async def add_semantic_context_to_messages(
         # (query analysis -> hybrid -> rerank -> grounding -> trace) — the same
         # treatment shared libraries get, for chat turns and workflow steps
         # alike. Naive mode keeps the plain hybrid search.
-        if rag_mode == RagMode.ADVANCED:
+        if rag_mode in (RagMode.ADVANCED, RagMode.GRAPH):
             blocks = await _search_documents_for_query(
                 document_processor,
                 query,
@@ -165,6 +168,9 @@ async def add_semantic_context_to_messages(
                 effective_threshold,
                 target,
                 failures,
+                recent_turns,
+                force_graph=rag_mode == RagMode.GRAPH,
+                graph_ids=graph_ids,
             )
             context = "\n\n".join(blocks)
         else:
@@ -269,6 +275,9 @@ def run_document_search(
     max_context_snippets: int,
     similarity_threshold: float,
     target: Optional[Any],
+    recent_turns: Sequence[str] = (),
+    force_graph: bool = False,
+    graph_ids: Sequence[int] = (),
 ) -> List[str]:
     """Advanced-mode document retrieval: the library pipeline, pointed at files.
 
@@ -283,12 +292,15 @@ def run_document_search(
         query=query,
         top_k=max_context_snippets,
         file_ids=tuple(file_ids),
+        graph_ids=tuple(graph_ids),
         user_id=vector_user_id,
         payer_user_id=payer_user_id,
         payer_bot_id=payer_bot_id,
         similarity_threshold=0.0,
         trace=True,
         citations=target.citations if target is not None else None,
+        recent_turns=tuple(recent_turns),
+        force_graph=force_graph,
     )
     pipeline = build_pipeline("document", document_processor.openai_client)
 
@@ -315,6 +327,9 @@ async def _search_documents_for_query(
     similarity_threshold: float,
     target: Optional[Any],
     failures: Optional[List[str]] = None,
+    recent_turns: Sequence[str] = (),
+    force_graph: bool = False,
+    graph_ids: Sequence[int] = (),
 ) -> List[str]:
     """Async wrapper — document search touches the ORM and opens vector clients.
 
@@ -333,6 +348,9 @@ async def _search_documents_for_query(
             max_context_snippets,
             similarity_threshold,
             target,
+            recent_turns,
+            force_graph,
+            graph_ids,
         )
     except Exception as exc:
         logger.exception("Document context retrieval failed: %s", exc)

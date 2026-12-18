@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 from channels.db import database_sync_to_async
 
 from conversations.constants import RagMode
-from core.services.code_sandbox import SandboxScope, sandbox_files_note
+from core.services.code_sandbox import SandboxScope, sandbox_note
 from core.services.document_processor import DocumentProcessor
 from core.services.dtos import LLMQueryRequest
 from core.services.file_processor import FileProcessor
@@ -24,7 +24,7 @@ from .db_helpers import (
     get_referenced_summaries_context,
     get_selected_file_names,
 )
-from .history_helpers import get_conversation_history
+from .history_helpers import files_read_turn, get_conversation_history
 from .memory_context_helpers import add_memory_context_to_messages
 from .semantic_context_helpers import add_semantic_context_to_messages
 
@@ -54,13 +54,13 @@ def append_saved_system_prompt(
 def append_document_access_status(
     messages: List[Dict[str, str]],
     *,
-    full_file_names: List[str],
+    sandbox_file_names: List[str],
     embedding_file_names: List[str],
     has_grouped_sources: bool,
     has_library_sources: bool,
 ) -> None:
     """List document sources available to the current turn."""
-    selected_names = list(dict.fromkeys(full_file_names + embedding_file_names))
+    selected_names = list(dict.fromkeys(sandbox_file_names + embedding_file_names))
     has_current_sources = bool(
         selected_names or has_grouped_sources or has_library_sources
     )
@@ -122,11 +122,49 @@ def _persisted_snippets(message_obj: Any) -> List[Dict[str, Any]]:
     ]
 
 
+RECENT_TURNS_FOR_RETRIEVAL = 4
+RECENT_TURN_CHARS = 1200
+
+
+def _recent_turns(history: List[Dict[str, Any]]) -> List[str]:
+    """The last few spoken turns, short enough to ride along with query analysis."""
+    spoken = [
+        f"{turn['role']}: {turn['content'][:RECENT_TURN_CHARS]}"
+        for turn in history
+        if turn.get("role") in ("user", "assistant")
+        and isinstance(turn.get("content"), str)
+        and turn["content"].strip()
+    ]
+    return spoken[-RECENT_TURNS_FOR_RETRIEVAL:]
+
+
+def _history_for_model(
+    history: List[Dict[str, Any]], supports_vision: bool
+) -> List[Dict[str, Any]]:
+    """Drop empty turns and keep image attachments only for models that read them.
+
+    A turn that carries tool_calls stays even with empty text, and so does every
+    role:"tool" turn: providers reject a tool_call id without its result.
+    """
+    turns = []
+    for msg in history:
+        content = msg.get("content")
+        if isinstance(content, list) and not supports_vision:
+            texts = [part["text"] for part in content if part["type"] == "text"]
+            content = "\n".join([*texts, "[Image attached]"])
+            msg = {**msg, "content": content}
+        spoken = content.strip() if isinstance(content, str) else content
+        if msg.get("role") == "tool" or msg.get("tool_calls") or spoken:
+            turns.append(msg)
+    return turns
+
+
 async def build_standard_messages(
     request: LLMQueryRequest,
     document_processor: DocumentProcessor,
     file_processor: FileProcessor,
     code_sandbox: Optional[SandboxScope] = None,
+    supports_vision: bool = False,
 ) -> MessageBuildResult:
     """
     Build messages for standard (non-Socratic) mode.
@@ -160,13 +198,17 @@ async def build_standard_messages(
     messages = []
     memory_context = []
     trace = ContextTraceRecorder()
-    full_file_names: List[str] = []
+    sandbox_file_names: List[str] = []
+    read_file_names: List[str] = []
 
-    # A saved conversation prompt is the user's system prompt. MCP-specific
-    # instructions belong to each server's advertised instructions and tool
-    # descriptions, not in a DARE-wide prompt injected into every conversation.
+    # A saved conversation prompt is the user's system prompt, unless the server
+    # chose one for this turn. MCP-specific instructions belong to each server's
+    # advertised instructions and tool descriptions, not in a DARE-wide prompt
+    # injected into every conversation.
     with trace.stage("prompt") as stage:
-        prompt = await get_prompt(request.generation.prompt_id)
+        prompt = request.generation.system_prompt
+        if prompt is None:
+            prompt = await get_prompt(request.generation.prompt_id)
         prompt_chars = append_saved_system_prompt(messages, prompt)
         if prompt_chars:
             stage["chars"] = prompt_chars
@@ -198,15 +240,12 @@ async def build_standard_messages(
     # Add full file contents, or name them when they live in the sandbox
     if code_sandbox:
         names = code_sandbox.file_names
+        messages.append(
+            {"role": "user", "content": sandbox_note(names, code_sandbox.provider)}
+        )
         if names:
             with trace.stage("files") as stage:
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": sandbox_files_note(names, code_sandbox.provider),
-                    }
-                )
-                full_file_names = names
+                sandbox_file_names = names
                 stage["files"] = [{"name": name, "sandbox": True} for name in names]
     elif request.context.file_ids:
         with trace.stage("files") as stage:
@@ -216,11 +255,26 @@ async def build_standard_messages(
             for file_content in file_contents:
                 messages.append({"role": "user", "content": file_content["content"]})
             if file_contents:
-                full_file_names = [item["name"] for item in file_contents]
+                read_file_names = [item["name"] for item in file_contents]
                 stage["files"] = [
-                    {"name": item["name"], "chars": len(item["content"])}
+                    {
+                        "id": item["id"],
+                        "name": item["name"],
+                        "chars": len(item["content"]),
+                    }
                     for item in file_contents
                 ]
+
+    # Fetched before retrieval so a follow-up's "them" can be resolved.
+    conversation_history = (
+        await get_conversation_history(
+            request.conversation,
+            limit=request.context.history_limit,
+            before=request.message_obj,
+        )
+        if request.conversation
+        else []
+    )
 
     # Add semantic context from vector search
     has_retrieval_sources = bool(
@@ -239,6 +293,7 @@ async def build_standard_messages(
             tag_ids=request.context.tag_ids,
             folder_ids=request.context.folder_ids,
             library_ids=request.context.library_ids,
+            graph_ids=request.context.graph_ids,
             user_id=user_id,
             payer_bot_id=(
                 request.conversation.bot_id
@@ -252,6 +307,7 @@ async def build_standard_messages(
             rag_mode=request.context.rag_mode,
             message_obj=request.message_obj,
             workflow_run_step_obj=request.workflow_run_step_obj,
+            recent_turns=_recent_turns(conversation_history),
         )
         if has_retrieval_sources:
             stage["mode"] = request.context.rag_mode
@@ -293,27 +349,7 @@ async def build_standard_messages(
 
     # Add conversation history
     with trace.stage("history") as stage:
-        conversation_history = (
-            await get_conversation_history(
-                request.conversation,
-                limit=request.context.history_limit,
-                before=request.message_obj,
-            )
-            if request.conversation
-            else []
-        )
-        # Keep turns that carry tool_calls even when their text content is empty —
-        # dropping them would orphan the role:"tool" results that follow. The same
-        # goes for role:"tool" turns themselves: every tool_call id MUST keep its
-        # result turn or providers reject the request, so they bypass the
-        # empty-content filter entirely.
-        history_messages = [
-            msg
-            for msg in conversation_history
-            if msg.get("role") == "tool"
-            or msg.get("tool_calls")
-            or (isinstance(msg.get("content"), str) and msg["content"].strip())
-        ]
+        history_messages = _history_for_model(conversation_history, supports_vision)
         messages.extend(history_messages)
         if history_messages:
             stage["turns"] = len(history_messages)
@@ -327,11 +363,13 @@ async def build_standard_messages(
     )
     append_document_access_status(
         messages,
-        full_file_names=full_file_names,
+        sandbox_file_names=sandbox_file_names,
         embedding_file_names=embedding_file_names,
         has_grouped_sources=bool(request.context.tag_ids or request.context.folder_ids),
         has_library_sources=bool(request.context.library_ids),
     )
+    if read_file_names:
+        messages.append(files_read_turn(read_file_names))
 
     # Add current user message (verbatim — labels like "User's message:" add
     # nothing and pollute few-shot structure)

@@ -3,21 +3,21 @@
 import math
 from numbers import Real
 
-from core.config.processing import VECTOR_DIMENSION
 from core.config.vector_db import create_vector_id
+from core.services.embedding_settings import active_embedding
 
 
 class VectorIntegrityError(ValueError):
     """Safe, deterministic validation failure without provider payloads."""
 
 
-def validate_embedding(vector):
+def validate_embedding(vector, dimensions):
     if not isinstance(vector, (list, tuple)) or not vector:
         raise VectorIntegrityError("Embedding has an incorrect dimension or is empty")
-    if len(vector) != VECTOR_DIMENSION:
+    if len(vector) != dimensions:
         raise VectorIntegrityError(
-            f"Embedding has {len(vector)} dimensions; EMBEDDING_DIMENSIONS is "
-            f"{VECTOR_DIMENSION}"
+            f"Embedding has {len(vector)} dimensions; the embedding model makes "
+            f"{dimensions}"
         )
     if any(
         isinstance(value, bool)
@@ -35,6 +35,7 @@ def validate_generated(vectors, chunks, file_id, user_id):
         raise VectorIntegrityError(
             "Embedding count does not match the expected chunk count"
         )
+    dimensions = active_embedding().dimensions
     seen = set()
     for vector_id, embedding, metadata in vectors:
         index = metadata.get("chunk_index")
@@ -52,7 +53,7 @@ def validate_generated(vectors, chunks, file_id, user_id):
             raise VectorIntegrityError(
                 "Embedding ownership or chunk metadata does not match"
             )
-        validate_embedding(embedding)
+        validate_embedding(embedding, dimensions)
 
 
 def verify_stored(expected, objects):
@@ -62,6 +63,7 @@ def verify_stored(expected, objects):
         raise VectorIntegrityError(
             "Stored generation count does not match expected chunks"
         )
+    dimensions = active_embedding().dimensions
     seen = set()
     for obj in objects:
         metadata = obj["metadata"]
@@ -82,7 +84,7 @@ def verify_stored(expected, objects):
         ):
             if metadata.get(key) != wanted[index].get(key):
                 raise VectorIntegrityError(f"Stored chunk metadata mismatch: {key}")
-        validate_embedding(obj["vector"])
+        validate_embedding(obj["vector"], dimensions)
     if seen != set(wanted):
         raise VectorIntegrityError(
             "Stored generation is missing expected chunk identities"

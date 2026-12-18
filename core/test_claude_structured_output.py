@@ -20,9 +20,7 @@ class ClaudeStructuredOutputTests(SimpleTestCase):
                 usage=SimpleNamespace(input_tokens=10, output_tokens=4),
             )
         )
-        service._client = SimpleNamespace(
-            beta=SimpleNamespace(messages=SimpleNamespace(create=create))
-        )
+        service._client = SimpleNamespace(messages=SimpleNamespace(create=create))
         return service
 
     def test_json_is_read_from_the_text_block_after_thinking(self):

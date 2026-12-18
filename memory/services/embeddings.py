@@ -31,13 +31,14 @@ _client: Optional[EmbeddingClient] = None
 def _get_client() -> Optional[EmbeddingClient]:
     global _client
     if _client is None:
-        if not (env.EMBEDDING_API_KEY or env.EMBEDDING_BASE_URL):
-            return None
-        _client = EmbeddingClient(
+        client = EmbeddingClient(
             model=env.MEMORY_EMBEDDING_MODEL,
             dimensions=EMBED_DIMS,
             send_dimensions=True,
         )
+        if not client.is_configured:
+            return None
+        _client = client
     return _client
 
 

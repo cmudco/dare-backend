@@ -100,7 +100,11 @@ PAGES = {
             "Billing",
             "Wallet balance, credits, transaction history and cost tracking.",
         ),
-        Page("group_wallet", "Group wallet", "Shared wallets a group owner manages."),
+        Page(
+            "group_wallet",
+            "My Groups",
+            "The groups a user owns: each group's wallet, members and assessment.",
+        ),
         Page("onboarding", "Onboarding", "First-run setup for a new account."),
         Page("other", "Another page", "A page without a dedicated description."),
     )
@@ -120,7 +124,7 @@ _ROUTES: Tuple[Tuple[re.Pattern, str], ...] = tuple(
         (r"^/templates(?:/prompts)?/?$", "prompts"),
         (r"^/templates/agents/?$", "agents"),
         (r"^/billing/?$", "billing"),
-        (r"^/group-wallet/?$", "group_wallet"),
+        (r"^/(groups|group-wallet)/?$", "group_wallet"),
         (
             r"^/(?P<page>dashboard|files|help|onboarding)/?$",
             "",

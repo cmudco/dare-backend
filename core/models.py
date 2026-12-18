@@ -95,12 +95,26 @@ class PlatformSettings(TimeStampMixin):
     summary_model = _task_model_field(_("Conversation summaries"))
     memory_model = _task_model_field(_("Memory extraction"))
     query_analysis_model = _task_model_field(_("Retrieval query analysis"))
+    graph_relations_model = _task_model_field(_("Knowledge graph relationship types"))
+
+    embedding_model = models.CharField(
+        max_length=255,
+        blank=True,
+        verbose_name=_("Embedding model"),
+        help_text=_(
+            "Embeds documents and search queries. Leave empty to use the "
+            "EMBEDDING_MODEL environment variable."
+        ),
+    )
+    embedding_dimensions = models.PositiveIntegerField(null=True, editable=False)
+    embedding_collection = models.CharField(max_length=255, blank=True, editable=False)
 
     TASK_FIELDS = {
         BackgroundTask.TITLES: "title_model",
         BackgroundTask.SUMMARIES: "summary_model",
         BackgroundTask.MEMORY: "memory_model",
         BackgroundTask.QUERY_ANALYSIS: "query_analysis_model",
+        BackgroundTask.GRAPH_RELATIONS: "graph_relations_model",
     }
 
     class Meta:

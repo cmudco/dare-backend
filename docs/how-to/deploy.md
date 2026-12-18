@@ -49,6 +49,9 @@ Postgres, media storage, and a reverse proxy that supports WebSocket upgrades.
 - **TLS.** Terminate public HTTPS at the reverse proxy; never expose Uvicorn directly. The proxy
   must hold long-lived Socket.IO connections.
 - **Private network.** Postgres, Redis and Weaviate are reachable only from trusted hosts.
+- **One site, over HTTPS.** The refresh token is a Secure, `SameSite=Strict` cookie, so the frontend and
+  this API must share a registrable domain (`app.example.edu` and `api.example.edu`) and both use HTTPS.
+  On unrelated domains the browser drops the cookie and users are signed out on every page load.
 - **Origins.** List every frontend origin in `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS`.
 - **Workers.** Run `default` workers, exactly one `memory` worker and one `rqscheduler` (see
   [Process management](#6-process-management)).
@@ -105,6 +108,13 @@ when `DEBUG` is on; in production, put it behind your reverse proxy.
 docker compose up --build -d
 docker compose exec web python manage.py createsuperuser
 docker compose exec web python manage.py collectstatic --noinput   # admin CSS/JS, served by WhiteNoise
+```
+
+The image installs the CPU build of PyTorch (the reranker, entity extraction and document
+parsing run on CPU). To use CUDA on a GPU host, build with the PyPI wheel instead:
+
+```bash
+docker compose build --build-arg TORCH_INDEX_URL=https://pypi.org/simple web worker
 ```
 
 ### 4. Enable optional services

@@ -7,11 +7,13 @@ from django.core.validators import MinValueValidator
 from django.db import models, transaction
 from django.utils import timezone
 
+from assessments.services.lock import catalog_group
 from common.managers import ActiveObjectsManager
 from common.models import BaseModel, TimeStampMixin
 from core.fields import EncryptedCharField
 
 from .constants import (
+    DEFAULT_MAX_INPUT_TOKENS,
     ArtifactStatus,
     ArtifactType,
     ConversationSource,
@@ -87,6 +89,12 @@ class LLM(models.Model):
         default=ModelEffort.HIGH,
         help_text="Default effort level when the conversation has no explicit effort override.",
     )
+    max_effort = models.CharField(
+        max_length=20,
+        choices=ModelEffort.choices,
+        default=ModelEffort.MAX,
+        help_text="Highest effort level this model accepts. Higher requests are lowered to it.",
+    )
     default_adaptive_thinking_enabled = models.BooleanField(
         default=False,
         help_text="Whether adaptive thinking should be sent by default for this model.",
@@ -98,6 +106,10 @@ class LLM(models.Model):
     is_audio_transcriber = models.BooleanField(
         default=False,
         help_text="Whether the model supports audio transcription (e.g., Whisper, Gemini).",
+    )
+    max_input_tokens = models.PositiveIntegerField(
+        default=DEFAULT_MAX_INPUT_TOKENS,
+        help_text="Largest prompt the model accepts, in tokens.",
     )
     tier = models.CharField(
         max_length=20,
@@ -174,10 +186,8 @@ class LLM(models.Model):
         queryset = cls.objects.filter(is_active=True)
         if user is None:
             return queryset
-        access_group = getattr(user, "access_code_group", None)
-        model_group = (
-            getattr(access_group, "model_group", None) if access_group else None
-        )
+        access_group = catalog_group(user)
+        model_group = access_group.model_group if access_group else None
         if not model_group or not model_group.is_active:
             return queryset
         return model_group.allowed_models.filter(is_active=True)
@@ -459,17 +469,13 @@ class Benchmark(TimeStampMixin):
     slug = models.SlugField(
         unique=True, help_text="Unique identifier (e.g., 'mmlu_pro', 'aaii')"
     )
-    name = models.CharField(
-        max_length=100, help_text="Display name (e.g., 'MMLU-Pro')"
-    )
+    name = models.CharField(max_length=100, help_text="Display name (e.g., 'MMLU-Pro')")
     display_name = models.CharField(
         max_length=200,
         blank=True,
         help_text="Full name for tooltips (e.g., 'Massive Multitask Language Understanding Pro')",
     )
-    description = models.TextField(
-        blank=True, help_text="What this benchmark measures"
-    )
+    description = models.TextField(blank=True, help_text="What this benchmark measures")
     category = models.CharField(
         max_length=150,
         help_text="Category: knowledge, reasoning, coding, safety, composite, multimodal",
@@ -639,6 +645,11 @@ class Conversation(BaseModel):
         blank=True,
         help_text="List of selected shared-library IDs for this conversation.",
     )
+    selected_graph_ids = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Knowledge graphs picked for this conversation; only their relationships are used.",
+    )
     learning_metadata = models.JSONField(
         default=dict,
         blank=True,
@@ -694,6 +705,17 @@ class Conversation(BaseModel):
         related_name="conversations",
         help_text="Personal project this conversation is filed under, if any.",
     )
+    assessment = models.ForeignKey(
+        "assessments.Assessment",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="conversations",
+        help_text=(
+            "Assessment this conversation was started in. Set once at creation: "
+            "it decides who else may read the chat and when it closes."
+        ),
+    )
 
     # Sharing / publishing
     is_published = models.BooleanField(
@@ -715,11 +737,17 @@ class Conversation(BaseModel):
 
     def save(self, *args, **kwargs):
         if not self.conversation_id:
-            # Generate random 5-character ID only if no custom ID provided
-            self.conversation_id = "".join(
-                random.choices(string.ascii_uppercase + string.digits, k=5)
-            )
+            self.conversation_id = self._unused_conversation_id()
         super().save(*args, **kwargs)
+
+    @classmethod
+    def _unused_conversation_id(cls) -> str:
+        # Soft-deleted rows still hold their IDs, so check every row.
+        alphabet = string.ascii_uppercase + string.digits
+        while True:
+            candidate = "".join(random.choices(alphabet, k=16))
+            if not cls._base_manager.filter(conversation_id=candidate).exists():
+                return candidate
 
     def __str__(self):
         return f"Conversation {self.conversation_id}"
@@ -798,6 +826,9 @@ class Conversation(BaseModel):
                     self.selected_library_ids.copy()
                     if self.selected_library_ids
                     else []
+                ),
+                selected_graph_ids=(
+                    self.selected_graph_ids.copy() if self.selected_graph_ids else []
                 ),
                 # Track original file owner for cross-user vector search
                 file_owner_id=file_owner_id,

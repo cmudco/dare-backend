@@ -17,6 +17,7 @@ class ContextConfig:
         media_ids: Media file IDs (images, videos, audio)
         tag_ids: Tag IDs to fetch associated files
         folder_ids: Folder IDs to fetch contained files
+        graph_ids: Knowledge graphs whose relationships retrieval may use
         referenced_conversation_ids: Previous conversation IDs for context
         referenced_conversation_history_limit: Max messages to include per referenced conversation
         referenced_summary_ids: Conversation summary IDs to include as context
@@ -34,6 +35,7 @@ class ContextConfig:
     tag_ids: List[str] = field(default_factory=list)
     folder_ids: List[str] = field(default_factory=list)
     library_ids: List[int] = field(default_factory=list)
+    graph_ids: List[int] = field(default_factory=list)
     referenced_conversation_ids: List[str] = field(default_factory=list)
     referenced_conversation_history_limit: int = 10
     referenced_summary_ids: List[int] = field(default_factory=list)

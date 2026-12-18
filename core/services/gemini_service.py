@@ -14,9 +14,8 @@ from typing import AsyncGenerator, Dict, List, Optional, Tuple
 from google import genai
 from google.genai import types
 
-from config import env
 from conversations.models import LLM
-from core.services.api_key_service import get_provider_api_key
+from core.helpers import provider_clients
 from core.services.dtos.stream_event_dto import LLMStreamEvent
 from core.services.llm_utils import (
     GeminiErrorHandler,
@@ -41,18 +40,19 @@ class GeminiService:
     # This is required due to a bug in the Gemini package.
     TOKEN_BUFFER = 3000
 
-    def __init__(self, llm: LLM, api_key: Optional[str] = None):
+    # Gemini counts thinking against max_output_tokens. Thinking gets room of
+    # its own so Max Tokens stays the length of the answer.
+    THINKING_ALLOWANCE = {"low": 4000, "medium": 12000, "high": 24000, "xhigh": 32000}
+    OUTPUT_TOKEN_LIMIT = 65536
+
+    def __init__(self, llm: LLM, api_key: Optional[str]):
         """
         Initialize Gemini service.
 
         Args:
             llm: LLM model instance with configuration
-            api_key: Optional API key override. If not provided, uses provider key resolution
+            api_key: The resolved key; None for a platform call served by Vertex AI
         """
-        # Use provided key or fetch from provider key service
-        if api_key is None:
-            api_key = get_provider_api_key(llm.provider)
-
         self.api_key = api_key
         self._client = None
         self.model_identifier = llm.identifier
@@ -68,7 +68,7 @@ class GeminiService:
         by creating the client on first use rather than during __init__.
         """
         if self._client is None:
-            self._client = genai.Client(api_key=self.api_key)
+            self._client = provider_clients.gemini_client(self.api_key)
         return self._client
 
     @property
@@ -99,6 +99,7 @@ class GeminiService:
         effort: Optional[str] = None,
         images: List[Dict] = None,
         tools: Optional[List[Dict]] = None,
+        allow_tool_calls: bool = True,
     ) -> AsyncGenerator[LLMStreamEvent, None]:
         """
         Stream chat completions from Google Gemini API.
@@ -122,7 +123,12 @@ class GeminiService:
 
             # Step 2: Create streaming response
             response_stream = await self._create_stream(
-                prepared_messages, max_tokens, temperature, tools, effort
+                prepared_messages,
+                max_tokens,
+                temperature,
+                tools,
+                effort,
+                allow_tool_calls,
             )
 
             # Step 3: Process and yield stream events
@@ -291,6 +297,7 @@ class GeminiService:
         temperature: float,
         tools: Optional[List[Dict]],
         effort: Optional[str] = None,
+        allow_tool_calls: bool = True,
     ):
         """
         Create Gemini streaming response using native async interface.
@@ -314,6 +321,12 @@ class GeminiService:
         config = self._build_generation_config(
             max_tokens, temperature, tools, system_instruction, effort
         )
+        if config.tool_config and not allow_tool_calls:
+            # Without its tools declared Gemini still emits a call for the
+            # ones it used earlier in the turn; NONE keeps them and forbids it.
+            config.tool_config.function_calling_config = types.FunctionCallingConfig(
+                mode="NONE"
+            )
 
         # Use native async interface for true real-time streaming
         return await self.async_client.models.generate_content_stream(
@@ -351,11 +364,15 @@ class GeminiService:
         if not self.model_identifier.startswith(("gemini-1", "gemini-2")):
             thinking_level = self.capabilities.resolve_effort(effort)
             if thinking_level is not None:
-                # Older clients can retain effort levels from other providers.
-                if thinking_level in {"xhigh", "max"}:
-                    thinking_level = "high"
+                # Thought summaries show the reader that the model is working
+                # and keep the stream from looking stalled while it thinks.
                 config_kwargs["thinking_config"] = types.ThinkingConfig(
-                    thinking_level=thinking_level.upper()
+                    thinking_level=thinking_level.upper(), include_thoughts=True
+                )
+                config_kwargs["max_output_tokens"] = min(
+                    config_kwargs["max_output_tokens"]
+                    + self.THINKING_ALLOWANCE[thinking_level],
+                    self.OUTPUT_TOKEN_LIMIT,
                 )
         config = types.GenerateContentConfig(**config_kwargs)
 

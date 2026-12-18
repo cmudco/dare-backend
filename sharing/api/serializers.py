@@ -10,7 +10,7 @@ class ShareRequestSerializer(serializers.Serializer):
 
     content_type = serializers.ChoiceField(
         choices=list(SHAREABLE_MODELS.keys()),
-        help_text="Entity type: conversation, workflow, or prompt.",
+        help_text="Entity type: conversation, workflow, prompt, or project.",
     )
     object_id = serializers.CharField(
         max_length=100,
@@ -36,7 +36,7 @@ class ShareWithGroupRequestSerializer(serializers.Serializer):
 
     content_type = serializers.ChoiceField(
         choices=list(SHAREABLE_MODELS.keys()),
-        help_text="Entity type: conversation, workflow, or prompt.",
+        help_text="Entity type: conversation, workflow, prompt, or project.",
     )
     object_id = serializers.CharField(
         max_length=100,

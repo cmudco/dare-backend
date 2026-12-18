@@ -106,6 +106,8 @@ class FileUploadOptionsSerializer(serializers.Serializer):
         choices=DocumentProcessingMode.choices,
         default=DocumentProcessingMode.ADVANCED,
     )
+    # The uploader's folder to save the files into; the view scopes it.
+    folder_id = serializers.IntegerField(required=False)
 
 
 class FileSerializer(serializers.ModelSerializer):
@@ -201,6 +203,24 @@ class FileSerializer(serializers.ModelSerializer):
         validated_data["user"] = self.context["request"].user
         file_instance = File.active_objects.create(**validated_data)
         return file_instance
+
+
+class AttachedFileSerializer(FileSerializer):
+    """A file as a chat message shows it.
+
+    The two counts are read out of the whole parsed document, which a chat
+    never displays and which costs about a megabyte per file to load.
+    """
+
+    structure_counts = None
+    failed_image_count = None
+
+    class Meta(FileSerializer.Meta):
+        fields = [
+            name
+            for name in FileSerializer.Meta.fields
+            if name not in ("structure_counts", "failed_image_count")
+        ]
 
 
 class FileStructureSerializer(serializers.ModelSerializer):

@@ -38,6 +38,19 @@ def refresh_file_embeddings(file_id, user_id, chunk_size=None, overlap_size=None
         return process_file_embeddings(file_id, chunk_size, overlap_size)
 
 
+def reembeddable_files():
+    return File.active_objects.filter(status=FileStatus.PROCESSED, is_media=False)
+
+
+@job("default")
+def reembed_all_files():
+    """Rebuild every document's index with the active embedding model."""
+    for file in reembeddable_files().select_related("user").iterator():
+        refresh_file_embeddings.delay(
+            file.id, file.user_id, file.user.chunk_size, file.user.overlap_size
+        )
+
+
 @job("default", retry=Retry(max=3))
 def delete_sandbox_copies(copies, owner_id):
     """Delete a removed file's copies in the OpenAI and Anthropic sandboxes."""

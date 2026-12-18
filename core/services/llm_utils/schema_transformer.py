@@ -53,7 +53,7 @@ class SchemaTransformer:
     Provider-Specific Formats:
     - OpenAI: Uses response_format with json_schema and strict mode
     - Gemini: Uses response_schema with type definitions
-    - Claude: Uses json_schema via beta API (structured-outputs-2025-11-13)
+    - Claude: Uses json_schema via output_config.format
     """
 
     @staticmethod
@@ -279,9 +279,8 @@ class SchemaTransformer:
         """
         Transform unified schema to Claude's json_schema format.
 
-        Claude now supports native structured outputs via the beta API
-        (structured-outputs-2025-11-13). The format is identical to OpenAI's
-        json_schema format.
+        Claude takes a json_schema in output_config.format, the same
+        schema format as OpenAI's json_schema.
 
         Args:
             schema: Unified schema definition

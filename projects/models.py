@@ -27,6 +27,21 @@ class PersonalProject(BaseModel):
         related_name="personal_projects",
         help_text=_("User who owns this project."),
     )
+    forked_from_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="forked_personal_projects",
+        help_text=_(
+            "Who shared the project this one was copied from. Copies of "
+            "someone else's project cannot be shared again."
+        ),
+    )
+    is_published = models.BooleanField(
+        default=False,
+        help_text=_("Everyone on the platform can find this project and copy it."),
+    )
     name = models.CharField(
         max_length=PROJECT_NAME_MAX_LENGTH, help_text=_("Display name.")
     )

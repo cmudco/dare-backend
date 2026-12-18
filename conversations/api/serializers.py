@@ -22,11 +22,15 @@ from conversations.models import (
     Snippet,
     WebSearchSource,
 )
-from core.services.dtos.ensemble_dto import MAX_ANGLE_CHARS, MAX_BRIEF_CHARS
+from core.services.dtos.ensemble_dto import (
+    MAX_ANGLE_CHARS,
+    MAX_BRIEF_CHARS,
+    lineup_from_signature,
+)
 from core.services.dtos.llm_descriptor_dto import litellm_picker_id
 from core.services.energy_service import compute_relatable_stats
 from dare_tools.models import DareTool
-from files.api.serializers import FileSerializer, TagSerializer
+from files.api.serializers import AttachedFileSerializer, FileSerializer, TagSerializer
 from mcp.models import MCPServer
 from projects.models import PersonalProject
 from projects.services.project_service import project_model_ref
@@ -51,6 +55,7 @@ class LLMSerializer(serializers.ModelSerializer):
             "supports_effort",
             "supports_adaptive_thinking",
             "default_effort",
+            "max_effort",
             "default_adaptive_thinking_enabled",
             "is_image_generator",
             "is_audio_transcriber",
@@ -113,6 +118,12 @@ class ConversationSerializer(serializers.ModelSerializer):
             "Picker id to preselect: a stringified LLM PK, or "
             "'litellm:<key>:<model>' when the last answer came through a "
             "LiteLLM key."
+        )
+    )
+    ensemble = serializers.SerializerMethodField(
+        help_text=(
+            "Panel or council line-up of the last answer (depth, responder "
+            "and chairman picker ids), or null when one model answered it."
         )
     )
     selected_model = serializers.PrimaryKeyRelatedField(
@@ -262,6 +273,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "memory_enabled",
             "selected_model",
             "selected_model_ref",
+            "ensemble",
             "selected_media_ids",
             "prompt",
             "prompt_id",
@@ -269,6 +281,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "selected_embedding_ids",
             "selected_file_ids",
             "selected_library_ids",
+            "selected_graph_ids",
             "feedback_auto_prompt_count",
             "feedback_last_prompt_message_count",
             "feedback_last_prompt_timestamp",
@@ -278,6 +291,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "selected_agent_name",
             "is_favorite",
             "project",
+            "assessment",
             "is_published",
             "published_at",
             "is_owner",
@@ -293,6 +307,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "prompt",
             "selected_agent_name",
             "is_favorite",
+            "assessment",
             "is_owner",
             "is_forked",
             "can_share",
@@ -333,6 +348,10 @@ class ConversationSerializer(serializers.ModelSerializer):
         # A chat that has not answered yet starts on its project's default.
         return project_model_ref(obj.project) if obj.project_id else None
 
+    def get_ensemble(self, obj):
+        signature = getattr(obj, "_last_ensemble_signature", None)
+        return lineup_from_signature(signature) if signature else None
+
 
 class ConversationSummarySerializer(serializers.ModelSerializer):
     conversation_id = serializers.CharField(
@@ -365,7 +384,7 @@ class ConversationSummarySerializer(serializers.ModelSerializer):
 
 
 class SnippetSerializer(serializers.ModelSerializer):
-    file = FileSerializer(read_only=True)
+    file = AttachedFileSerializer(read_only=True)
     vector_db_source = serializers.SerializerMethodField()
     library = serializers.SerializerMethodField()
 
@@ -489,7 +508,7 @@ class MessageToolCallSerializer(serializers.ModelSerializer):
 
 class MessageSerializer(serializers.ModelSerializer):
     sender_name = serializers.ReadOnlyField(read_only=True)
-    files = FileSerializer(many=True, read_only=True)
+    files = AttachedFileSerializer(many=True, read_only=True)
     tags = TagSerializer(many=True, read_only=True)
     file_ids = serializers.ListField(
         child=serializers.IntegerField(), write_only=True, required=False
@@ -721,6 +740,18 @@ class SnippetArtifactRequestSerializer(serializers.Serializer):
     message_id = serializers.IntegerField()
     language = serializers.CharField(max_length=40, allow_blank=True)
     content = serializers.CharField(max_length=200_000, trim_whitespace=False)
+
+
+class ChatAttachmentRequestSerializer(serializers.Serializer):
+    """Documents dropped into a chat."""
+
+    files = serializers.ListField(child=serializers.FileField(), allow_empty=False)
+
+
+class ChatAttachmentResponseSerializer(serializers.Serializer):
+    files = FileSerializer(many=True)
+    # The client hydrates its selection from this list, so it gets the saved one.
+    selected_file_ids = serializers.ListField(child=serializers.IntegerField())
 
 
 class ArtifactListSerializer(serializers.ModelSerializer):

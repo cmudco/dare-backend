@@ -28,6 +28,7 @@ from core.services.ingestion_lifecycle import (
     locked_ingestion_file,
     persist_ingestion_file,
 )
+from core.services.token_counting import store_local_count
 from files.constants import (
     DocumentOcrStatus,
     DocumentReprocessingAction,
@@ -272,6 +273,9 @@ class DocumentIngestionService:
                     else {}
                 ),
             )
+
+            # The text is final here; provider counts wait for a user's model.
+            store_local_count(File._base_manager.filter(pk=file.pk))
 
             ocr_status = None
             if not reusing_transcriptions and not retry_images:

@@ -2,10 +2,6 @@ from typing import Any, Dict
 
 from django.conf import settings
 
-from config import env
-
-VECTOR_DIMENSION = env.EMBEDDING_DIMENSIONS
-
 NAMESPACE_SEPARATOR = "_"
 
 WEAVIATE_SETTINGS = {

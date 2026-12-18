@@ -121,7 +121,7 @@ class SharingService:
         if entity_type == "workflow":
             return entity.parent is not None and entity.parent.user_id != owner.id
 
-        if entity_type == "prompt":
+        if entity_type in ("prompt", "project"):
             return entity.forked_from_user_id is not None
 
         return False
@@ -318,6 +318,14 @@ class SharingService:
             )
 
         shared_item.soft_delete()
+
+    @staticmethod
+    def forget_item(entity_type: str, object_id) -> None:
+        """Drop every share of an item that no longer exists."""
+        SharedItem.objects.filter(
+            content_type=SharingService._get_content_type(entity_type),
+            object_id=str(object_id),
+        ).delete()
 
     @staticmethod
     def get_shared_with_me(

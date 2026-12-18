@@ -49,18 +49,16 @@ class OpenAIUsageExtractor:
         Returns:
             Usage dictionary or None
         """
-        if not hasattr(chunk, "usage") or chunk.usage is None:
+        usage = getattr(chunk, "usage", None)
+        if usage is None:
             return None
 
-        usage = UsageExtractor.build_usage_dict(
-            input_tokens=chunk.usage.prompt_tokens,
-            output_tokens=chunk.usage.completion_tokens,
+        return OpenAIUsageExtractor._with_cached_tokens(
+            UsageExtractor.build_usage_dict(
+                usage.prompt_tokens, usage.completion_tokens
+            ),
+            getattr(usage, "prompt_tokens_details", None),
         )
-        details = getattr(chunk.usage, "prompt_tokens_details", None)
-        cached = getattr(details, "cached_tokens", None)
-        if usage is not None and cached:
-            usage["cached_input_tokens"] = int(cached)
-        return usage
 
     @staticmethod
     def extract_from_responses_api(chunk) -> Optional[Dict]:
@@ -73,20 +71,19 @@ class OpenAIUsageExtractor:
         Returns:
             Usage dictionary or None
         """
-        if not hasattr(chunk, "response"):
+        usage = getattr(getattr(chunk, "response", None), "usage", None)
+        if usage is None:
             return None
 
-        response = chunk.response
-        if not hasattr(response, "usage") or response.usage is None:
-            return None
+        return OpenAIUsageExtractor._with_cached_tokens(
+            UsageExtractor.build_usage_dict(usage.input_tokens, usage.output_tokens),
+            getattr(usage, "input_tokens_details", None),
+        )
 
-        usage_obj = response.usage
-        input_tokens = getattr(usage_obj, "input_tokens", None)
-        output_tokens = getattr(usage_obj, "output_tokens", None)
-
-        usage = UsageExtractor.build_usage_dict(input_tokens, output_tokens)
-        details = getattr(usage_obj, "input_tokens_details", None)
-        cached = getattr(details, "cached_tokens", None)
+    @staticmethod
+    def _with_cached_tokens(usage: Optional[Dict], input_details) -> Optional[Dict]:
+        """Add the cached share of the prompt, which bills at the cached rate."""
+        cached = getattr(input_details, "cached_tokens", None)
         if usage is not None and cached:
             usage["cached_input_tokens"] = int(cached)
         return usage
@@ -97,34 +94,46 @@ class ClaudeUsageExtractor:
 
     def __init__(self):
         """Initialize with state to track input tokens across events."""
-        self.input_tokens: Optional[int] = None
+        self.uncached_input_tokens: Optional[int] = None
         self.cache_read_tokens: int = 0
         self.cache_write_tokens: int = 0
+
+    @property
+    def input_tokens(self) -> Optional[int]:
+        """
+        The billable prompt: Anthropic reports the uncached part as
+        ``input_tokens`` and the cached parts separately, so their sum matches
+        what the other providers call input tokens.
+        """
+        if self.uncached_input_tokens is None:
+            return None
+        return (
+            self.uncached_input_tokens
+            + self.cache_read_tokens
+            + self.cache_write_tokens
+        )
+
+    def _read_input_side(self, usage) -> None:
+        """Take every input-side count this usage object reports."""
+        uncached = getattr(usage, "input_tokens", None)
+        cache_read = getattr(usage, "cache_read_input_tokens", None)
+        cache_write = getattr(usage, "cache_creation_input_tokens", None)
+        if uncached is not None:
+            self.uncached_input_tokens = int(uncached)
+        if cache_read is not None:
+            self.cache_read_tokens = int(cache_read)
+        if cache_write is not None:
+            self.cache_write_tokens = int(cache_write)
 
     def extract_from_message_start(self, event) -> None:
         """
         Extract input tokens from message_start event.
 
-        Anthropic reports the uncached prompt as ``input_tokens`` and the
-        cached portions separately; the billable prompt is their sum, so the
-        total is folded into ``input_tokens`` to match the other providers.
-
         Args:
             event: Message start event
         """
         if hasattr(event, "message") and hasattr(event.message, "usage"):
-            usage = event.message.usage
-            self.cache_read_tokens = int(
-                getattr(usage, "cache_read_input_tokens", 0) or 0
-            )
-            self.cache_write_tokens = int(
-                getattr(usage, "cache_creation_input_tokens", 0) or 0
-            )
-            self.input_tokens = (
-                int(usage.input_tokens or 0)
-                + self.cache_read_tokens
-                + self.cache_write_tokens
-            )
+            self._read_input_side(event.message.usage)
 
     def provisional_usage(self) -> Optional[Dict]:
         """Input-side usage known before any output streams; None until message_start."""
@@ -142,6 +151,11 @@ class ClaudeUsageExtractor:
         """
         Extract usage from message_delta event.
 
+        Its counts are cumulative for the whole response. With server tools
+        (web search, web fetch, code execution) Anthropic samples the model
+        several times inside one response, so the input side here is far
+        larger than message_start's and is the billed total.
+
         Args:
             event: Message delta event
 
@@ -151,6 +165,7 @@ class ClaudeUsageExtractor:
         if not hasattr(event, "usage"):
             return None
 
+        self._read_input_side(event.usage)
         output_tokens = event.usage.output_tokens
         if self.input_tokens is None:
             return None
@@ -184,7 +199,7 @@ class ClaudeUsageExtractor:
 
     def reset(self):
         """Reset the state."""
-        self.input_tokens = None
+        self.uncached_input_tokens = None
         self.cache_read_tokens = 0
         self.cache_write_tokens = 0
 

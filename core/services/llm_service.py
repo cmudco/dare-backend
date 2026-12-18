@@ -40,7 +40,13 @@ from core.services.llm_helpers import (  # Database helpers; Socratic message bu
     execute_audio_transcription,
     get_media_files_as_images,
 )
-from core.services.openai_service import OpenAIService
+from core.services.model_identity import supports_vision
+from core.services.openai_service import (
+    DEFAULT_IMAGE_MODEL,
+    GPT_IMAGE_QUALITIES,
+    GPT_IMAGE_SIZES,
+    OpenAIService,
+)
 from files.models import File, Folder
 
 logger = logging.getLogger(__name__)
@@ -119,7 +125,9 @@ class LLMService:
                         usage["memory_context"] = memory_context
                     yield chunk, usage
             elif request.requires_image_generation():
-                async for chunk, usage in self._execute_image_generation(request, llm):
+                async for chunk, usage in self._execute_image_generation(
+                    request, llm, all_images
+                ):
                     if usage and memory_context:
                         usage["memory_context"] = memory_context
                     yield chunk, usage
@@ -189,14 +197,12 @@ class LLMService:
         all_images = await self._process_media_files(request)
 
         if all_images:
-            messages = await self.add_video_transcriptions_to_context(
-                all_images, messages, request.user
-            )
+            messages = await add_video_transcriptions_to_messages(all_images, messages)
         media_ms = int((time.monotonic() - media_start) * 1000)
 
         tools_start = time.monotonic()
         all_tools = await self.tool_fetcher.get_all_tools(request, llm, None)
-        llm_tools = self._append_web_tools(request, llm, all_tools)
+        llm_tools = self._append_web_tools(request, llm, all_tools, ai_service)
         if sandbox_scope:
             llm_tools = [
                 *(llm_tools or []),
@@ -233,6 +239,7 @@ class LLMService:
         prepared: PreparedChat,
         messages: List[Dict],
         tools: Optional[List[Dict]],
+        allow_tool_calls: bool = True,
     ) -> AsyncGenerator[LLMStreamEvent, None]:
         """Stream one model call of a tool loop as typed events.
 
@@ -240,7 +247,9 @@ class LLMService:
             prepared: The turn's PreparedChat.
             messages: Current message list (round 1 messages plus any
                 appended tool turns).
-            tools: Tools for this round — None on the forced final round.
+            tools: The turn's tools, the same on every round.
+            allow_tool_calls: False on the forced final round, which must
+                answer in text.
 
         Yields:
             LLMStreamEvent
@@ -252,6 +261,7 @@ class LLMService:
             effort=prepared.generation.effort,
             images=prepared.images,
             tools=tools,
+            allow_tool_calls=allow_tool_calls,
         ):
             yield event
 
@@ -282,13 +292,13 @@ class LLMService:
         None when it is off.
 
         Only OpenAI and Anthropic called directly run one; a LiteLLM route is a
-        CustomLLMService.
+        CustomLLMService, and Claude on Vertex has no Files API to load it.
         """
         if not request.requires_code_sandbox():
             return None
         if isinstance(ai_service, OpenAIService) and ai_service.base_url is None:
             provider = OPENAI_PROVIDER
-        elif isinstance(ai_service, ClaudeService):
+        elif isinstance(ai_service, ClaudeService) and ai_service.supports_code_sandbox:
             provider = ANTHROPIC_PROVIDER
         else:
             return None
@@ -323,7 +333,14 @@ class LLMService:
         if is_socratic:
             return await self._build_socratic_mode_messages(request)
         else:
-            return await self._build_standard_messages(request, code_sandbox)
+            # A gateway model has no catalog row, so its family name decides.
+            return await self._build_standard_messages(
+                request,
+                code_sandbox,
+                supports_vision=(
+                    llm.supports_vision if llm.pk else supports_vision(llm.identifier)
+                ),
+            )
 
     async def _build_socratic_mode_messages(
         self, request: LLMQueryRequest
@@ -351,6 +368,7 @@ class LLMService:
         self,
         request: LLMQueryRequest,
         code_sandbox: Optional[SandboxScope] = None,
+        supports_vision: bool = False,
     ) -> List[Dict[str, str]]:
         """Build messages for standard (non-Socratic) mode."""
         result = await build_standard_messages(
@@ -358,6 +376,7 @@ class LLMService:
             self.document_processor,
             self.file_processor,
             code_sandbox=code_sandbox,
+            supports_vision=supports_vision,
         )
         # Store memory context for inclusion in final usage data
         self._pending_memory_context = result.memory_context
@@ -391,13 +410,13 @@ class LLMService:
         return all_images
 
     async def _execute_image_generation(
-        self, request: LLMQueryRequest, llm: LLM
+        self, request: LLMQueryRequest, llm: LLM, images: List[Dict]
     ) -> AsyncGenerator[Tuple[str, Dict], None]:
         """Execute image generation request.
 
         Args:
             request: LLMQueryRequest with image generation settings
-            llm: LLM model (must be DALL-E)
+            llm: Selected LLM; a non-image model falls back to DEFAULT_IMAGE_MODEL
 
         Yields:
             Tuple of (chunk: str, usage: Dict)
@@ -409,18 +428,17 @@ class LLMService:
             litellm_model_ref=request.litellm_model_ref,
         )
 
-        # Extract DALL-E model from LLM identifier
-        model = (
-            llm.identifier if llm.identifier in ["dall-e-3", "dall-e-2"] else "dall-e-3"
-        )
-
+        # A client still sending DALL-E era values gets the model's own choice.
         settings = request.generation.image_generation_settings or {}
         size = settings.get("size")
         quality = settings.get("quality")
-        style = settings.get("style")
 
         async for chunk, usage in ai_service.generate_image(
-            prompt=request.message, model=model, size=size, quality=quality, style=style
+            prompt=request.message,
+            model=llm.identifier if llm.is_image_generator else DEFAULT_IMAGE_MODEL,
+            size=size if size in GPT_IMAGE_SIZES else "auto",
+            quality=quality if quality in GPT_IMAGE_QUALITIES else "auto",
+            images=images,
         ):
             yield chunk, usage
 
@@ -455,9 +473,7 @@ class LLMService:
             Tuple of (chunk: str, usage: Dict)
         """
         if all_images:
-            messages = await self.add_video_transcriptions_to_context(
-                all_images, messages, request.user
-            )
+            messages = await add_video_transcriptions_to_messages(all_images, messages)
 
         ai_service = await self._get_ai_service(
             llm,
@@ -466,7 +482,7 @@ class LLMService:
             litellm_model_ref=request.litellm_model_ref,
         )
 
-        llm_tools = self._append_web_tools(request, llm, tools)
+        llm_tools = self._append_web_tools(request, llm, tools, ai_service)
 
         if request.generation.structured_spec:
             # Structured output (non-streaming)
@@ -531,12 +547,6 @@ class LLMService:
             yield "", {"tool_calls": ready_tool_calls}
 
     # ========== End Query Orchestration Methods ==========
-
-    async def add_video_transcriptions_to_context(
-        self, media_items: List[Dict], messages: List[Dict], user=None
-    ) -> List[Dict]:
-        """Add video transcriptions to message context for LLMs."""
-        return await add_video_transcriptions_to_messages(media_items, messages, user)
 
     async def _get_ai_service(
         self,
@@ -606,6 +616,7 @@ class LLMService:
         request: LLMQueryRequest,
         llm: LLM,
         tools: Optional[List[Dict]],
+        ai_service: Any,
     ) -> Optional[List[Dict]]:
         """Append the enabled provider-native web tools to a turn's tool list.
 
@@ -618,7 +629,10 @@ class LLMService:
         combined = list(tools or [])
         if request.requires_web_search():
             combined += self._get_web_search_tools(llm)
-        if request.requires_web_fetch():
+        fetch_unsupported = (
+            isinstance(ai_service, ClaudeService) and not ai_service.supports_web_fetch
+        )
+        if request.requires_web_fetch() and not fetch_unsupported:
             combined += self._get_web_fetch_tools(llm)
         return combined or None
 

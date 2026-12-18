@@ -8,6 +8,7 @@ SHAREABLE_MODELS = {
     "conversation": ("conversations", "conversation"),
     "workflow": ("workflows", "workflow"),
     "prompt": ("prompts", "prompt"),
+    "project": ("projects", "personalproject"),
 }
 
 
@@ -26,7 +27,7 @@ class SharingErrorMessage:
     """Error messages for sharing API responses."""
     PERMISSION_DENIED = "You do not have permission to share this item."
     NOT_FOUND = "Item not found."
-    INVALID_ENTITY_TYPE = "Invalid entity type. Must be one of: conversation, workflow, prompt."
+    INVALID_ENTITY_TYPE = "Invalid entity type. Must be one of: conversation, workflow, prompt, project."
     FORWARDED_SHARE_NOT_ALLOWED = "Forwarded copies cannot be shared again."
     SELF_SHARE = "You cannot share an item with yourself."
     USER_NOT_FOUND = "User not found."
