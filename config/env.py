@@ -11,9 +11,26 @@ env = environ.Env()
 environ.Env.read_env(os.path.join(BASE_DIR, ".env"))
 
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
-SSO_JWT_KEY = os.getenv(
-    "SSO_JWT_KEY", ""
-)  # Signs the JWTs this project shares with Research Tools.
+# Signs the JWTs this project shares with Research Tools and Socratic Bots. With
+# an empty key anyone can sign a token for any email, so a short one is refused.
+SSO_JWT_KEY = os.getenv("SSO_JWT_KEY", "")
+SSO_JWT_KEY_MIN_LENGTH = 32
+if len(SSO_JWT_KEY) < SSO_JWT_KEY_MIN_LENGTH:
+    raise ImproperlyConfigured(
+        f"SSO_JWT_KEY must be at least {SSO_JWT_KEY_MIN_LENGTH} characters. Generate "
+        "one with: python -c 'import secrets; print(secrets.token_urlsafe(48))'"
+    )
+# An access token cannot be revoked, so it is short-lived and the browser renews
+# it silently. Each renewal issues a new refresh token, so a session lasts until
+# it goes this many days unused.
+JWT_ACCESS_TOKEN_MINUTES = env.int("JWT_ACCESS_TOKEN_MINUTES", default=15)
+JWT_REFRESH_TOKEN_DAYS = env.int("JWT_REFRESH_TOKEN_DAYS", default=7)
+for _name, _value in (
+    ("JWT_ACCESS_TOKEN_MINUTES", JWT_ACCESS_TOKEN_MINUTES),
+    ("JWT_REFRESH_TOKEN_DAYS", JWT_REFRESH_TOKEN_DAYS),
+):
+    if _value < 1:
+        raise ImproperlyConfigured(f"{_name} must be at least 1, not {_value}.")
 DEBUG = os.getenv("DJANGO_DEBUG")
 DJANGO_SETTINGS_MODULE = os.getenv("DJANGO_SETTINGS_MODULE")
 ENVIRONMENT = os.getenv("ENVIRONMENT", "local")
