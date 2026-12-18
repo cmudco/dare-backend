@@ -1284,6 +1284,11 @@ class Snippet(BaseModel):
     chunk_index = models.PositiveIntegerField(
         help_text="The index of the chunk in the original file."
     )
+    citation_tag = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="The [S#] number this passage keeps throughout its conversation.",
+    )
 
     active_objects = ActiveObjectsManager()
 

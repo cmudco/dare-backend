@@ -39,7 +39,7 @@ def get_prompt(prompt_id: str = None) -> str:
     return ""
 
 
-def save_library_snippet(message_obj, chunk) -> None:
+def save_library_snippet(message_obj, tag: int, chunk) -> None:
     """Persist one library citation snippet for a message (best-effort, never raises).
 
     Called from an already-sync context, so it is a plain function (not
@@ -57,12 +57,13 @@ def save_library_snippet(message_obj, chunk) -> None:
                 chunk.rerank_score if chunk.rerank_score is not None else chunk.score
             ),
             chunk_index=chunk.chunk_index,
+            citation_tag=tag,
         )
     except Exception as exc:
         logger.warning("Failed to save library snippet: %s", exc)
 
 
-def save_document_snippet(message_obj, chunk) -> None:
+def save_document_snippet(message_obj, tag: int, chunk) -> None:
     """Persist one document citation snippet for a message (best-effort, never raises).
 
     Document twin of ``save_library_snippet``: same duck-typed
@@ -80,6 +81,7 @@ def save_document_snippet(message_obj, chunk) -> None:
                 chunk.rerank_score if chunk.rerank_score is not None else chunk.score
             ),
             chunk_index=chunk.chunk_index,
+            citation_tag=tag,
         )
     except Exception as exc:
         logger.warning("Failed to save document snippet: %s", exc)

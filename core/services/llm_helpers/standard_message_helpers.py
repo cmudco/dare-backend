@@ -76,7 +76,7 @@ def append_document_access_status(
     if has_library_sources:
         lines.append("- Selected shared libraries")
     lines.append(
-        "These sources are available for this turn. Retrieved [S#] passages are "
+        "These sources are available for this turn. Retrieved passages are "
         "only the query-matched subset, so the absence of a passage from a source "
         "does not mean that source is unavailable."
     )

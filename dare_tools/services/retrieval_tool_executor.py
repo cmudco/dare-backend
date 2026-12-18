@@ -23,6 +23,7 @@ from core.services.llm_helpers.semantic_context_helpers import (
     run_document_search,
     run_library_search,
 )
+from core.services.rag.assembler import GROUNDING_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ class RetrievalToolExecutor:
         # this turn must be cleared once per turn; multiple search calls
         # within the same turn keep appending.
         target = target if target is not None else TransientRetrievalTarget()
-        target.begin_agentic_search()
+        await sync_to_async(target.begin_agentic_search)()
 
         document_processor = DocumentProcessor()
         blocks = []
@@ -141,8 +142,11 @@ class RetrievalToolExecutor:
             "partial": bool(failures and blocks),
             "errors": failures,
             "query": query,
-            "passages_found": sum(block.startswith("[S") for block in blocks),
+            "passages_found": sum(
+                not block.startswith(GROUNDING_PREFIX) for block in blocks
+            ),
             "blocks": blocks,
+            "cite": target.citations.show_tags,
         }
 
 

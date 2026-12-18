@@ -23,7 +23,7 @@ from core.services.llm_helpers.retrieval_targets import TransientRetrievalTarget
 from core.services.rag.assembler import ContextAssembler
 from core.services.rag.diversifier import MMRDiversifier
 from core.services.rag.dtos import (
-    CitationCounter,
+    CitationLedger,
     ReferenceHop,
     RetrievalRequest,
     RetrievedChunk,
@@ -68,6 +68,7 @@ class AgenticRetrievalContractTests(SimpleTestCase):
                     source_ref=source,
                     source_type=source,
                     score=0.9,
+                    file_id=source,
                 )
                 blocks = ContextAssembler().assemble(
                     [chunk], on_keep=on_keep, citations=request.citations
@@ -125,14 +126,14 @@ class AgenticRetrievalContractTests(SimpleTestCase):
         self.assertTrue(result["partial"])
         self.assertEqual(result["passages_found"], 1)
 
-    def test_multiple_agentic_calls_share_citations_and_new_turn_resets_them(self):
+    def test_agentic_searches_in_a_turn_share_one_tag_sequence(self):
         target = TransientRetrievalTarget()
-        scope = RetrievalScope(embedding_ids=(7,), user_id=1)
-        self.run_search(scope, target)
-        result, _ = self.run_search(scope, target)
-        self.assertTrue(result["blocks"][0].startswith("[S2]"))
-        result, _ = self.run_search(scope, TransientRetrievalTarget())
-        self.assertTrue(result["blocks"][0].startswith("[S1]"))
+        self.run_search(RetrievalScope(embedding_ids=(7,), user_id=1), target)
+        result, _ = self.run_search(
+            RetrievalScope(embedding_ids=(7,), library_ids=(3,), user_id=1), target
+        )
+        # The document passage found again keeps [S1]; the new one continues.
+        self.assertEqual([b[:4] for b in result["blocks"]], ["[S1]", "[S2]"])
 
 
 class EvidencePreservationTests(SimpleTestCase):
@@ -362,7 +363,7 @@ class EvidencePreservationTests(SimpleTestCase):
                 file_ids=(7,),
                 top_k=2,
                 trace=True,
-                citations=CitationCounter(4),
+                citations=CitationLedger({("file:9", n): n for n in range(1, 5)}),
             )
         )
         self.assertEqual([c.chunk_index for c in result.chunks], [0])
