@@ -11,11 +11,12 @@ the token budget.
 """
 
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 from channels.db import database_sync_to_async
 
-from conversations.constants import MAX_TOOL_ROUNDS, SenderType
+from conversations.constants import MAX_TOOL_ROUNDS, ArtifactType, SenderType
 from conversations.models import Artifact, Conversation, Message
 
 from .db_helpers import convert_file_to_base64_dict
@@ -30,6 +31,15 @@ logger = logging.getLogger(__name__)
 
 # Maximum artifact content to include in LLM context (chars, ~2k tokens)
 MAX_ARTIFACT_CONTENT_IN_CONTEXT = 8000
+
+# Older answers can echo an entire file from a prior artifact. Only strip
+# binary document URLs in the model-facing copy of assistant history.
+DOCUMENT_DATA_URL = re.compile(
+    r"data:application/(?:pdf|vnd\.dare\.pptx\+json|"
+    r"vnd\.openxmlformats-officedocument\.presentationml\.presentation)"
+    r";base64,[a-z0-9+/=]+",
+    re.IGNORECASE,
+)
 
 # Assistant messages (counted from the newest) whose tool calls replay as
 # full structured turns; older ones compress to a one-line usage note.
@@ -246,6 +256,7 @@ def _append_artifact_context(
     msg: Message, content: str, included_artifact_groups: set
 ) -> str:
     """Attach the latest version of each of the message's artifact groups."""
+    content = DOCUMENT_DATA_URL.sub("[File data omitted]", content)
     artifacts = msg.artifacts.filter(is_deleted=False)
     for artifact in artifacts:
         group = artifact.artifact_group
@@ -278,19 +289,19 @@ def _append_artifact_context(
 
 
 def _format_artifact_for_history(artifact: "Artifact") -> str:
-    """Format a single artifact for inclusion in conversation history.
+    """Replay identity for downloads and editable source for text artifacts."""
+    identity = (
+        f"[Artifact #{artifact.id}] {artifact.title}\n"
+        f"Type: {artifact.artifact_type} | Version: v{artifact.version} "
+        f"| Group: {artifact.artifact_group_id}"
+    )
+    # A previous PDF can otherwise teach the next tool turn to echo base64.
+    # Native slide decks use editable JSON and still need their source.
+    if artifact.artifact_type == ArtifactType.PDF or DOCUMENT_DATA_URL.match(
+        artifact.content.lstrip()
+    ):
+        return f"{identity}\n[File available in the artifact panel.]"
 
-    Provides structured context that helps the LLM understand:
-    - Artifact identity (ID, title, group)
-    - Type and version for context
-    - Complete content for string-based modifications
-
-    Args:
-        artifact: Artifact model instance
-
-    Returns:
-        Formatted string with artifact metadata and content
-    """
     # Truncate very large artifacts to prevent context explosion
     content_to_include = artifact.content
     if len(content_to_include) > MAX_ARTIFACT_CONTENT_IN_CONTEXT:
@@ -299,8 +310,7 @@ def _format_artifact_for_history(artifact: "Artifact") -> str:
             + f"\n... [truncated, {len(artifact.content)} total chars]"
         )
 
-    return f"""[Artifact #{artifact.id}] {artifact.title}
-Type: {artifact.artifact_type} | Version: v{artifact.version} | Group: {artifact.artifact_group_id}
+    return f"""{identity}
 --- Content ---
 {content_to_include}
 --- End Content ---"""
