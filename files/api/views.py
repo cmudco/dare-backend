@@ -1152,7 +1152,12 @@ class FileViewAPIView(APIView):
             except File.DoesNotExist:
                 # Fallback: allow access if file belongs to a published conversation
                 file_obj = File.active_objects.filter(
-                    id=file_id, message__conversation__is_published=True
+                    id=file_id,
+                    chat_messages__is_deleted=False,
+                    chat_messages__is_active=True,
+                    chat_messages__conversation__is_deleted=False,
+                    chat_messages__conversation__is_active=True,
+                    chat_messages__conversation__is_published=True,
                 ).first()
 
                 if not file_obj:
