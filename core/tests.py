@@ -5,8 +5,7 @@ from django.test import SimpleTestCase
 
 from core.services.background_model_service import BackgroundModelResult
 from core.services.conversation_service import ConversationService
-
-# Create your tests here.
+from core.services.llm_utils.stream_processors import OUT_OF_TOKENS_NOTE
 
 
 class SanitizeTitleTests(SimpleTestCase):
@@ -40,6 +39,15 @@ class SanitizeTitleTests(SimpleTestCase):
         from core.services.conversation_service import ConversationService
 
         self.assertEqual(ConversationService._sanitize_title(""), "New Chat")
+
+    def test_length_stop_without_title_falls_back_before_truncation(self):
+        self.assertEqual(
+            ConversationService._sanitize_title(OUT_OF_TOKENS_NOTE), "New Chat"
+        )
+
+    def test_length_stop_after_title_keeps_only_the_title(self):
+        raw = f"Workshop Supplies\n\n{OUT_OF_TOKENS_NOTE}"
+        self.assertEqual(ConversationService._sanitize_title(raw), "Workshop Supplies")
 
     def test_provider_error_text_never_becomes_title(self):
         from core.services.conversation_service import ConversationService
