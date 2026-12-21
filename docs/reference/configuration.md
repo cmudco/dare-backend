@@ -324,7 +324,7 @@ Used for unified authentication, email links and inter-service calls.
 | `DARE_BACKEND_URL` | *(none)* | Public URL of this backend. |
 | `SOCRATIC_BOTS_FRONTEND_URL` | *(none)* | Socratic Bots frontend URL (optional). |
 | `SOCRATIC_BOTS_BACKEND_URL` | *(none)* | Socratic Bots backend URL (optional). |
-| `DARE_INTERNAL_KEY` | `local-dev-internal-key` | Shared secret for partner backends calling internal endpoints. Replace it in production. |
+| `DARE_INTERNAL_KEY` | *(none)*; `local-dev-internal-key` when `DJANGO_DEBUG=True` | Shared secret for partner backends calling internal endpoints, which refuse every call while it is empty. |
 
 ## Single sign-on (OpenID Connect)
 

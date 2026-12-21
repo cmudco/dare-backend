@@ -1,3 +1,6 @@
+import hmac
+
+from django.conf import settings
 from rest_framework.permissions import BasePermission
 
 from users.constants import RoleChoice
@@ -10,6 +13,15 @@ class IsOwner(BasePermission):
 
     def has_object_permission(self, request, view, obj):
         return obj.user == request.user
+
+
+class HasInternalKey(BasePermission):
+    """Trusted service-to-service caller presenting ``DARE_INTERNAL_KEY``."""
+
+    def has_permission(self, request, view):
+        expected = getattr(settings, "DARE_INTERNAL_KEY", "")
+        provided = request.headers.get("X-Internal-Key", "")
+        return bool(expected) and hmac.compare_digest(provided, expected)
 
 
 class IsSuperAdmin(BasePermission):
