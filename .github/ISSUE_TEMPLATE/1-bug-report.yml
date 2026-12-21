@@ -16,6 +16,28 @@ body:
         - "Not sure"
     validations:
       required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: The part of DARE this belongs to. It matches the Area field on the [DARE Board](https://github.com/orgs/cmudco/projects/2).
+      options:
+        - "Chat"
+        - "Sources & RAG"
+        - "Memory"
+        - "Projects & sharing"
+        - "Workflows"
+        - "Tools & MCP"
+        - "Research"
+        - "Voice & Socratic Bots"
+        - "Models & providers"
+        - "Admin & sign-in"
+        - "Self-hosting"
+        - "Platform"
+        - "Docs"
+        - "Not sure"
+    validations:
+      required: true
   - type: input
     id: version
     attributes:
@@ -59,6 +81,16 @@ body:
       label: Environment
       description: "OS, Python version, and Docker or bare metal."
       placeholder: "macOS 15, Python 3.13, Docker"
+  - type: textarea
+    id: qa
+    attributes:
+      label: QA guide
+      description: "How a tester checks this in the app, without reading code. Leave it as it is if you are not sure: whoever builds it completes it before testing."
+      value: |
+        1. **Do this.**
+           - **Expect:**
+        2. **Then this.**
+           - **Expect:**
   - type: textarea
     id: extra
     attributes:

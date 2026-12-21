@@ -8,7 +8,9 @@
 
 <!-- The problem this solves. -->
 
-Closes #
+Issue: #
+
+<!-- Not "Closes": the issue stays open until QA has tested it. -->
 
 ## How
 
@@ -17,6 +19,13 @@ Closes #
 ## Testing
 
 <!-- What you ran, and what you checked by hand. -->
+
+## QA guide
+
+<!-- For testers, not reviewers: numbered steps in the app, no code. Write "none" and why if there is nothing to see. -->
+
+1. **Do this.**
+   - **Expect:**
 
 ## Checklist
 
@@ -29,6 +38,7 @@ Closes #
 - [ ] New or changed environment variables are in `.example.env` and `docs/reference/configuration.md`
 - [ ] `AGENTS.md` or a skill in `.agents/skills/` is updated, if a command or trap changed
 - [ ] PRs in other repos are linked, with the deploy order
+- [ ] The issue links this PR and has the same QA guide
 
 ## AI assistance
 
