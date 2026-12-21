@@ -264,10 +264,17 @@ sudo systemctl enable --now dare-api dare-worker
 
 ## Reverse proxy (Nginx)
 
-This config terminates TLS in front of Uvicorn and passes Socket.IO upgrades. Uvicorn serves
+This config sends plain HTTP to HTTPS, terminates TLS in front of Uvicorn and passes Socket.IO
+upgrades. DARE adds the HSTS header itself when `DARE_BACKEND_URL` starts with `https://`. Uvicorn serves
 `/static/` itself through WhiteNoise, so the proxy needs no static block.
 
 ```nginx
+server {
+    listen 80;
+    server_name api.example.com;
+    return 301 https://$host$request_uri;
+}
+
 server {
     listen 443 ssl http2;
     server_name api.example.com;

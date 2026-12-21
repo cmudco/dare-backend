@@ -30,6 +30,14 @@ them differently for local development.
 | `CORS_ALLOWED_ORIGINS` | `https://dare-front.hss.cmu.edu` | Comma-separated origins allowed to make CORS requests. Production settings only; local settings allow all origins. |
 | `CSRF_TRUSTED_ORIGINS` | `https://dare-front.hss.cmu.edu` | Comma-separated origins trusted for CSRF-protected POSTs. Production settings only. |
 
+Request limits and HTTPS:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `API_THROTTLE_RATE` | `1200/min` | API requests allowed per signed-in user, or per address when signed out. Socratic Bots calls from one address, so keep it high. |
+| `SIGN_IN_THROTTLE_RATE` | `20/hour` | Sign-ins, password resets and verification emails allowed for one account from one address. Each is counted separately. |
+| `SECURE_HSTS_SECONDS` | `31536000` | How long browsers refuse plain HTTP for this host, when `DARE_BACKEND_URL` starts with `https://`. `0` turns it off. |
+
 ## Database
 
 | Variable | Default | Description |
@@ -502,7 +510,7 @@ mandatory email verification. The feature is disabled until configured. See
 | `EMAIL_TIMEOUT` | `10` | Mail connection timeout in seconds. |
 | `ACCESS_REQUEST_THROTTLE_RATE` | `300/hour` | Shared per-client request and registration limit while approval is enabled. Defaults support classrooms on a shared network. |
 | `ACCESS_REQUEST_REVIEW_CC` | Empty | Comma-separated copies for registration reviews, once per request. Invitation-request reviews have no copy from this setting. |
-| `TRUSTED_PROXY_COUNT` | `0` | Number of sanitizing trusted proxies used for per-client throttling. Direct backend access must be blocked when trusting forwarded headers. |
+| `TRUSTED_PROXY_COUNT` | `0` | Number of sanitizing trusted proxies. Decides the client address for rate limits, and above `0` also trusts `X-Forwarded-Proto` for HTTPS. Direct backend access must be blocked when trusting forwarded headers. |
 | `ACCESS_REQUEST_ALLOWED_HTTP_ORIGINS` | Empty | Explicit complete HTTP origins for a deliberately network-restricted deployment; otherwise public signup URLs require HTTPS. This adds no TLS. |
 
 Use the shared `EMAIL_PROVIDER` settings above. `emailDeliveryConfigured` in
