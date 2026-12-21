@@ -356,6 +356,10 @@ authorization code flow:
 `DARE_BACKEND_URL` and `DARE_FRONTEND_URL` must be set: the first decides whether the
 redirect URL is sent as `https`, the second is where the user lands after signing in.
 
+Sign-in finishes only in the browser that started it, within a minute of leaving the provider.
+The API's session cookie tracks this, so the frontend and API must be on one site, as they must
+for the refresh cookie (see the [production checklist](../how-to/deploy.md#production-checklist)).
+
 How accounts are matched and created:
 
 - A person is recognised by the provider's subject ID. On a first sign-in, an existing DARE
