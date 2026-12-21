@@ -161,7 +161,6 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
         return queryset.select_related(
             "selected_model",
             "prompt",
-            "prompt__user",
             "prompt__published",
             "user",
             "selected_agent",
