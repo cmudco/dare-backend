@@ -11,9 +11,10 @@ import logging
 from decimal import Decimal
 from typing import AsyncGenerator, Dict, List, Optional, Sequence, Tuple, Type, TypeVar
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic import BaseModel
 
+from billing.litellm_transport import AsyncGatewayTransport
 from conversations.models import LLM
 from core.services.api_key_service import get_provider_api_key
 from core.services.code_sandbox import (
@@ -98,6 +99,9 @@ class OpenAIService:
             client_kwargs = {"api_key": self.api_key}
             if self.base_url:
                 client_kwargs["base_url"] = self.base_url
+                client_kwargs["http_client"] = DefaultAsyncHttpxClient(
+                    transport=AsyncGatewayTransport()
+                )
             self._client = AsyncOpenAI(**client_kwargs)
         return self._client
 

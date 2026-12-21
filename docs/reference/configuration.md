@@ -64,10 +64,27 @@ error and the rest of DARE keeps working.
 | `CLAUDE_API_KEY` | *(none)* | Anthropic API key, for Claude models. |
 | `GEMINI_API_KEY` | *(none)* | Google AI API key, for Gemini models. |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama server URL for self-hosted LLaMA models. |
+| `LITELLM_PRIVATE_GATEWAYS` | *(none)* | Comma-separated LiteLLM gateways on a private network that LiteLLM keys may use (see [Private LiteLLM gateways](#private-litellm-gateways)). |
 | `BACKGROUND_MODEL` | `gpt-5.6-luna` | Model for titles, summaries, memory extraction and Advanced RAG query analysis. |
 | `LLM_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | How long a provider stream may stay silent before the tool loop fails the round. |
 | `LLM_SANDBOX_IDLE_TIMEOUT_SECONDS` | `300` | The same limit while sandbox code runs or files upload. |
 | `BOT_WALLET_ENFORCEMENT_ENABLED` | `0` | `1` applies bot wallet routing (the chatter pays; anonymous chats fall back to the bot owner). |
+
+### Private LiteLLM gateways
+
+Users type the base URL of a LiteLLM key, so DARE reaches it only at a public address and
+verifies its TLS certificate. A gateway on a private network, or on `localhost` in
+development, must be listed, for keys added by users and by admins alike. Write each one as
+it appears in the base URL, `host` or `host:port`, without a default port (80 or 443):
+
+```bash
+LITELLM_PRIVATE_GATEWAYS=localhost:4000,litellm.pittsburgh.example
+```
+
+A listed gateway still needs a valid certificate when its URL is `https`. For an internal
+certificate authority, set `SSL_CERT_FILE` to a bundle that holds the public authorities and
+your own. Gateways set in the environment, such as `EMBEDDING_BASE_URL`, and the base URL an
+admin gives a custom model need no listing.
 
 ## Vertex AI
 
