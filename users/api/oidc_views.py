@@ -23,12 +23,14 @@ from rest_framework.views import APIView
 
 from config import env
 from users.api.serializers import SsoCodeSerializer, SsoConfigSerializer
+from users.constants import AuthSourceChoice
 from users.services.oidc_service import (frontend_callback_url,
                                          frontend_login_error_url,
                                          issue_login_code, oidc_enabled,
                                          redeem_login_code,
                                          verified_id_token_claims)
 from users.sso import tokens_for
+from users.utils import get_platform_access_permission
 
 
 class OIDCAdapter(OpenIDConnectOAuth2Adapter):
@@ -88,6 +90,9 @@ def sso_complete(request):
     """
     if not request.user.is_authenticated:
         return redirect(frontend_login_error_url("session_missing"))
+    if not get_platform_access_permission(request.user, AuthSourceChoice.DARE):
+        logout(request)
+        return redirect(frontend_login_error_url("domain_not_allowed"))
     code = issue_login_code(request.user)
     logout(request)
     return redirect(frontend_callback_url(code))

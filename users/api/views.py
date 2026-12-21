@@ -42,6 +42,7 @@ from users.services.account_deletion_service import (
     AccountDeletionService,
 )
 from users.services.stats_service import get_user_stats
+from users.utils import get_platform_access_permission
 
 User = get_user_model()
 
@@ -126,7 +127,11 @@ class CustomVerifyEmailView(VerifyEmailView):
 
         # Only generate JWT tokens for DARE users (auto-login)
         # Socratic Bots users will be redirected to their frontend where these tokens wouldn't be accessible
-        if user.auth_source == AuthSourceChoice.DARE and user.is_active:
+        if (
+            user.auth_source == AuthSourceChoice.DARE
+            and user.is_active
+            and get_platform_access_permission(user, AuthSourceChoice.DARE)
+        ):
             refresh, access = tokens_for(user)
             update_last_login(None, user)
             response_data["access"] = str(access)

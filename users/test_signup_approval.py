@@ -2,7 +2,7 @@
 
 from unittest.mock import patch
 
-from allauth.account.models import EmailAddress
+from allauth.account.models import EmailAddress, EmailConfirmationHMAC
 from django.contrib.auth import get_user_model
 from django.core import mail
 from django.core.cache import cache
@@ -177,6 +177,35 @@ class SignupApprovalTests(TestCase):
                     **headers,
                 )
                 self.assertEqual(response.status_code, expected)
+
+    def test_confirming_an_email_signs_in_only_those_who_may_use_dare(self):
+        for role, signed_in in ((RoleChoice.USER, True), (RoleChoice.SB_USER, False)):
+            with self.subTest(role=role):
+                user = User.objects.create_user(
+                    email=f"{role.lower()}@example.test", platform_role=role
+                )
+                address = EmailAddress.objects.create(
+                    user=user, email=user.email, primary=True
+                )
+                response = self.client.post(
+                    "/users/api/dj-rest-auth/registration/verify-email/",
+                    {"key": EmailConfirmationHMAC(address).key},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 200)
+                address.refresh_from_db()
+                self.assertTrue(address.verified)
+                self.assertEqual("access" in response.data, signed_in)
+                self.assertEqual("dare_refresh" in response.cookies, signed_in)
+
+    def test_an_internal_key_that_is_not_ascii_is_refused(self):
+        response = self.client.post(
+            "/users/api/access-codes/check/",
+            {"access_code": "ANY"},
+            format="json",
+            HTTP_X_INTERNAL_KEY="cl\xe9",
+        )
+        self.assertEqual(response.status_code, 403)
 
     def test_allauths_own_pages_cannot_create_or_open_an_account(self):
         existing = User.objects.create_user(

@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from allauth.core.exceptions import ImmediateHttpResponse
 from allauth.socialaccount.models import SocialAccount, SocialLogin
-from django.contrib.auth import get_user_model
+from django.contrib.auth import SESSION_KEY, get_user_model
 from django.test import RequestFactory, SimpleTestCase, TestCase
 from rest_framework.test import APIClient
 
@@ -34,6 +34,24 @@ class RoleForGroupsTests(SimpleTestCase):
 
     def test_no_mapped_group_is_a_plain_user(self):
         self.assertEqual(role_for_groups(["other"], ROLE_MAP), RoleChoice.USER)
+
+
+class SsoCompleteTests(TestCase):
+    def test_only_those_who_may_use_dare_get_a_login_code(self):
+        for role, destination in (
+            (RoleChoice.USER, "/sso/callback?code="),
+            (RoleChoice.SB_USER, "/login?sso_error="),
+        ):
+            with self.subTest(role=role):
+                user = User.objects.create_user(
+                    email=f"{role.lower()}@city.test", platform_role=role
+                )
+                self.client.force_login(
+                    user, backend="django.contrib.auth.backends.ModelBackend"
+                )
+                response = self.client.get("/users/api/sso/complete/")
+                self.assertIn(destination, response.url)
+                self.assertNotIn(SESSION_KEY, self.client.session)
 
 
 class SignInPolicyTests(TestCase):

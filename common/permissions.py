@@ -1,6 +1,5 @@
-import hmac
-
 from django.conf import settings
+from django.utils.crypto import constant_time_compare
 from rest_framework.permissions import BasePermission
 
 from users.constants import RoleChoice
@@ -19,7 +18,7 @@ def has_internal_key(request) -> bool:
     """Whether a trusted service sent this, by presenting ``DARE_INTERNAL_KEY``."""
     expected = getattr(settings, "DARE_INTERNAL_KEY", "")
     provided = request.headers.get("X-Internal-Key", "")
-    return bool(expected) and hmac.compare_digest(provided, expected)
+    return bool(expected) and constant_time_compare(provided, expected)
 
 
 class HasInternalKey(BasePermission):
