@@ -46,7 +46,8 @@ from mcp.api.serializers import (
 from mcp.services.credential_service import MCPCredentialService
 from mcp.services.mcp_manager import mcp_manager, MCPManagerError
 from mcp.services.oauth_service import mcp_oauth_service, MCPOAuthError
-from mcp.services.server_access import reviews_servers, visible_servers
+from mcp.services.server_access import (reviews_servers, user_connections,
+                                        visible_servers)
 from research.models import ResearchProject
 from research.services.tool_readiness import mark_tools_connected
 
@@ -116,10 +117,7 @@ class MCPServerViewSet(
         server = self.get_object()
 
         # Check user has a connection
-        connection = UserMCPConnection.active_objects.filter(
-            user=request.user,
-            server=server
-        ).first()
+        connection = user_connections(request.user).filter(server=server).first()
 
         if not connection or not _connection_has_auth(connection):
             return Response(
@@ -201,9 +199,7 @@ class UserMCPConnectionViewSet(viewsets.ModelViewSet):
     lookup_url_kwarg = 'server_slug'
 
     def get_queryset(self):
-        return UserMCPConnection.active_objects.filter(
-            user=self.request.user
-        ).select_related('server')
+        return user_connections(self.request.user)
 
     def get_serializer_class(self):
         if self.action == 'create':
@@ -514,10 +510,7 @@ class QuillmarkQuillsView(APIView):
         if not server or not server.remote_url:
             return Response({"quills": []})
 
-        connection = UserMCPConnection.active_objects.filter(
-            user=request.user,
-            server=server,
-        ).first()
+        connection = user_connections(request.user).filter(server=server).first()
         if not connection or not _connection_has_auth(connection):
             return Response(
                 {"error": "Connect the Quillmark MCP server first."},

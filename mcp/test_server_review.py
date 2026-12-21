@@ -1,17 +1,22 @@
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import AnonymousUser
 from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIClient
 
 from mcp.constants import MCPAuthType, MCPServerReview, MCPTransport
 from mcp.models import MCPServer, UserMCPConnection
+from mcp.services.artifact_bridge import _fetch_pdf
 from mcp.services.client_dtos import MCPConnectionConfig
 from mcp.services.mcp_client import MCPConnectionError
+from mcp.services.mcp_gateway import list_user_tools
 from mcp.services.mcp_tool_executor import MCPToolExecutor
 from mcp.services.oauth_service import MCPOAuthError, mcp_oauth_service
+from mcp.services.public_http import NonPublicAddress
+from mcp.services.server_access import visible_servers
 from mcp.services.streamable_http_client import StreamableHTTPMCPClient
 from users.constants import RoleChoice
 
@@ -164,6 +169,50 @@ class ServerReviewTests(TestCase):
         self.assertEqual(len(for_creator), 1)
         self.assertEqual(for_other, [])
 
+    def test_a_connection_ends_with_its_owners_access_to_the_server(self):
+        self._create()
+        server = MCPServer.active_objects.get(slug="lab-tools")
+        UserMCPConnection.active_objects.create(
+            user=self.reviewer,
+            server=server,
+            cached_tools=[{"name": "lookup", "inputSchema": {}}],
+        )
+        project = Mock(enabled_tools=["lab-tools"])
+        connection = "/mcp/api/connections/lab-tools/"
+        run = {"tool_name": "lookup", "arguments": {}}
+
+        def reach(user):
+            with patch(
+                "mcp.api.views.mcp_manager.call_tool", AsyncMock(return_value={})
+            ) as call_tool:
+                statuses = (
+                    self._as(user).get(connection).status_code,
+                    self._as(user)
+                    .post(f"{connection}execute/", run, format="json")
+                    .status_code,
+                )
+            names = {tool["name"] for tool in list_user_tools(user, project)}
+            return statuses, call_tool.await_count, "lab-tools__lookup" in names
+
+        self.assertEqual(reach(self.reviewer), ((200, 200), 1, True))
+        self.reviewer.platform_role = RoleChoice.RESEARCHER
+        self.reviewer.save(update_fields=["platform_role"])
+        self.assertEqual(reach(self.reviewer), ((404, 404), 0, False))
+
+    def test_visitors_who_are_not_signed_in_can_chat_but_see_no_servers(self):
+        client = APIClient()
+
+        created = client.post(
+            "/api/conversations/",
+            {"title": "Visitor", "anonymous_session_id": "visitor-1", "bot_id": 1},
+            format="json",
+        )
+        shared = client.get("/api/conversations/?shared=true")
+
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(shared.status_code, 200)
+        self.assertFalse(visible_servers(AnonymousUser()).exists())
+
 
 def _refuse_any_request():
     return patch.object(
@@ -194,6 +243,26 @@ class OutboundAddressTests(SimpleTestCase):
         ), _refuse_any_request():
             with self.assertRaises(MCPOAuthError):
                 async_to_sync(mcp_oauth_service.refresh_access_token)(server, "r")
+
+    def test_a_result_pdf_on_a_private_address_is_never_downloaded(self):
+        server = MCPServer(remote_url="https://mcp.example.org/mcp")
+        with _resolves_by_host({"mcp.example.org": "10.0.0.5"}), _refuse_any_request():
+            with self.assertRaises(NonPublicAddress):
+                async_to_sync(_fetch_pdf)("https://mcp.example.org/a.pdf", server)
+
+    def test_a_first_party_server_may_return_a_pdf_from_dares_own_network(self):
+        server = MCPServer(
+            remote_url="http://127.0.0.1:8090/mcp", public_network_only=False
+        )
+        pdf = httpx.Response(
+            200, headers={"content-type": "application/pdf"}, content=b"%PDF-1.4"
+        )
+        with patch.object(
+            httpx.AsyncHTTPTransport, "handle_async_request", return_value=pdf
+        ):
+            data = async_to_sync(_fetch_pdf)("http://127.0.0.1:8090/a.pdf", server)
+
+        self.assertEqual(data, b"%PDF-1.4")
 
     def test_a_first_party_server_may_use_dares_own_network(self):
         sent = []

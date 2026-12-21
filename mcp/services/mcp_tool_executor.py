@@ -17,7 +17,7 @@ from mcp.constants import ExecutionStatus, MCPAuthType
 from mcp.services.mcp_manager import mcp_manager, MCPManagerError
 from mcp.services.credential_service import MCPCredentialService
 from mcp.services.oauth_service import mcp_oauth_service, MCPOAuthError
-from mcp.services.server_access import visible_servers
+from mcp.services.server_access import user_connections, visible_servers
 
 logger = logging.getLogger(__name__)
 
@@ -275,11 +275,7 @@ class MCPToolExecutor:
     @sync_to_async
     def _get_user_connection(self, user, server) -> Optional[UserMCPConnection]:
         """Get user's connection to an MCP server."""
-        return (
-            UserMCPConnection.active_objects.select_related("server")
-            .filter(user=user, server=server)
-            .first()
-        )
+        return user_connections(user).filter(server=server).first()
 
     async def _get_tools_for_server(self, user, server) -> list[dict]:
         """
