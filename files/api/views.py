@@ -16,11 +16,11 @@ from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from common.permissions import IsOwner
+from common.permissions import HasInternalKey, IsOwner
 from conversations.models import Conversation
 from core.models import DareConfig
 from core.services.document_crop_service import (
@@ -1376,7 +1376,8 @@ class InternalFileUploadView(APIView):
     Authenticated via X-Internal-Key header (shared secret).
     """
 
-    permission_classes = [AllowAny]
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
     parser_classes = (MultiPartParser, FormParser)
 
     def post(self, request) -> Response:
@@ -1393,14 +1394,6 @@ class InternalFileUploadView(APIView):
         Returns:
             List of created file objects
         """
-        # Verify internal key
-        internal_key = request.headers.get("X-Internal-Key", "")
-        expected_key = getattr(settings, "DARE_INTERNAL_KEY", "")
-
-        if not internal_key or internal_key != expected_key:
-            logger.warning("Internal file upload: Invalid or missing internal key")
-            return Response({"error": "Unauthorized"}, status=status.HTTP_403_FORBIDDEN)
-
         # Get target user
         user_id = request.data.get("user_id")
         if not user_id:
