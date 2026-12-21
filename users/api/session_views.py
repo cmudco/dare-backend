@@ -5,6 +5,7 @@ from dj_rest_auth.views import LoginView
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import update_last_login
 from django.core.cache import cache
+from django.utils import timezone
 from rest_framework_simplejwt.exceptions import AuthenticationFailed, TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -49,12 +50,17 @@ class SessionRefreshSerializer(CookieTokenRefreshSerializer):
     token_class = RotatingRefreshToken
 
     def validate(self, attrs):
+        User = get_user_model()
         try:
-            return super().validate(attrs)
-        except get_user_model().DoesNotExist as exc:
+            data = super().validate(attrs)
+        except User.DoesNotExist as exc:
             raise AuthenticationFailed(
                 self.error_messages["no_active_account"], "no_active_account"
             ) from exc
+        # A session in use renews indefinitely, so its owner may not log in again.
+        email = self.token_class(data["refresh"], verify=False)["email"]
+        User.objects.filter(email=email).update(last_login=timezone.now())
+        return data
 
 
 class SessionRefreshView(get_refresh_view()):

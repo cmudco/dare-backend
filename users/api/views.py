@@ -11,6 +11,7 @@ from dj_rest_auth.registration.views import (
 )
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import update_last_login
 from django.core import signing
 from django.core.files.storage import default_storage
 from django.http import Http404
@@ -126,6 +127,7 @@ class CustomVerifyEmailView(VerifyEmailView):
         # Socratic Bots users will be redirected to their frontend where these tokens wouldn't be accessible
         if user.auth_source == AuthSourceChoice.DARE and user.is_active:
             refresh, access = tokens_for(user)
+            update_last_login(None, user)
             response_data["access"] = str(access)
             response = Response(response_data, status=status.HTTP_200_OK)
             set_jwt_refresh_cookie(response, str(refresh))
