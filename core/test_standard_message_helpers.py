@@ -9,6 +9,8 @@ from conversations.constants import SenderType
 from conversations.models import Conversation, ConversationSummary, Message
 from core.services.dtos import ContextConfig, LLMQueryRequest
 from core.services.llm_helpers.db_helpers import (
+    get_audio_or_video_files,
+    get_full_file_contents,
     get_referenced_conversations_context,
     get_referenced_summaries_context,
 )
@@ -18,6 +20,7 @@ from core.services.llm_helpers.standard_message_helpers import (
     append_saved_system_prompt,
     build_standard_messages,
 )
+from files.models import File
 
 
 class SavedSystemPromptTests(SimpleTestCase):
@@ -178,6 +181,35 @@ class FileTurnHistoryTests(TransactionTestCase):
             ],
         )
         self.assertNotIn("57 people", str(second))
+
+
+class FileOwnerScopeTests(TestCase):
+    def test_file_readers_skip_files_of_other_owners(self):
+        reader, sharer, other = (
+            get_user_model().objects.create_user(
+                email=f"{name}@example.test", password="test-only"
+            )
+            for name in ("reader", "sharer", "other")
+        )
+        files = [
+            File.active_objects.create(
+                user=user, name="talk.mp3", file="files/talk.mp3", media_type="audio"
+            )
+            for user in (reader, sharer, other)
+        ]
+        ids = [file.pk for file in files]
+        owners = LLMQueryRequest(
+            message="Hello",
+            user=reader,
+            context=ContextConfig(file_owner_id=sharer.pk),
+        ).file_owner_ids
+        processor = SimpleNamespace(read_file_content=lambda file: "text")
+
+        read = get_full_file_contents.func(ids, owners, processor)
+        heard = get_audio_or_video_files.func(ids, owners)
+
+        self.assertCountEqual([item["id"] for item in read], ids[:2])
+        self.assertCountEqual(heard, files[:2])
 
 
 class ReferencedSummaryScopeTests(TestCase):

@@ -302,9 +302,7 @@ class LLMService:
             provider = ANTHROPIC_PROVIDER
         else:
             return None
-        owner_ids = [request.user.id if request.user else None]
-        owner_ids.append(request.context.file_owner_id)
-        owner_ids = [owner_id for owner_id in owner_ids if owner_id]
+        owner_ids = request.file_owner_ids
         return SandboxScope(provider, owner_ids) if owner_ids else None
 
     async def _build_messages_for_request(
@@ -448,6 +446,7 @@ class LLMService:
         """Execute audio transcription with streaming support."""
         async for chunk, usage in execute_audio_transcription(
             request.context.media_ids,
+            request.file_owner_ids,
             llm.identifier,
             request.generation.audio_transcription_settings,
         ):

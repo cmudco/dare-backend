@@ -1,3 +1,4 @@
+import json
 from importlib import import_module
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -6,7 +7,7 @@ from django.apps import apps
 from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
-from conversations.constants import SenderType
+from conversations.constants import ErrorCode, ErrorMessage, SenderType
 from conversations.models import LLM, Conversation, Message
 from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.message_validation_service import MessageValidationService
@@ -20,6 +21,7 @@ from files.models import File
 from users.models import User
 
 BOT_ID = 7
+CONVERSATIONS_URL = "/api/conversations/"
 LOCAL_CACHE = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 
 
@@ -44,6 +46,9 @@ class TurnFilesTests(TestCase):
         self.other = make_user("other")
         self.mine = make_file(self.user, "mine.txt")
         self.theirs = make_file(self.other, "theirs.txt")
+        self.migration = import_module(
+            "conversations.migrations.0121_conversation_shared_files"
+        )
 
     def _chat(self, **fields):
         return Conversation.active_objects.create(**{"user": self.user, **fields})
@@ -87,33 +92,124 @@ class TurnFilesTests(TestCase):
             )
             self.assertEqual(data["file_owner_id"], self.other.pk)
 
+    def _message(self, chat, *files, cost=None):
+        message = Message.active_objects.create(
+            conversation=chat, sender_type=SenderType.PLAYER, message="", cost=cost
+        )
+        message.files.add(*files)
+        return message
+
     def test_existing_forks_keep_what_they_came_with_and_lose_the_rest(self):
-        picked = make_file(self.other, "picked.txt")
         added_later = make_file(self.other, "added-later.txt")
-        fork = self._chat(file_owner_id=self.other.pk, selected_file_ids=[picked.pk])
-        copied, sent = (
-            Message.active_objects.create(
-                conversation=fork, sender_type=SenderType.PLAYER, message="", cost=cost
-            )
-            for cost in (None, 0)
+        fork = self._chat(
+            file_owner_id=self.other.pk, selected_file_ids=[added_later.pk]
         )
-        copied.files.add(self.theirs)
-        sent.files.add(added_later, self.mine, picked)
-        own_chat = self._chat()
-        own_message = Message.active_objects.create(
-            conversation=own_chat, sender_type=SenderType.PLAYER, message="", cost=0
-        )
-        own_message.files.add(self.mine)
+        copied = self._message(fork, self.theirs)
+        sent = self._message(fork, self.theirs, added_later, self.mine, cost=0)
 
-        migration = import_module(
-            "conversations.migrations.0121_conversation_shared_files"
-        )
-        migration.record_files_of_existing_forks(apps, None)
+        self.migration.record_files_of_existing_forks(apps, None)
 
-        self.assertCountEqual(fork.shared_files.all(), [self.theirs, picked])
+        self.assertCountEqual(fork.shared_files.all(), [self.theirs])
         self.assertCountEqual(copied.files.all(), [self.theirs])
-        self.assertCountEqual(sent.files.all(), [self.mine, picked])
-        self.assertCountEqual(own_message.files.all(), [self.mine])
+        self.assertCountEqual(sent.files.all(), [self.theirs, self.mine])
+
+    def test_an_existing_copy_of_a_fork_keeps_what_the_fork_came_with(self):
+        added_later = make_file(self.other, "added-later.txt")
+        fork = self._chat(file_owner_id=self.other.pk)
+        self._message(fork, self.theirs)
+        self._message(fork, added_later, cost=0)
+        copy = self._chat()
+        copied = self._message(copy, self.theirs, added_later, self.mine)
+
+        self.migration.record_files_of_existing_forks(apps, None)
+
+        copy.refresh_from_db()
+        self.assertEqual(copy.file_owner_id, self.other.pk)
+        self.assertCountEqual(copy.shared_files.all(), [self.theirs])
+        self.assertCountEqual(copied.files.all(), [self.theirs, self.mine])
+
+    def test_a_copy_whose_fork_is_gone_keeps_only_its_users_files(self):
+        copy = self._chat()
+        copied = self._message(copy, self.theirs, self.mine)
+
+        self.migration.record_files_of_existing_forks(apps, None)
+
+        copy.refresh_from_db()
+        self.assertIsNone(copy.file_owner_id)
+        self.assertFalse(copy.shared_files.exists())
+        self.assertCountEqual(copied.files.all(), [self.mine])
+
+    def test_existing_bot_chats_keep_the_bots_files(self):
+        asked = self._message(self._chat(bot_id=BOT_ID), self.theirs, cost=0)
+
+        self.migration.record_files_of_existing_forks(apps, None)
+
+        self.assertCountEqual(asked.files.all(), [self.theirs])
+
+    def test_existing_selections_keep_their_ids_and_nothing_else(self):
+        for saved, kept in (
+            ([1, "2", "abc", None, True, 1.5, -3, [4], {"id": 5}], [1, 2]),
+            ("abc", []),
+            ({"7": 7}, []),
+            (8, []),
+        ):
+            with self.subTest(saved=saved):
+                chat = self._chat(selected_file_ids=saved, selected_graph_ids=[9])
+
+                self.migration.keep_only_ids_in_selections(apps, None)
+
+                chat.refresh_from_db()
+                self.assertEqual(chat.selected_file_ids, kept)
+                self.assertEqual(chat.selected_graph_ids, [9])
+
+
+class ConversationApiTests(TestCase):
+    """What a browser may write on a chat."""
+
+    def setUp(self):
+        self.user = make_user("reader")
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+        chat = Conversation.active_objects.create(user=self.user)
+        self.url = f"{CONVERSATIONS_URL}{chat.conversation_id}/"
+
+    def test_selections_are_lists_of_ids(self):
+        for name in ("File", "Embedding", "Media", "Library", "Graph"):
+            with self.subTest(selection=name):
+                field = f"selected{name}Ids"
+                for refused in (["abc"], {"1": 1}, "abc", [None]):
+                    response = self.client.patch(
+                        self.url, {field: refused}, format="json"
+                    )
+                    self.assertEqual(response.status_code, 400)
+
+                saved = self.client.patch(self.url, {field: [3, "4"]}, format="json")
+                self.assertEqual(saved.status_code, 200)
+                self.assertEqual(saved.json()[field], [3, 4])
+                cleared = self.client.patch(self.url, {field: []}, format="json")
+                self.assertEqual(cleared.json()[field], [])
+
+    @override_settings(DARE_INTERNAL_KEY="internal-secret")
+    def test_only_socratic_books_links_a_chat_to_a_bot(self):
+        body = {"botId": BOT_ID, "accessCode": "GEOLOGY-101"}
+        for client in (self.client, APIClient()):
+            with self.subTest(signed_in=client is self.client):
+                refused = client.post(CONVERSATIONS_URL, body, format="json")
+                self.assertEqual(refused.status_code, 403)
+
+                created = client.post(
+                    CONVERSATIONS_URL,
+                    body,
+                    format="json",
+                    HTTP_X_INTERNAL_KEY="internal-secret",
+                )
+                self.assertEqual(created.status_code, 201)
+                self.assertEqual(created.json()["botId"], BOT_ID)
+
+        moved = self.client.patch(self.url, {"botId": BOT_ID}, format="json")
+        self.assertEqual(moved.status_code, 403)
+        renamed = self.client.patch(self.url, {"title": "Volcanoes"}, format="json")
+        self.assertEqual(renamed.status_code, 200)
 
 
 class ExportFilesTests(TestCase):
@@ -211,10 +307,12 @@ class BotTurnFilesTests(TestCase):
 class ChatTurnTests(TransactionTestCase):
     """The rule holds on the real path from a sent message to the model request."""
 
-    def test_a_sent_message_neither_reads_nor_attaches_another_users_file(self):
-        user = make_user("reader")
-        mine = make_file(user, "mine.txt")
-        theirs = make_file(make_user("other"), "theirs.txt")
+    def setUp(self):
+        self.user = make_user("reader")
+        self.mine = make_file(self.user, "mine.txt")
+
+    def _send(self, chat, *files):
+        """Send a message with ``files`` picked, up to the call to the model."""
         llm = LLM.objects.create(
             name="m",
             identifier="m",
@@ -222,9 +320,8 @@ class ChatTurnTests(TransactionTestCase):
             input_token_rate_per_million=1,
             output_token_rate_per_million=1,
         )
-        chat = Conversation.active_objects.create(user=user, title="Chat")
         coordinator = MessageCoordinator(
-            conversation=chat, user=user, send_callback=AsyncMock()
+            conversation=chat, user=self.user, send_callback=AsyncMock()
         )
         coordinator.billing_service.check_sufficient_credits = AsyncMock(
             return_value=True
@@ -237,11 +334,35 @@ class ChatTurnTests(TransactionTestCase):
             AsyncMock(),
         ):
             async_to_sync(coordinator.handle_new_message)(
-                turn(file_ids=[mine.pk, theirs.pk], model_id=str(llm.pk)),
-                sender_name=user.email,
+                turn(file_ids=[file.pk for file in files], model_id=str(llm.pk)),
+                sender_name=self.user.email,
             )
+        return coordinator
+
+    def test_a_sent_message_neither_reads_nor_attaches_another_users_file(self):
+        theirs = make_file(make_user("other"), "theirs.txt")
+        chat = Conversation.active_objects.create(user=self.user, title="Chat")
+
+        coordinator = self._send(chat, self.mine, theirs)
 
         request = coordinator.tool_loop_service.run.await_args.kwargs["request"]
-        self.assertEqual(request.context.file_ids, [mine.pk])
+        self.assertEqual(request.context.file_ids, [self.mine.pk])
         question = chat.messages.get(sender_type=SenderType.PLAYER)
-        self.assertEqual(list(question.files.all()), [mine])
+        self.assertEqual(list(question.files.all()), [self.mine])
+
+    def test_the_student_is_told_when_a_bots_files_cannot_be_loaded(self):
+        chat = Conversation.active_objects.create(
+            user=self.user, title="Chat", bot_id=BOT_ID
+        )
+
+        with patch.object(
+            SocraticBooksClient, "get_bot_billing_config", return_value=None
+        ):
+            coordinator = self._send(chat, self.mine)
+
+        coordinator.tool_loop_service.run.assert_not_awaited()
+        reply = chat.messages.get(sender_type=SenderType.AI_ASSISTANT)
+        self.assertEqual(reply.message, ErrorMessage.BOT_FILES_UNAVAILABLE)
+        error = json.loads(coordinator.send_callback.await_args.args[0])
+        self.assertEqual(error["errorCode"], ErrorCode.STREAM_ERROR)
+        self.assertEqual(error["errorMessage"], ErrorMessage.BOT_FILES_UNAVAILABLE)

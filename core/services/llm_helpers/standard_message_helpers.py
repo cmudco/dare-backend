@@ -250,7 +250,7 @@ async def build_standard_messages(
     elif request.context.file_ids:
         with trace.stage("files") as stage:
             file_contents = await get_full_file_contents(
-                request.context.file_ids, file_processor
+                request.context.file_ids, request.file_owner_ids, file_processor
             )
             for file_content in file_contents:
                 messages.append({"role": "user", "content": file_content["content"]})

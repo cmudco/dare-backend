@@ -70,7 +70,10 @@ from conversations.services.message_helpers import (  # Database helpers; Learni
 from conversations.services.message_validation_service import MessageValidationService
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
-from conversations.services.turn_files import hold_to_readable_files
+from conversations.services.turn_files import (
+    BotFilesUnavailable,
+    hold_to_readable_files,
+)
 from conversations.services.web_search_source_service import WebSearchSourceService
 from conversations.services.websocket_response_service import WebSocketResponseService
 from core.services.api_key_service import (
@@ -1092,6 +1095,18 @@ class MessageCoordinator:
                     token_usage=token_usage,
                     regenerate=regenerate,
                 )
+
+        except BotFilesUnavailable as error:
+            logger.error("Message %s not answered: %s", message_obj.id, error)
+            await self._finalize_message(
+                message_obj=message_obj,
+                ai_response=ErrorMessage.BOT_FILES_UNAVAILABLE,
+                token_usage=None,
+                regenerate=regenerate,
+            )
+            await self.send_error(
+                ErrorCode.STREAM_ERROR, ErrorMessage.BOT_FILES_UNAVAILABLE
+            )
 
         except Exception as e:
             logger.exception(f"Error streaming AI response: {str(e)}")

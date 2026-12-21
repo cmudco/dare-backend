@@ -182,11 +182,12 @@ def get_selected_file_names(
 
 
 @database_sync_to_async
-def get_audio_or_video_files(media_ids: list) -> list:
+def get_audio_or_video_files(media_ids: list, owner_ids: list) -> list:
     """Fetch audio/video File objects by IDs for transcription.
 
     Args:
         media_ids: List of media file IDs
+        owner_ids: Users whose files may be read; anyone else's are skipped
 
     Returns:
         List of File objects
@@ -194,16 +195,21 @@ def get_audio_or_video_files(media_ids: list) -> list:
     if not media_ids:
         return []
     return list(
-        File.active_objects.filter(id__in=media_ids, media_type__in=["audio", "video"])
+        File.active_objects.filter(
+            id__in=media_ids,
+            user_id__in=owner_ids,
+            media_type__in=["audio", "video"],
+        )
     )
 
 
 @database_sync_to_async
-def get_full_file_contents(file_ids: list, file_processor) -> list:
+def get_full_file_contents(file_ids: list, owner_ids: list, file_processor) -> list:
     """Read full content from files for the given file IDs.
 
     Args:
         file_ids: List of file IDs
+        owner_ids: Users whose files may be read; anyone else's are skipped
         file_processor: FileProcessor instance for reading file content
 
     Returns:
@@ -214,7 +220,7 @@ def get_full_file_contents(file_ids: list, file_processor) -> list:
         return []
 
     file_contents = []
-    files = File.active_objects.filter(id__in=file_ids)
+    files = File.active_objects.filter(id__in=file_ids, user_id__in=owner_ids)
     for file in files:
         try:
             content = file_processor.read_file_content(file)

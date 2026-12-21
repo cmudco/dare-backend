@@ -27,6 +27,7 @@ from agents.services.agent_service import apply_agent
 from assessments.services.lock import scope_to_running_assessment
 from assessments.services.participation import running_assessment_for
 from conversations.api.content_negotiation import ArtifactDownloadContentNegotiation
+from conversations.api.internal_views import HasInternalKey
 from conversations.api.mixins import ConversationSharingMixin
 from conversations.constants import (
     SOCRATIC_HISTORY_LIMIT,
@@ -113,6 +114,7 @@ logger = logging.getLogger(__name__)
 MESSAGE_REACTION_FIELDS = frozenset(
     {"feedback_type", "feedback_text", "feedback_source"}
 )
+BOT_LINK_FIELDS = frozenset({"bot_id", "access_code"})
 
 
 class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
@@ -240,7 +242,20 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
         else:
             instance.delete()
 
+    def _check_bot_link(self, serializer):
+        """Socratic Books knows who may use a bot, so only it links a chat to one."""
+        if (
+            serializer.validated_data.keys() & BOT_LINK_FIELDS
+            and not HasInternalKey().has_permission(self.request, self)
+        ):
+            raise PermissionDenied("Open this bot in Socratic Books to chat with it.")
+
+    def perform_update(self, serializer):
+        self._check_bot_link(serializer)
+        serializer.save()
+
     def perform_create(self, serializer):
+        self._check_bot_link(serializer)
         platform_source = detect_platform_from_request(self.request)
         # For public bots, user can be null
         user = None
