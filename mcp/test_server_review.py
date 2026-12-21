@@ -4,7 +4,7 @@ import httpx
 from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APIClient
 
 from conversations.models import Conversation
@@ -324,8 +324,10 @@ class ServerReviewTests(TestCase):
                 )
                 self.assertEqual(saved_workflow.status_code, status)
 
+    @override_settings(DARE_INTERNAL_KEY="shared-secret")
     def test_visitors_who_are_not_signed_in_can_chat_but_see_no_servers(self):
-        client = APIClient()
+        # Socratic Books opens a visitor's chat with its bot.
+        client = APIClient(HTTP_X_INTERNAL_KEY="shared-secret")
 
         created = client.post(
             "/api/conversations/",
