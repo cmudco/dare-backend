@@ -968,6 +968,11 @@ class MessageViewSet(viewsets.ModelViewSet):
             )
 
 
+def _artifacts_within_assessment(queryset, user):
+    """During the user's assessment, only artifacts of its chats exist."""
+    return scope_to_running_assessment(queryset, user, field="conversation__assessment")
+
+
 class ArtifactStatusView(APIView):
     """
     Update artifact status via REST API.
@@ -996,7 +1001,10 @@ class ArtifactStatusView(APIView):
             )
 
         # Get artifact
-        artifact = get_object_or_404(Artifact.active_objects, id=artifact_id)
+        artifact = get_object_or_404(
+            _artifacts_within_assessment(Artifact.active_objects, request.user),
+            id=artifact_id,
+        )
 
         # Verify user owns this artifact's host (conversation or workflow)
         if artifact.owner != request.user:
@@ -1050,7 +1058,10 @@ class ArtifactContentView(APIView):
             )
 
         # Get artifact
-        artifact = get_object_or_404(Artifact.active_objects, id=artifact_id)
+        artifact = get_object_or_404(
+            _artifacts_within_assessment(Artifact.active_objects, request.user),
+            id=artifact_id,
+        )
 
         # Verify user owns this artifact's host (conversation or workflow)
         if artifact.owner != request.user:
@@ -1186,7 +1197,11 @@ class ArtifactDownloadView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, artifact_id):
-        artifact = Artifact._base_manager.filter(id=artifact_id).first()
+        artifact = (
+            _artifacts_within_assessment(Artifact._base_manager, request.user)
+            .filter(id=artifact_id)
+            .first()
+        )
 
         if not artifact:
             logger.warning(
