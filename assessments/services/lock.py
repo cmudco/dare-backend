@@ -10,12 +10,6 @@ from assessments.domain.turn import restrict_turn, turn_refusal
 from assessments.services.participation import running_assessment_for
 
 
-def write_refusal(user, conversation) -> Optional[TurnRefusal]:
-    """Why ``user`` may not write in ``conversation`` right now, if they may not."""
-    running = _running_assessment(user)
-    return turn_refusal(conversation.assessment_id, running.pk if running else None)
-
-
 def gate_turn(
     user, conversation, message_data: Dict[str, Any]
 ) -> Optional[TurnRefusal]:

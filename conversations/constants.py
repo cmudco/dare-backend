@@ -67,37 +67,6 @@ class RagMode(models.TextChoices):
     GRAPH = "graph", "Graph RAG"
 
 
-class WebSocketMessageType(Enum):
-    """WebSocket message types for outgoing messages."""
-
-    MESSAGE = "message"
-    AI_STREAM = "ai_stream"
-    ERROR = "error"
-    PROGRESS_STREAM = "progress_stream"
-    PROGRESS_COMPLETE = "progress_complete"
-    CONVERSATION_HISTORY = "conversation_history"
-    LATEST_PROGRESS = "latest_progress"
-    # Artifact-related message types
-    ARTIFACT_INIT = "artifact_init"
-    ARTIFACT_STREAM = "artifact_stream"
-    ARTIFACT_PAUSE = "artifact_pause"
-    ARTIFACT_COMPLETE = "artifact_complete"
-    ARTIFACT_MODIFY_INIT = (
-        "artifact_modify_init"  # Modification started (append sections)
-    )
-    ARTIFACT_CREATED = "artifact_created"  # Tool-created artifact (chart, diagram)
-
-
-class WebSocketAction(Enum):
-    """WebSocket actions for incoming messages."""
-
-    NEW_MESSAGE = "new_message"
-    EDIT_MESSAGE = "edit_message"
-    REGENERATE_RESPONSE = "regenerate_response"
-    LOAD_HISTORY = "load_history"
-    CONTINUE_ARTIFACT = "continue_artifact"
-
-
 class ArtifactType(models.TextChoices):
     """Types of artifacts that can be generated."""
 
@@ -236,6 +205,7 @@ class ErrorMessage:
     # Conversation/Message errors
     INVALID_CONVERSATION = "Invalid conversation_id"
     INVALID_MESSAGE = "AI message not found"
+    INVALID_EDIT = "Only your latest message can be edited. Reload the chat to see it."
     NO_USER_MESSAGE = "No preceding user message found"
 
     # Billing/Credit errors

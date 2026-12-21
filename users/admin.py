@@ -37,12 +37,38 @@ from users import access_request_admin  # noqa: F401
 from users.services.access_request_service import activate_verified_registration
 
 
+def render_last_login(user):
+    if not user.last_login:
+        return render_span("Never", color="gray", italic=True)
+
+    diff_days = (timezone.now() - user.last_login).days
+    color, template = next(
+        (
+            (color, template)
+            for threshold, color, template in LAST_LOGIN_DISPLAY_RULES
+            if diff_days <= threshold
+        ),
+        LAST_LOGIN_DISPLAY_DEFAULT,
+    )
+    status = template.format(days=diff_days)
+
+    return render_span(
+        status,
+        color=color,
+        title=user.last_login.strftime('%Y-%m-%d %H:%M'),
+    )
+
+
 class UserInline(admin.TabularInline):
     model = User
-    fields = ('email', 'first_name', 'last_name', 'is_active', 'is_staff', 'date_joined')
-    readonly_fields = ('email', 'first_name', 'last_name', 'is_staff', 'date_joined')
+    fields = ('email', 'first_name', 'last_name', 'is_active', 'is_staff', 'date_joined', 'last_active')
+    readonly_fields = ('email', 'first_name', 'last_name', 'is_staff', 'date_joined', 'last_active')
     extra = 0
     can_delete = False
+
+    @admin.display(description="Last active")
+    def last_active(self, obj):
+        return render_last_login(obj)
 
     def has_add_permission(self, request, obj=None):
         return False
@@ -372,25 +398,7 @@ class UserAdmin(DjangoUserAdmin):
     date_hierarchy = "date_joined"
 
     def last_login_display(self, obj):
-        if not obj.last_login:
-            return render_span("Never", color="gray", italic=True)
-
-        diff_days = (timezone.now() - obj.last_login).days
-        color, template = next(
-            (
-                (color, template)
-                for threshold, color, template in LAST_LOGIN_DISPLAY_RULES
-                if diff_days <= threshold
-            ),
-            LAST_LOGIN_DISPLAY_DEFAULT,
-        )
-        status = template.format(days=diff_days)
-
-        return render_span(
-            status,
-            color=color,
-            title=obj.last_login.strftime('%Y-%m-%d %H:%M'),
-        )
+        return render_last_login(obj)
     last_login_display.short_description = "Last Login"
     last_login_display.admin_order_field = "last_login"
 

@@ -57,6 +57,7 @@ from conversations.services.message_helpers import (  # Database helpers; Learni
     build_generated_image_data,
     build_transcription_data,
     fetch_preceding_user_message,
+    fetch_reply_to,
     finalize_message,
     get_ai_message_by_id,
     get_conversation_default_descriptor,
@@ -406,32 +407,7 @@ class MessageCoordinator:
                 return None
             dispatch_handle = descriptor.to_dispatch_handle()
 
-            # Check billing if user exists. Synthetic dispatches debit zero
-            # from the DARE wallet (the stub LLM carries zero rates), so the
-            # estimate is $0 and the check trivially passes — kept for
-            # uniformity with real-LLM messages.
-            if self.user:
-                has_credits = await self.billing_service.check_sufficient_credits(
-                    self.user, dispatch_handle
-                )
-                if not has_credits:
-                    await self.send_error(
-                        ErrorCode.INSUFFICIENT_CREDITS,
-                        ErrorMessage.INSUFFICIENT_CREDITS,
-                    )
-                    return None
-            elif self.conversation.bot_id:
-                cap_error = await database_sync_to_async(self._public_bot_cap_error)(
-                    self.conversation.bot_id
-                )
-                if cap_error:
-                    await self.send_error(
-                        cap_error["code"],
-                        cap_error["message"],
-                        cap_error.get("details"),
-                    )
-                    return None
-            if await self._reject_if_undispatchable(descriptor):
+            if await self._refused_by_billing(descriptor):
                 return None
 
             # Save attached images and combine with existing file_ids
@@ -460,27 +436,7 @@ class MessageCoordinator:
             )
             await self.send(user_message_payload)
 
-            # Create empty AI message
-            ai_message = await self.conversation_service.create_message(
-                conversation=self.conversation,
-                sender_type=SenderType.AI_ASSISTANT,
-                message_content="",
-                sender=DEFAULT_AI_SENDER_NAME,
-                descriptor=descriptor,
-            )
-            # Live from the moment it exists, so an empty reply with no live
-            # key always means its turn died.
-            await generation_registry.mark_live(ai_message.id, self.conversation.id)
-
-            # Send empty AI message with streaming=True to show placeholder on frontend
-            placeholder_payload = await WebSocketResponseService.format_message(
-                message=ai_message,
-                message_type="message",
-                is_sender=False,
-                streaming=True,
-                regenerate=False,
-            )
-            await self.send(placeholder_payload)
+            ai_message = await self._start_reply(descriptor)
 
             # Generate conversation title if first message (User + AI = 2 messages)
             if await should_generate_title(self.conversation):
@@ -550,63 +506,12 @@ class MessageCoordinator:
                 )
                 return None
 
-            # Get descriptor: explicit override → existing message's recorded
-            # model (real or LiteLLM-routed). For LITELLM messages the previous
-            # dispatch is reconstructed from `litellm_key` + `litellm_model_name`.
-            ensemble = await self._ensemble_for_turn(message_data)
-            descriptor = await self._get_descriptor(
-                (
-                    ensemble.chairman_id
-                    if ensemble
-                    else (model_id or message_data.get("model_id"))
-                ),
-                default=LLMDescriptor.from_message(ai_message),
+            return await self._answer_again(
+                message_data=message_data,
+                user_message=preceding_user_message,
+                reply=ai_message,
+                model_id=model_id,
             )
-            if descriptor is None:
-                await self._send_model_unavailable()
-                return None
-            dispatch_handle = descriptor.to_dispatch_handle()
-
-            # Handle special model regeneration (image generator, audio transcriber)
-            dispatch_handle, regeneration_message_data = (
-                await self._prepare_regeneration_data(
-                    ai_message=ai_message,
-                    llm=dispatch_handle,
-                    message_data=message_data,
-                    preceding_user_message=preceding_user_message,
-                )
-            )
-            if dispatch_handle is None:
-                return None  # Error already sent
-
-            # Check billing if user exists (synthetic descriptors estimate $0).
-            if self.user:
-                has_credits = await self.billing_service.check_sufficient_credits(
-                    self.user, dispatch_handle
-                )
-                if not has_credits:
-                    await self.send_error(
-                        ErrorCode.INSUFFICIENT_CREDITS,
-                        ErrorMessage.INSUFFICIENT_CREDITS,
-                    )
-                    return None
-            if await self._reject_if_undispatchable(descriptor):
-                return None
-
-            await self._clear_regeneration_run_state(ai_message)
-
-            # Send streaming placeholder to show loading animation
-            await self._send_regeneration_placeholder(ai_message)
-
-            # Stream AI response into the EXISTING message (don't create new one)
-            await self._run_generation(
-                message_data=regeneration_message_data,
-                message_obj=ai_message,
-                llm=dispatch_handle,
-                regenerate=True,
-            )
-
-            return ai_message
 
         except Exception as e:
             logger.exception(f"Error regenerating response: {str(e)}")
@@ -615,21 +520,136 @@ class MessageCoordinator:
             )
             return None
 
-    async def _prepare_regeneration_data(
+    async def handle_edit_message(
+        self, message_data: Dict[str, Any]
+    ) -> Optional[Message]:
+        """
+        Replace the latest user message's text and answer the new version.
+
+        Only the latest one: later turns were written in reply to the old text.
+
+        Args:
+            message_data: Validated message data dictionary, with the new text
+                in ``message`` and the user message's id in ``message_id``
+
+        Returns:
+            The AI message that answers the edit, None when it was refused
+        """
+        try:
+            if await self._refused_by_assessment(message_data):
+                return None
+
+            new_text = message_data["message"]
+            if not new_text:
+                await self.send_error(
+                    ErrorCode.MISSING_DATA, ErrorMessage.MISSING_MESSAGE_CONTENT
+                )
+                return None
+
+            user_message = await self._get_preceding_user_message()
+            if user_message is None or str(user_message.id) != str(
+                message_data["message_id"]
+            ):
+                await self.send_error(ErrorCode.INVALID_EDIT, ErrorMessage.INVALID_EDIT)
+                return None
+
+            return await self._answer_again(
+                message_data=message_data,
+                user_message=user_message,
+                reply=await fetch_reply_to(user_message),
+                new_text=new_text,
+            )
+
+        except Exception as e:
+            logger.exception(f"Error editing message: {str(e)}")
+            await self.send_error(ErrorCode.EDIT_ERROR, ErrorMessage.EDIT_ERROR)
+            return None
+
+    async def _answer_again(
         self,
-        ai_message: Message,
-        llm: LLM,
         message_data: Dict[str, Any],
-        preceding_user_message: Message,
-    ) -> tuple[Optional[LLM], Dict[str, Any]]:
-        """Prepare message data for regeneration based on original message type."""
-        return await prepare_regeneration_data(
-            ai_message=ai_message,
-            llm=llm,
+        user_message: Message,
+        reply: Optional[Message],
+        model_id: Optional[str] = None,
+        new_text: Optional[str] = None,
+    ) -> Optional[Message]:
+        """Answer ``user_message`` again, over ``reply`` when it still has one.
+
+        ``new_text`` replaces the user message's text. It is saved only once
+        nothing can refuse the turn, so a refused edit changes nothing.
+        """
+        # Without an explicit override the reply's recorded model answers. For
+        # LITELLM messages the previous dispatch is reconstructed from
+        # `litellm_key` + `litellm_model_name`.
+        ensemble = await self._ensemble_for_turn(message_data)
+        descriptor = await self._get_descriptor(
+            (
+                ensemble.chairman_id
+                if ensemble
+                else (model_id or message_data.get("model_id"))
+            ),
+            default=LLMDescriptor.from_message(reply),
+        )
+        if descriptor is None:
+            await self._send_model_unavailable()
+            return None
+
+        # Handle special model regeneration (image generator, audio transcriber)
+        dispatch_handle, turn_data = await prepare_regeneration_data(
+            ai_message=reply,
+            llm=descriptor.to_dispatch_handle(),
             message_data=message_data,
-            preceding_user_message=preceding_user_message,
+            preceding_user_message=user_message,
             send_error_callback=self.send_error,
         )
+        if dispatch_handle is None:
+            return None  # Error already sent
+
+        if await self._refused_by_billing(descriptor):
+            return None
+
+        if new_text is not None:
+            turn_data["message"] = new_text
+            await self.conversation_service.edit_message(user_message, new_text)
+            await self.send(
+                await WebSocketResponseService.format_message(
+                    message=user_message, message_type="edit_message", is_sender=True
+                )
+            )
+
+        regenerate = reply is not None
+        if regenerate:
+            await self._clear_regeneration_run_state(reply, descriptor)
+            await self._send_regeneration_placeholder(reply)
+        else:
+            reply = await self._start_reply(descriptor)
+
+        await self._run_generation(
+            message_data=turn_data,
+            message_obj=reply,
+            llm=dispatch_handle,
+            regenerate=regenerate,
+        )
+        return reply
+
+    async def _start_reply(self, descriptor: LLMDescriptor) -> Message:
+        """Create the empty AI message a turn streams into and show it."""
+        ai_message = await self.conversation_service.create_message(
+            conversation=self.conversation,
+            sender_type=SenderType.AI_ASSISTANT,
+            message_content="",
+            sender=DEFAULT_AI_SENDER_NAME,
+            descriptor=descriptor,
+        )
+        # Live from the moment it exists, so an empty reply with no live
+        # key always means its turn died.
+        await generation_registry.mark_live(ai_message.id, self.conversation.id)
+        await self.send(
+            await WebSocketResponseService.format_message(
+                message=ai_message, is_sender=False, streaming=True
+            )
+        )
+        return ai_message
 
     async def _send_regeneration_placeholder(self, ai_message: Message) -> None:
         """Send streaming placeholder to show loading animation on frontend."""
@@ -644,8 +664,13 @@ class MessageCoordinator:
         await self.send(placeholder_payload)
 
     @database_sync_to_async
-    def _clear_regeneration_run_state(self, ai_message: Message) -> None:
+    def _clear_regeneration_run_state(
+        self, ai_message: Message, descriptor: LLMDescriptor
+    ) -> None:
         """Remove prior-run state before regenerating an assistant message.
+
+        The reply is billed and labelled by its recorded model, so it takes
+        the one that is about to answer.
 
         Artifacts are detached, not deleted: they remain available in the
         conversation artifact library while the regenerated message gets a
@@ -666,8 +691,13 @@ class MessageCoordinator:
         ai_message.usage_details = None
         ai_message.deliberation = None
         ai_message.workflow_run = None
+        ai_message.llm_name = None
+        for field, value in descriptor.message_fields.items():
+            setattr(ai_message, field, value)
         ai_message.save(
             update_fields=[
+                *descriptor.message_fields,
+                "llm_name",
                 "original_message",
                 "retrieval_trace",
                 "context_trace",
@@ -1278,6 +1308,29 @@ class MessageCoordinator:
             send_error_callback=self.send_error,
             mark_as_regenerated_callback=self._mark_as_regenerated,
         )
+
+    async def _refused_by_billing(self, descriptor: LLMDescriptor) -> bool:
+        """Report why this turn can't be paid for or dispatched; True when it may not run."""
+        if self.user:
+            # LiteLLM-routed dispatches never debit the DARE wallet: their
+            # zero-rate handle makes this check pass.
+            if not await self.billing_service.check_sufficient_credits(
+                self.user, descriptor.to_dispatch_handle()
+            ):
+                await self.send_error(
+                    ErrorCode.INSUFFICIENT_CREDITS, ErrorMessage.INSUFFICIENT_CREDITS
+                )
+                return True
+        elif self.conversation.bot_id:
+            cap_error = await database_sync_to_async(self._public_bot_cap_error)(
+                self.conversation.bot_id
+            )
+            if cap_error:
+                await self.send_error(
+                    cap_error["code"], cap_error["message"], cap_error.get("details")
+                )
+                return True
+        return await self._reject_if_undispatchable(descriptor)
 
     async def _reject_if_undispatchable(self, descriptor: LLMDescriptor) -> bool:
         """Resolve this turn's credentials up front and report why they can't be.

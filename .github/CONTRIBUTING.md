@@ -18,6 +18,11 @@ Socratic Bots apps built on it.
 4. **Redact.** Remove keys, tokens and student data from logs and screenshots.
 5. **Watch the issue.** If we need more detail, we ask there.
 
+Every issue has an **Area**, which we copy to the
+[DARE Board](https://github.com/orgs/cmudco/projects/2), and a **QA guide**: numbered steps in the app,
+each with what to expect. Whoever builds the change completes the guide before it reaches QA, and the
+issue stays open until QA has tested it.
+
 Before a large change, such as a new app, a schema change across apps, or a new service, open a
 feature request with a short design sketch and wait for a reply before you write code.
 
@@ -54,8 +59,8 @@ python manage.py test
 
 ### PR description
 
-The [pull request template](pull_request_template.md) asks for what, why, how, testing and AI
-assistance, plus a checklist. Fill in every section; write "none" where nothing applies. Add
+The [pull request template](pull_request_template.md) asks for what, why, how, testing, a QA
+guide and AI assistance, plus a checklist. Fill in every section; write "none" where nothing applies. Add
 migration notes for anything backwards-incompatible, and screenshots for an API-shape change.
 
 ### Review and merge
@@ -80,8 +85,8 @@ docs(agents): cut AGENTS.md to commands and real traps
 ## Using AI coding agents
 
 `AGENTS.md` holds the commands and traps, and `.claude/CLAUDE.md` imports it for Claude Code.
-Procedures (`run-backend`, `run-workers`, `check`, `release-note`, `verify`) live in `.agents/skills/`, with
-symlinks in `.claude/skills/`; [.agents/README.md](../.agents/README.md) explains the layout. Treat
+Procedures (`run-backend`, `run-workers`, `check`, `create-issue`, `release-note`, `verify`) live in
+`.agents/skills/`, with symlinks in `.claude/skills/`; [.agents/README.md](../.agents/README.md) explains the layout. Treat
 these files like code: if you change how the backend runs, builds or tests, update the matching
 skill in the same PR.
 

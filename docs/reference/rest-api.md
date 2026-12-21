@@ -19,7 +19,18 @@ All endpoints require JWT authentication unless noted otherwise. Include the acc
 Authorization: Bearer <access_token>
 ```
 
-Get tokens from `POST /users/api/dj-rest-auth/login/` and refresh them with `POST /users/api/dj-rest-auth/token/refresh/`.
+`POST /users/api/dj-rest-auth/login/` returns the access token as `access`. The refresh token is never
+in a response body: login sets it as the `dare_refresh` cookie (HttpOnly, Secure, `SameSite=Strict`,
+sent only to `/users/api/dj-rest-auth/`).
+
+- `POST /users/api/dj-rest-auth/token/refresh/` with that cookie returns a new `access` and rotates the
+  cookie. The old refresh token keeps working for 30 seconds, so a page that reloads mid-renewal is not
+  signed out; after that it is refused.
+- `POST /users/api/dj-rest-auth/logout/` with that cookie revokes the refresh token at once and clears
+  the cookie. An access token already issued stays valid until it expires.
+
+Browser clients must send these three requests with credentials (`withCredentials` in axios). Scripts need
+a client that keeps cookies.
 
 ## API overview
 

@@ -39,6 +39,9 @@ COMPRESS_ROOT = STATIC_ROOT
 CORS_ALLOW_ALL_ORIGINS = True
 CORS_ALLOW_CREDENTIALS = True
 
+# Safari drops Secure cookies on http://localhost.
+REST_AUTH["JWT_AUTH_SECURE"] = False
+
 WEAVIATE = {
     'HOST': 'localhost',
     'PORT': 8080,

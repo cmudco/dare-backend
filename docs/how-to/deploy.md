@@ -49,6 +49,9 @@ Postgres, media storage, and a reverse proxy that supports WebSocket upgrades.
 - **TLS.** Terminate public HTTPS at the reverse proxy; never expose Uvicorn directly. The proxy
   must hold long-lived Socket.IO connections.
 - **Private network.** Postgres, Redis and Weaviate are reachable only from trusted hosts.
+- **One site, over HTTPS.** The refresh token is a Secure, `SameSite=Strict` cookie, so the frontend and
+  this API must share a registrable domain (`app.example.edu` and `api.example.edu`) and both use HTTPS.
+  On unrelated domains the browser drops the cookie and users are signed out on every page load.
 - **Origins.** List every frontend origin in `CORS_ALLOWED_ORIGINS` and `CSRF_TRUSTED_ORIGINS`.
 - **Workers.** Run `default` workers, exactly one `memory` worker and one `rqscheduler` (see
   [Process management](#6-process-management)).
