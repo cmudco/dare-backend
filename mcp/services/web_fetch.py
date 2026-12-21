@@ -28,7 +28,7 @@ from urllib.parse import urljoin, urlsplit
 
 import anthropic
 import httpx
-from PyPDF2 import PdfReader
+from pypdf import PdfReader
 
 from conversations.constants import Provider
 from core.helpers import provider_clients

@@ -1,7 +1,7 @@
 import io
 
 from django.test import SimpleTestCase
-from PyPDF2 import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter
 
 from core.services.document_parsers.pdf_outline import _walk
 

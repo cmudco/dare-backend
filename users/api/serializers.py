@@ -154,6 +154,7 @@ class CustomUserDetailsSerializer(UserDetailsSerializer):
 
 
 class CustomRegisterSerializer(RegisterSerializer):
+    username = None  # accounts have an email only
     name = serializers.CharField(max_length=255, required=True)
     access_code = serializers.CharField(
         max_length=255, required=False, allow_blank=True, default=""
