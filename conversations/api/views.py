@@ -18,7 +18,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound
 from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -108,10 +108,6 @@ from .serializers import (
 # fmt: on
 
 logger = logging.getLogger(__name__)
-
-MESSAGE_REACTION_FIELDS = frozenset(
-    {"feedback_type", "feedback_text", "feedback_source"}
-)
 
 
 class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
@@ -891,8 +887,14 @@ class ConversationSummaryViewSet(viewsets.ReadOnlyModelViewSet):
         )
 
 
-class MessageViewSet(viewsets.ModelViewSet):
-    """Endpoint for creating/retrieving messages within a conversation."""
+class MessageViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Read, react to and delete the user's messages. Only the chat writes them."""
 
     serializer_class = MessageSerializer
     permission_classes = [IsAuthenticated]
@@ -908,33 +910,11 @@ class MessageViewSet(viewsets.ModelViewSet):
             .prefetch_related(*message_file_prefetches(), "tags", "web_search_sources")
         )
 
-    def perform_create(self, serializer):
-        self._keep_assessment_record(
-            serializer.validated_data["conversation"], serializer.validated_data
-        )
-        serializer.save()
-
-    def perform_update(self, serializer):
-        self._keep_assessment_record(
-            serializer.instance.conversation, serializer.validated_data
-        )
-        serializer.save()
-
     def perform_destroy(self, instance):
         if instance.conversation.assessment_id:
             instance.soft_delete()
         else:
             instance.delete()
-
-    @staticmethod
-    def _keep_assessment_record(conversation, changes) -> None:
-        """An assessment chat is its instructor's record.
-
-        Only the chat itself writes its messages; over REST they take a
-        reaction and nothing else.
-        """
-        if conversation.assessment_id and changes.keys() - MESSAGE_REACTION_FIELDS:
-            raise PermissionDenied("Messages in an assessment chat can't be changed.")
 
     @action(detail=True, methods=["post"], url_path="soft-delete")
     def soft_delete_message(self, request, pk=None):
@@ -942,30 +922,15 @@ class MessageViewSet(viewsets.ModelViewSet):
         Soft delete a message by setting is_deleted to True.
         This is a non-destructive operation that hides the message from conversation history.
         """
-        try:
-            message = self.get_object()
-
-            message.soft_delete()
-
-            return Response(
-                {
-                    "status": "Message soft deleted successfully",
-                    "message_id": str(message.id),
-                },
-                status=status.HTTP_200_OK,
-            )
-
-        except Message.DoesNotExist:
-            return Response(
-                {"error": "Message not found"}, status=status.HTTP_404_NOT_FOUND
-            )
-        except Exception as e:
-
-            logger.error(f"Error soft deleting message {pk}: {str(e)}")
-            return Response(
-                {"error": f"Failed to delete message: {str(e)}"},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
+        message = self.get_object()
+        message.soft_delete()
+        return Response(
+            {
+                "status": "Message soft deleted successfully",
+                "message_id": str(message.id),
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class ArtifactStatusView(APIView):
