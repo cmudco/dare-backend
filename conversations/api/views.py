@@ -243,12 +243,12 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
             instance.delete()
 
     def _check_bot_link(self, serializer):
-        """Socratic Books knows who may use a bot, so only it links a chat to one."""
+        """Socratic Bots knows who may use a bot, so only it links a chat to one."""
         if (
             serializer.validated_data.keys() & BOT_LINK_FIELDS
             and not HasInternalKey().has_permission(self.request, self)
         ):
-            raise PermissionDenied("Open this bot in Socratic Books to chat with it.")
+            raise PermissionDenied("Open this bot in Socratic Bots to chat with it.")
 
     def perform_update(self, serializer):
         self._check_bot_link(serializer)

@@ -16,12 +16,20 @@ from conversations.services.turn_files import (
     BotFilesUnavailable,
     hold_to_readable_files,
 )
+from core.services.llm_helpers.semantic_context_helpers import (
+    add_semantic_context_to_messages,
+)
 from core.services.sb_client import SocraticBooksClient
+from dare_tools.services.retrieval_tool_executor import (
+    RetrievalScope,
+    RetrievalToolExecutor,
+)
 from files.models import File
 from users.models import User
 
 BOT_ID = 7
 CONVERSATIONS_URL = "/api/conversations/"
+SEMANTIC_CONTEXT = "core.services.llm_helpers.semantic_context_helpers"
 LOCAL_CACHE = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 
 
@@ -244,7 +252,7 @@ class ExportFilesTests(TestCase):
 
 @override_settings(CACHES=LOCAL_CACHE)
 class BotTurnFilesTests(TestCase):
-    """The bot's file list comes from Socratic Books, not from the browser."""
+    """The bot's file list comes from Socratic Bots, not from the browser."""
 
     def setUp(self):
         SocraticBooksClient.invalidate_bot_billing_config(BOT_ID)
@@ -366,3 +374,50 @@ class ChatTurnTests(TransactionTestCase):
         error = json.loads(coordinator.send_callback.await_args.args[0])
         self.assertEqual(error["errorCode"], ErrorCode.STREAM_ERROR)
         self.assertEqual(error["errorMessage"], ErrorMessage.BOT_FILES_UNAVAILABLE)
+
+
+class SearchedFilesTests(TransactionTestCase):
+    def test_each_file_is_searched_in_its_owners_index(self):
+        reader, sharer, stranger = map(make_user, ("reader", "sharer", "stranger"))
+        own, shared, foreign = (
+            make_file(user, "a.pdf") for user in (reader, sharer, stranger)
+        )
+        picked = [own.pk, shared.pk, foreign.pk]
+        expected = {(reader.pk, (own.pk,)), (sharer.pk, (shared.pk,))}
+
+        def agentic():
+            scope = RetrievalScope(
+                embedding_ids=tuple(picked), user_id=reader.pk, file_owner_id=sharer.pk
+            )
+            return RetrievalToolExecutor().execute({"query": "rent"}, None, scope)
+
+        def advanced():
+            return add_semantic_context_to_messages(
+                document_processor=Mock(),
+                messages=[],
+                query="rent",
+                embedding_ids=picked,
+                tag_ids=None,
+                folder_ids=None,
+                library_ids=None,
+                user_id=reader.pk,
+                payer_bot_id=None,
+                file_owner_id=sharer.pk,
+                is_socratic_mode=False,
+                similarity_threshold=0.5,
+                max_context_snippets=4,
+            )
+
+        for search in (agentic, advanced):
+            with (
+                self.subTest(mode=search.__name__),
+                patch(f"{SEMANTIC_CONTEXT}.build_pipeline") as build_pipeline,
+            ):
+                run = build_pipeline.return_value.run
+                run.return_value = Mock(blocks=[], trace=None)
+                async_to_sync(search)()
+                requests = [call.args[0] for call in run.call_args_list]
+                self.assertEqual(
+                    {(request.user_id, request.file_ids) for request in requests},
+                    expected,
+                )

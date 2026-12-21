@@ -10,7 +10,7 @@ as parameters instead of accessing class instance state.
 
 import base64
 import logging
-from typing import Callable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 from channels.db import database_sync_to_async
 
@@ -113,13 +113,17 @@ def save_retrieval_trace(message_obj, payload) -> None:
 
 
 @database_sync_to_async
-def get_live_file_ids(file_ids) -> list:
-    """The ids among ``file_ids`` whose files are not deleted or disabled."""
-    if not file_ids:
-        return []
-    return list(
-        File.active_objects.filter(id__in=file_ids).values_list("id", flat=True)
-    )
+def get_live_file_ids_by_owner(
+    file_ids: Iterable[int], owner_ids: Iterable[Optional[int]]
+) -> Dict[int, List[int]]:
+    """The files not deleted or disabled, under each allowed owner who has some."""
+    by_owner: Dict[int, List[int]] = {}
+    files = File.active_objects.filter(
+        id__in=file_ids, user_id__in=[pk for pk in owner_ids if pk]
+    ).order_by("id")
+    for file_id, owner_id in files.values_list("id", "user_id"):
+        by_owner.setdefault(owner_id, []).append(file_id)
+    return by_owner
 
 
 @database_sync_to_async

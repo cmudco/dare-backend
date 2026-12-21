@@ -15,7 +15,7 @@ FILE_KEYS = ("file_ids", "embedding_ids", "media_ids")
 
 
 class BotFilesUnavailable(RuntimeError):
-    """Socratic Books could not say which files a bot has."""
+    """Socratic Bots could not say which files a bot has."""
 
 
 def conversation_files(conversation) -> QuerySet[File]:
@@ -50,7 +50,7 @@ def hold_to_readable_files(message_data: Dict[str, Any], conversation) -> None:
 
     for key in FILE_KEYS:
         message_data[key] = [pk for pk in message_data[key] if pk in readable]
-    # Whose document index the turn searches.
+    # Whose files the turn may read besides the user's own.
     message_data["file_owner_id"] = owner_id
 
 
