@@ -61,36 +61,15 @@ class ConversationService:
         embedding_ids: list = None,
         descriptor: Optional[LLMDescriptor] = None,
     ) -> Message:
-        """Create a new message with file attachments and tags.
-
-        Persists the dispatch target via three discriminated fields (rules.md
-        §11): real-LLM messages set ``llm``; LiteLLM-routed messages leave
-        ``llm`` NULL and set ``litellm_key`` + ``litellm_model_name``. User
-        messages typically pass no descriptor (all three NULL).
-        """
-        if descriptor is not None and descriptor.is_synthetic:
-            llm_fk = None
-            litellm_key = descriptor.litellm_key
-            litellm_model_name = descriptor.litellm_model_name
-        elif descriptor is not None:
-            llm_fk = descriptor.llm
-            litellm_key = None
-            litellm_model_name = None
-        else:
-            llm_fk = None
-            litellm_key = None
-            litellm_model_name = None
-
+        """Create a new message with file attachments and tags."""
         message = await database_sync_to_async(
             lambda: Message.active_objects.create(
                 conversation=conversation,
                 sender_type=sender_type,
                 message=message_content,
                 sender=sender,
-                llm=llm_fk,
-                litellm_key=litellm_key,
-                litellm_model_name=litellm_model_name,
                 cost=Decimal("0.000000") if sender_type == SenderType.PLAYER else None,
+                **(descriptor.message_fields if descriptor else {}),
             )
         )()
 
@@ -219,35 +198,15 @@ class ConversationService:
             title = title[:119].rstrip() + "…"
         return title or "New Chat"
 
-    async def get_latest_user_message(
-        self, conversation: Conversation
-    ) -> Optional[Message]:
-        """Retrieve the latest user message."""
-        return await database_sync_to_async(
-            lambda: Message.active_objects.filter(
-                conversation=conversation, sender_type=SenderType.PLAYER
-            )
-            .order_by("-created_at")
-            .first()
-        )()
-
-    async def edit_message(
-        self, message_id: str, new_content: str, conversation: Conversation
-    ) -> Message:
-        """Edit the latest user message."""
-        message = await database_sync_to_async(
-            lambda: Message.active_objects.get(id=message_id)
-        )()
-        latest_user_message = await self.get_latest_user_message(conversation)
-        if not latest_user_message or str(latest_user_message.id) != message_id:
-            raise ValueError("Can only edit the latest user message")
-
+    async def edit_message(self, message: Message, new_content: str) -> None:
+        """Replace a user message's text, keeping the first version."""
         if not message.is_edited:
             message.original_message = message.message
             message.is_edited = True
         message.message = new_content
-        await database_sync_to_async(message.save)()
-        return message
+        await database_sync_to_async(message.save)(
+            update_fields=["message", "original_message", "is_edited"]
+        )
 
     def finalize_ai_message_with_billing(
         self, message_obj: Message, ai_response: str, token_usage: Dict

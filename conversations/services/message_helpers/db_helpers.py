@@ -200,6 +200,21 @@ def fetch_preceding_user_message(
 
 
 @database_sync_to_async
+def fetch_reply_to(user_message: Message) -> Optional[Message]:
+    """The reply to the conversation's latest user message, if it still has one."""
+    return (
+        Message.active_objects.select_related("llm", "litellm_key")
+        .filter(
+            conversation_id=user_message.conversation_id,
+            sender_type=SenderType.AI_ASSISTANT,
+            created_at__gt=user_message.created_at,
+        )
+        .order_by("created_at")
+        .first()
+    )
+
+
+@database_sync_to_async
 def should_generate_title(conversation: Conversation) -> bool:
     """Check if we should generate a conversation title (first message pair).
 

@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 async def prepare_regeneration_data(
-    ai_message: Message,
+    ai_message: Optional[Message],
     llm: LLM,
     message_data: Dict[str, Any],
     preceding_user_message: Message,
@@ -40,7 +40,7 @@ async def prepare_regeneration_data(
     - Regular chat: Disable special modes
 
     Args:
-        ai_message: The AI message being regenerated
+        ai_message: The AI message being regenerated, None if it was deleted
         llm: The LLM to use (may be overridden)
         message_data: Original message data dictionary
         preceding_user_message: The user message that preceded the AI response
@@ -49,7 +49,7 @@ async def prepare_regeneration_data(
     Returns:
         Tuple of (llm, regeneration_message_data) or (None, {}) on error
     """
-    original_llm = ai_message.llm
+    original_llm = ai_message.llm if ai_message else None
     regeneration_message_data = message_data.copy()
     regeneration_message_data["message"] = preceding_user_message.message
 
