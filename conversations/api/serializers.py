@@ -323,6 +323,8 @@ class ConversationSerializer(serializers.ModelSerializer):
             "owner_email",
             "owner_user_id",
             "file_owner_id",
+            "is_published",
+            "published_at",
         ]
 
     def to_representation(self, instance):

@@ -50,8 +50,7 @@ class WorkflowSharingService:
                 SharingErrorCode.PERMISSION_DENIED,
             )
 
-        # Forked workflows cannot be published (check via parent relationship)
-        if workflow.parent is not None:
+        if workflow.forked_from_user_id is not None:
             raise SharingValidationError(
                 SharingErrorMessage.CANNOT_PUBLISH_FORKED,
                 SharingErrorCode.CANNOT_PUBLISH_FORKED,

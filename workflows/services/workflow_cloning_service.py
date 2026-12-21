@@ -9,7 +9,8 @@ Note: Files are NOT copied during cross-user forks - users upload their own file
 
 from django.contrib.contenttypes.models import ContentType
 
-from prompts.models import Prompt
+from prompts.services import PromptCloningService
+from sharing.services.sharing_service import SharingService
 from workflows.models import (
     Workflow, WorkflowNode, WorkflowEdge,
     StartNodeData, StepNodeData, ChatOutputNodeData, StructuredOutputNodeData,
@@ -76,10 +77,12 @@ class WorkflowCloningService:
         Returns:
             Workflow: New workflow instance
         """
+        owner = user or original.user
         return Workflow.objects.create(
-            user=user or original.user,
+            user=owner,
             version=1,
             parent=original,
+            forked_from_user=SharingService.origin_of_copy(original, owner),
             viewport_x=original.viewport_x,
             viewport_y=original.viewport_y,
             viewport_zoom=original.viewport_zoom,
@@ -132,24 +135,10 @@ class WorkflowCloningService:
                 mode=data_object.mode
             )
         elif isinstance(data_object, StepNodeData):
-            # For cross-user forks, clone the prompt instead of referencing original
-            cloned_prompt = None
-            if data_object.prompt:
-                if is_cross_user:
-                    if not target_user:
-                        raise ValueError("target_user is required for cross-user workflow cloning")
-                    # Create a copy of the prompt owned by the target user
-                    prompt_title = data_object.prompt.title or "Untitled Prompt"
-                    cloned_prompt = Prompt.active_objects.create(
-                        user=target_user,
-                        title=f"FORK OF - {prompt_title}",
-                        content=data_object.prompt.content,
-                        version=1,
-                        parent=None  # No parent link for forked prompts
-                    )
-                else:
-                    # Same-user clone: reference the original prompt
-                    cloned_prompt = data_object.prompt
+            # Another user cannot use the owner's prompt, so their copy gets its own
+            cloned_prompt = data_object.prompt
+            if cloned_prompt and is_cross_user:
+                cloned_prompt = PromptCloningService.clone_to_user(cloned_prompt, target_user)
 
             cloned_data = StepNodeData.objects.create(
                 label=data_object.label,
@@ -190,22 +179,10 @@ class WorkflowCloningService:
                 error=''
             )
         elif isinstance(data_object, StructuredOutputNodeData):
-            # For cross-user forks, clone the prompt instead of referencing original
-            cloned_prompt = None
-            if data_object.prompt:
-                if is_cross_user:
-                    if not target_user:
-                        raise ValueError("target_user is required for cross-user workflow cloning")
-                    prompt_title = data_object.prompt.title or "Untitled Prompt"
-                    cloned_prompt = Prompt.active_objects.create(
-                        user=target_user,
-                        title=f"FORK OF - {prompt_title}",
-                        content=data_object.prompt.content,
-                        version=1,
-                        parent=None
-                    )
-                else:
-                    cloned_prompt = data_object.prompt
+            # Another user cannot use the owner's prompt, so their copy gets its own
+            cloned_prompt = data_object.prompt
+            if cloned_prompt and is_cross_user:
+                cloned_prompt = PromptCloningService.clone_to_user(cloned_prompt, target_user)
 
             return StructuredOutputNodeData.objects.create(
                 label=data_object.label,
