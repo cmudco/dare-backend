@@ -1345,9 +1345,7 @@ class MessageCoordinator:
                 self.conversation.bot_id
             )
             if cap_error:
-                await self.send_error(
-                    cap_error["code"], cap_error["message"], cap_error.get("details")
-                )
+                await self.send_error(cap_error["code"], cap_error["message"])
                 return True
         return await self._reject_if_undispatchable(descriptor)
 
@@ -1418,10 +1416,6 @@ class MessageCoordinator:
             return {
                 "code": "bot_cap_reached",
                 "message": "This bot has reached its public deployment budget cap.",
-                "details": {
-                    "budget": str(config.budget),
-                    "budgetUsed": str(config.budget_used),
-                },
             }
         return None
 

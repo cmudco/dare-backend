@@ -18,6 +18,7 @@ import logging
 import base64
 from typing import Dict, Any, Optional, Set
 from asgiref.sync import sync_to_async
+from channels.db import database_sync_to_async
 from core.utils.db import db_reconnect_on_stale
 import socketio
 
@@ -27,11 +28,13 @@ from conversations.constants import (
     ErrorCode,
     ErrorMessage,
     ArtifactStatus,
+    ConversationSource,
     DEFAULT_ANONYMOUS_USER_NAME,
 )
 from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.message_validation_service import MessageValidationService
 from conversations.services.audio_transcription_service import AudioTranscriptionService
+from conversations.services.visitor_turn import visitor_turn
 from conversations.namespaces.utils import detect_platform_from_socketio_environ
 from users.models import User
 from users.sso import user_for_access_token
@@ -111,7 +114,7 @@ class ChatNamespace(socketio.AsyncNamespace):
                 conversation_id = auth.get('conversationId')
                 if not conversation_id:
                     raise socketio.exceptions.ConnectionRefusedError('conversationId required for session auth')
-                return await self._connect_with_session(sid, environ, session_id, conversation_id)
+                return await self._connect_with_session(sid, session_id, conversation_id)
             else:
                 logger.warning(f"Socket.IO connect rejected: no token or sessionId provided (sid={sid})")
                 raise socketio.exceptions.ConnectionRefusedError('Authentication required: provide token or sessionId')
@@ -146,7 +149,7 @@ class ChatNamespace(socketio.AsyncNamespace):
         logger.info(f"Socket.IO connected (JWT): user={user.id}, sid={sid}, platform={platform}")
         return True
 
-    async def _connect_with_session(self, sid: str, environ: dict, session_id: str, conversation_id: str) -> bool:
+    async def _connect_with_session(self, sid: str, session_id: str, conversation_id: str) -> bool:
         """Handle session-based authentication for public bots."""
         # Get conversation and validate it belongs to this session
         conversation = await self.conversation_service.get_conversation_by_id(conversation_id)
@@ -165,8 +168,8 @@ class ChatNamespace(socketio.AsyncNamespace):
             logger.warning(f"Conversation {conversation_id} is not a public conversation")
             raise socketio.exceptions.ConnectionRefusedError('Not a public conversation')
 
-        # Detect platform from Origin/Referer headers
-        platform = detect_platform_from_socketio_environ(environ)
+        # Only a public bot has signed-out chats, whatever Origin the visitor sends.
+        platform = ConversationSource.SOCRATIC_BOTS.value
 
         # Store session data (user=None for public bots)
         self.sessions[sid] = {
@@ -349,7 +352,17 @@ class ChatNamespace(socketio.AsyncNamespace):
             return {'error': str(e)}
     
     # ==================== Message Events ====================
-    
+
+    @staticmethod
+    async def _parse_turn(
+        coordinator: MessageCoordinator, data: dict, default_message: Optional[str] = None
+    ) -> Dict[str, Any]:
+        if coordinator.user is None:
+            data = await database_sync_to_async(visitor_turn)(
+                data, coordinator.conversation.bot_id
+            )
+        return MessageValidationService.validate_and_parse(data, default_message)
+
     async def on_send_message(self, sid: str, data: dict) -> dict:
         """
         Handle new message in a conversation.
@@ -375,11 +388,7 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
 
-            # Validate message data
-            try:
-                message_data = MessageValidationService.validate_and_parse(data)
-            except Exception as e:
-                return {'error': f'Validation error: {str(e)}'}
+            message_data = await self._parse_turn(coordinator, data)
 
             # Determine sender name based on auth type
             user = session.get('user')
@@ -509,7 +518,7 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
 
-            message_data = MessageValidationService.validate_and_parse(data)
+            message_data = await self._parse_turn(coordinator, data)
 
             await coordinator.handle_edit_message(message_data=message_data)
             return {'success': True}
@@ -543,7 +552,7 @@ class ChatNamespace(socketio.AsyncNamespace):
                 return {'error': 'Conversation not initialized'}
             
             # Validate message data
-            message_data = MessageValidationService.validate_and_parse(data, default_message="")
+            message_data = await self._parse_turn(coordinator, data, "")
             
             await coordinator.handle_regenerate_response(message_data=message_data)
             return {'success': True}
@@ -578,8 +587,8 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
             
-            message_data = MessageValidationService.validate_and_parse(
-                data, default_message="Continue generating"
+            message_data = await self._parse_turn(
+                coordinator, data, "Continue generating"
             )
             
             await coordinator.handle_continue_artifact(message_data=message_data)

@@ -320,9 +320,5 @@ def _enforce_public_cap(bot_id: int, config, is_authed: bool) -> None:
         raise PaymentRequiredError(
             'Public bot has reached its deployment budget cap',
             code='BOT_CAP_REACHED',
-            details={
-                'bot_id': bot_id,
-                'budget': str(config.budget),
-                'budget_used': str(config.budget_used),
-            },
+            details={'bot_id': bot_id},
         )

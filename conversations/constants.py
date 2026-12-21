@@ -221,6 +221,9 @@ class ErrorMessage:
     BOT_FILES_UNAVAILABLE = (
         "This tutor's documents could not be loaded. Please try again."
     )
+    BOT_SETTINGS_UNAVAILABLE = (
+        "This tutor's settings could not be loaded. Please try again."
+    )
     AI_RESPONSE_ERROR = "Failed to generate AI response"
     STREAM_ERROR = "Failed to stream AI response"
     REGENERATE_ERROR = "Failed to regenerate response"
