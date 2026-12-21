@@ -1,11 +1,8 @@
 import logging
 import markdown
-import os
-import tempfile
 import traceback
 from workflows.constants import WorkflowKind
 
-import weasyprint
 from django.db import transaction
 from django.db.models import Prefetch
 from django.http import HttpResponse
@@ -18,6 +15,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 
 from common.permissions import IsOwner
+from core.services.pdf_renderer import render_pdf
 from workflows.api.serializers import (
     WorkflowRunV2Serializer, WorkflowSerializer,
     WorkflowNodeSerializer, WorkflowEdgeSerializer,
@@ -425,16 +423,7 @@ class WorkflowRunViewSet(viewsets.ModelViewSet):
             # Render HTML template
             html_content = render_to_string('workflows/pdf_export.html', context)
 
-            # Generate PDF
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as tmp_file:
-                weasyprint.HTML(string=html_content).write_pdf(tmp_file.name)
-
-                # Read PDF content
-                with open(tmp_file.name, 'rb') as pdf_file:
-                    pdf_content = pdf_file.read()
-
-                # Clean up temporary file
-                os.unlink(tmp_file.name)
+            pdf_content = render_pdf(html_content)
 
             # Prepare response
             filename = f"{workflow_run.workflow.title.replace(' ', '_')}-results.pdf"
