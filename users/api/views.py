@@ -322,7 +322,8 @@ class AccessCodeCheckView(APIView):
     Checks if a user exists in DARE and can access both platforms.
     """
 
-    permission_classes = [AllowAny]
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
 
     def post(self, request, *args, **kwargs):
         """

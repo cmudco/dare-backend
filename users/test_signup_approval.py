@@ -5,6 +5,7 @@ from unittest.mock import patch
 from allauth.account.models import EmailAddress
 from django.contrib.auth import get_user_model
 from django.core import mail
+from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -17,6 +18,7 @@ from users.access_request_models import (
     AccessRequestDelivery,
     AccessRequestPolicy,
 )
+from users.constants import AuthSourceChoice, RoleChoice
 from users.models import AccessCodeGroup
 from users.services.access_request_service import (
     activate_registration,
@@ -28,6 +30,8 @@ from users.services.access_request_service import (
 )
 
 User = get_user_model()
+CLAIMS_SOCRATIC_BOTS = {"HTTP_ORIGIN": "http://sb.example"}
+FROM_SOCRATIC_BOTS = {"HTTP_X_INTERNAL_KEY": "shared-secret"}
 
 
 @override_settings(
@@ -35,10 +39,14 @@ User = get_user_model()
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
     EMAIL_DELIVERY_CONFIGURED=True,
     ACCESS_REQUEST_THROTTLE_RATE="10000/hour",
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+    DARE_INTERNAL_KEY="shared-secret",
     DEBUG=True,
 )
+@patch("users.utils.SOCRATIC_BOTS_FRONTEND_URL", "http://sb.example")
 class SignupApprovalTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
         self.reviewer = User.objects.create_superuser(
             email="reviewer@example.test", password="test-password-123"
@@ -55,7 +63,7 @@ class SignupApprovalTests(TestCase):
         self.queue = self.queue_patch.start().return_value
         self.addCleanup(self.queue_patch.stop)
 
-    def register(self, email="applicant@example.test", code=""):
+    def register(self, email="applicant@example.test", code="", **headers):
         with self.captureOnCommitCallbacks(execute=True):
             return self.client.post(
                 "/users/api/dj-rest-auth/registration/",
@@ -67,6 +75,7 @@ class SignupApprovalTests(TestCase):
                     "access_code": code,
                 },
                 format="json",
+                **headers,
             )
 
     def applicant(self):
@@ -108,6 +117,89 @@ class SignupApprovalTests(TestCase):
         self.assertEqual(
             [message.to for message in mail.outbox], [["applicant@example.test"]]
         )
+
+    def test_a_signup_without_a_code_is_reviewed_wherever_it_comes_from(self):
+        for number, headers in enumerate((CLAIMS_SOCRATIC_BOTS, FROM_SOCRATIC_BOTS)):
+            email = f"applicant{number}@example.test"
+            with self.subTest(headers=headers):
+                response = self.register(email, **headers)
+
+                self.assertEqual(response.status_code, 201, response.data)
+                self.assertTrue(response.data["approval_required"])
+                self.assertFalse(User.objects.get(email=email).is_active)
+
+    def test_only_socratic_bots_itself_is_exempt_from_signup_limits(self):
+        AccessCodeGroup.objects.create(
+            access_code="CLASS-1", max_capacity=9, default_role=RoleChoice.SB_USER
+        )
+        # Every Socratic Bots signup comes from its one server.
+        for number, (headers, expected) in enumerate(
+            (
+                (CLAIMS_SOCRATIC_BOTS, [201, 429]),
+                (FROM_SOCRATIC_BOTS, [201, 201]),
+            )
+        ):
+            cache.clear()
+            with (
+                self.subTest(headers=headers),
+                override_settings(ACCESS_REQUEST_THROTTLE_RATE="1/hour"),
+            ):
+                responses = [
+                    self.register(f"s{number}{n}@example.test", "CLASS-1", **headers)
+                    for n in range(2)
+                ]
+                self.assertEqual([r.status_code for r in responses], expected)
+
+        student = User.objects.get(email="s10@example.test")
+        self.assertTrue(student.is_active)
+        self.assertEqual(student.platform_role, RoleChoice.SB_USER)
+        self.assertEqual(student.auth_source, AuthSourceChoice.SOCRATIC_BOTS)
+        self.assertFalse(AccessRequest.objects.exists())
+
+    def test_a_student_signs_in_through_socratic_bots_only(self):
+        student = User.objects.create_user(
+            email="student@example.test", password="test-password-123"
+        )
+        User.objects.filter(pk=student.pk).update(platform_role=RoleChoice.SB_USER)
+        EmailAddress.objects.create(
+            user=student, email=student.email, verified=True, primary=True
+        )
+
+        for headers, expected in (
+            (CLAIMS_SOCRATIC_BOTS, 400),
+            (FROM_SOCRATIC_BOTS, 200),
+        ):
+            with self.subTest(headers=headers):
+                response = self.client.post(
+                    "/users/api/dj-rest-auth/login/",
+                    {"email": student.email, "password": "test-password-123"},
+                    format="json",
+                    **headers,
+                )
+                self.assertEqual(response.status_code, expected)
+
+    def test_allauths_own_pages_cannot_create_or_open_an_account(self):
+        existing = User.objects.create_user(
+            email="member@example.test", password="test-password-123"
+        )
+        EmailAddress.objects.create(
+            user=existing, email=existing.email, verified=True, primary=True
+        )
+        self.client.post(
+            "/account/signup/",
+            {
+                "email": "applicant@example.test",
+                "password1": "test-password-123",
+                "password2": "test-password-123",
+            },
+        )
+        self.client.post(
+            "/account/login/",
+            {"login": existing.email, "password": "test-password-123"},
+        )
+
+        self.assertFalse(User.objects.filter(email="applicant@example.test").exists())
+        self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_invitation_signup_consumes_code_without_further_approval(self):
         request_access(name="Invited", email="invite@example.test", reason="Test")
