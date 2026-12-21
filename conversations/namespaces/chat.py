@@ -21,7 +21,6 @@ from asgiref.sync import sync_to_async
 from core.utils.db import db_reconnect_on_stale
 import socketio
 
-from assessments.services.lock import write_refusal
 from conversations.socket_server import sio
 from conversations.models import Conversation, Artifact
 from conversations.constants import (
@@ -33,7 +32,6 @@ from conversations.constants import (
 from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.message_validation_service import MessageValidationService
 from conversations.services.audio_transcription_service import AudioTranscriptionService
-from conversations.services.websocket_response_service import WebSocketResponseService
 from conversations.namespaces.utils import detect_platform_from_socketio_environ
 from users.models import User
 from users.sso import user_for_access_token
@@ -489,12 +487,12 @@ class ChatNamespace(socketio.AsyncNamespace):
     
     async def on_edit_message(self, sid: str, data: dict) -> dict:
         """
-        Edit an existing message.
-        
+        Edit the latest user message and regenerate its answer.
+
         Args:
             sid: Socket session ID
-            data: {'conversationId': 'uuid', 'messageId': 'id', 'message': 'new content'}
-        
+            data: {'conversationId': 'uuid', 'message_id': 'id', 'message': 'new content', ...config}
+
         Returns:
             {'success': True} or {'error': 'message'}
         """
@@ -502,49 +500,24 @@ class ChatNamespace(socketio.AsyncNamespace):
             session = self.sessions.get(sid)
             if not session:
                 return {'error': 'Not authenticated'}
-            
+
             conv_id = data.get('conversationId')
-            message_id = data.get('messageId')
-            new_content = data.get('message', '').strip()
-            
             if not conv_id or conv_id not in session['subscriptions']:
                 return {'error': 'Not subscribed to this conversation'}
-            
-            if not message_id or not new_content:
-                return {'error': 'Missing messageId or message content'}
-            
-            # Get coordinator
+
             coordinator = self.coordinators.get(f"{sid}_{conv_id}")
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
-            
-            conversation = coordinator.conversation
-            refusal = await sync_to_async(write_refusal)(coordinator.user, conversation)
-            if refusal:
-                return {'error': str(refusal.label), 'code': refusal.value}
 
-            # Edit message through conversation service
-            updated_message = await coordinator.conversation_service.edit_message(
-                message_id, new_content, conversation
-            )
-            
-            # Broadcast update to all subscribers
-            formatted = await WebSocketResponseService.format_message(
-                message=updated_message,
-                message_type="edit_message",
-                is_sender=True,
-                streaming=False,
-            )
-            await sio.emit('message', formatted, room=f'conversation_{conv_id}', namespace='/chat')
-            
+            message_data = MessageValidationService.validate_and_parse(data)
+
+            await coordinator.handle_edit_message(message_data=message_data)
             return {'success': True}
-            
-        except ValueError as e:
-            return {'error': str(e)}
+
         except Exception as e:
             logger.exception(f"Edit message error: {str(e)}")
             return {'error': str(e)}
-    
+
     async def on_regenerate_response(self, sid: str, data: dict) -> dict:
         """
         Regenerate an AI response.

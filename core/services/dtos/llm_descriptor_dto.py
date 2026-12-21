@@ -11,7 +11,7 @@ cycle; consumers receive the real instances on the optional fields.
 """
 
 from dataclasses import dataclass
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from core.services.model_capabilities import family_supports_temperature
 from core.services.model_identity import resolve_family
@@ -152,6 +152,15 @@ class LLMDescriptor:
         if self.litellm_key is None:
             return None
         return litellm_picker_id(self.litellm_key.pk, self.litellm_model_name)
+
+    @property
+    def message_fields(self) -> Dict[str, Any]:
+        """``Message`` columns that record this dispatch; read by ``from_message``."""
+        return {
+            "llm": self.llm,
+            "litellm_key": self.litellm_key,
+            "litellm_model_name": self.litellm_model_name,
+        }
 
     @property
     def is_synthetic(self) -> bool:

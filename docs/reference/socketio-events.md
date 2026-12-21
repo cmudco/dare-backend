@@ -69,13 +69,14 @@ Send an audio recording for transcription + LLM response.
 
 #### `edit_message`
 
-Edit a previously sent message. Triggers re-generation of AI response.
+Replace the text of the latest user message and answer it again in place of the earlier reply (or with a new reply if that one was deleted). The edit is saved only when the turn may run; otherwise an `error` event says why and nothing changes. An older message is refused with `invalid_edit`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `conversationId` | `string` | Yes | Conversation UUID |
-| `messageId` | `string` | Yes | Message ID to edit |
+| `message_id` | `string` | Yes | ID of the user message to edit |
 | `message` | `string` | Yes | New message content |
+| *(additional fields)* | `any` | No | The same model config and source IDs as `send_message` |
 
 **Callback response:** `{ success: boolean, error?: string }`
 
@@ -273,14 +274,15 @@ Sent after `subscribe_conversation` for each AI message whose turn is still stre
 
 #### `message` (type: `edit_message`)
 
-Confirmation that a message was edited.
+The edited user message, with the same fields as `message`. The new reply follows as `message` and `ai_stream` events.
 
 ```typescript
 {
   type: 'edit_message',
   id: number,
   message: string,
-  isEdited: boolean
+  isEdited: true,
+  originalMessage: string     // The first version
 }
 ```
 

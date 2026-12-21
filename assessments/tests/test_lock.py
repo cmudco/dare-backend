@@ -6,7 +6,7 @@ from decimal import Decimal
 from django.utils import timezone
 
 from assessments.constants import ASSESSMENT_LOCKED_CODE, AssessmentFeature, TurnRefusal
-from assessments.services.lock import gate_turn, write_refusal
+from assessments.services.lock import gate_turn
 from assessments.tests.base import AssessmentTestCase
 from billing.constants import (
     LITELLM_SPEND_LIMIT_REACHED,
@@ -374,9 +374,9 @@ class AssessmentRecordTests(AssessmentTestCase):
         self.assertTrue(Message._base_manager.get(pk=self.question.pk).is_deleted)
 
     def test_edits_close_with_the_window(self):
-        self.assertIsNone(write_refusal(self.member, self.chat))
+        self.assertIsNone(gate_turn(self.member, self.chat, {}))
 
         self.assessment.ends_at = self.assessment.starts_at + timedelta(minutes=1)
         self.assessment.save(update_fields=["ends_at"])
 
-        self.assertEqual(write_refusal(self.member, self.chat), TurnRefusal.ENDED)
+        self.assertEqual(gate_turn(self.member, self.chat, {}), TurnRefusal.ENDED)

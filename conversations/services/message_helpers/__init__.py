@@ -10,6 +10,7 @@ These functions are stateless and easily testable.
 from .billing_helpers import handle_insufficient_balance
 from .db_helpers import (
     fetch_preceding_user_message,
+    fetch_reply_to,
     get_ai_message_by_id,
     get_conversation_default_descriptor,
     get_message_media_file_ids,
@@ -35,6 +36,7 @@ __all__ = [
     "parse_model_id",
     "get_conversation_default_descriptor",
     "fetch_preceding_user_message",
+    "fetch_reply_to",
     "should_generate_title",
     "update_message_learning_progress",
     # Learning progress helpers
