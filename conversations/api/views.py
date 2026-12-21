@@ -11,7 +11,7 @@ import markdown
 import weasyprint
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, OuterRef, Q, Subquery
+from django.db.models import Count, OuterRef, Prefetch, Q, Subquery
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.template.loader import render_to_string
@@ -75,6 +75,7 @@ from conversations.services.sharing_service import (
     ConversationSharingService,
     SharingValidationError,
 )
+from conversations.services.turn_files import conversation_files
 from core.services.sb_client import SocraticBooksClient
 from dare_tools.services.artifact_pdf_generator import (
     generate_docx_pdf_bytes,
@@ -748,7 +749,15 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
                 conversation.messages.filter(is_active=True, is_deleted=False)
                 .select_related("llm")
                 .prefetch_related(
-                    "files__tags", "tags", "snippets__file", "web_search_sources"
+                    Prefetch(
+                        "files",
+                        queryset=conversation_files(conversation).prefetch_related(
+                            "tags"
+                        ),
+                    ),
+                    "tags",
+                    "snippets__file",
+                    "web_search_sources",
                 )
                 .order_by("created_at")
             )

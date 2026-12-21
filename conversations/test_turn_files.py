@@ -1,7 +1,10 @@
+from importlib import import_module
 from unittest.mock import AsyncMock, Mock, patch
 
 from asgiref.sync import async_to_sync
+from django.apps import apps
 from django.test import TestCase, TransactionTestCase, override_settings
+from rest_framework.test import APIClient
 
 from conversations.constants import SenderType
 from conversations.models import LLM, Conversation, Message
@@ -83,6 +86,64 @@ class TurnFilesTests(TestCase):
                 data["file_ids"], [self.mine.pk, self.theirs.pk, attached.pk]
             )
             self.assertEqual(data["file_owner_id"], self.other.pk)
+
+    def test_existing_forks_keep_what_they_came_with_and_lose_the_rest(self):
+        picked = make_file(self.other, "picked.txt")
+        added_later = make_file(self.other, "added-later.txt")
+        fork = self._chat(file_owner_id=self.other.pk, selected_file_ids=[picked.pk])
+        copied, sent = (
+            Message.active_objects.create(
+                conversation=fork, sender_type=SenderType.PLAYER, message="", cost=cost
+            )
+            for cost in (None, 0)
+        )
+        copied.files.add(self.theirs)
+        sent.files.add(added_later, self.mine, picked)
+        own_chat = self._chat()
+        own_message = Message.active_objects.create(
+            conversation=own_chat, sender_type=SenderType.PLAYER, message="", cost=0
+        )
+        own_message.files.add(self.mine)
+
+        migration = import_module(
+            "conversations.migrations.0121_conversation_shared_files"
+        )
+        migration.record_files_of_existing_forks(apps, None)
+
+        self.assertCountEqual(fork.shared_files.all(), [self.theirs, picked])
+        self.assertCountEqual(copied.files.all(), [self.theirs])
+        self.assertCountEqual(sent.files.all(), [self.mine, picked])
+        self.assertCountEqual(own_message.files.all(), [self.mine])
+
+
+class ExportFilesTests(TestCase):
+    """A PDF export shows the files its chat may use, and no others."""
+
+    def test_a_fork_exports_shared_files_only(self):
+        owner, reader = make_user("owner"), make_user("reader")
+        shared, unshared, mine = (
+            make_file(owner, "map.png"),
+            make_file(owner, "passport.png"),
+            make_file(reader, "mine.png"),
+        )
+        fork = Conversation.active_objects.create(user=reader, file_owner_id=owner.pk)
+        fork.shared_files.add(shared)
+        message = Message.active_objects.create(
+            conversation=fork, sender_type=SenderType.PLAYER, message="Look"
+        )
+        message.files.add(shared, unshared, mine)
+        client = APIClient()
+        client.force_authenticate(reader)
+
+        with patch(
+            "conversations.api.views.image_data_urls", return_value=[]
+        ) as inlined:
+            response = client.get(
+                f"/api/conversations/{fork.conversation_id}/export-pdf/"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertCountEqual(inlined.call_args.args[0], [shared, mine])
 
 
 @override_settings(CACHES=LOCAL_CACHE)
