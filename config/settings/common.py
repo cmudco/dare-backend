@@ -27,6 +27,7 @@ init_sentry(
 )
 
 SECRET_KEY = env.SECRET_KEY
+ENCRYPTION_KEYS = env.ENCRYPTION_KEYS
 
 DEBUG = env.DEBUG == "True"
 
