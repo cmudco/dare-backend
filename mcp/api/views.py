@@ -34,6 +34,7 @@ from mcp.constants import MCPAuthType, MCPServerReview
 from mcp.models import MCPServer, UserMCPConnection, MCPToolExecution
 from mcp.api.serializers import (
     MCPServerCreateSerializer,
+    MCPServerReviewSerializer,
     MCPServerSerializer,
     UserMCPConnectionSerializer,
     UserMCPConnectionCreateSerializer,
@@ -83,10 +84,12 @@ class MCPServerViewSet(
     def get_serializer_class(self):
         if self.action == 'create':
             return MCPServerCreateSerializer
+        if reviews_servers(self.request.user):
+            return MCPServerReviewSerializer
         return MCPServerSerializer
 
     def get_queryset(self):
-        return visible_servers(self.request.user)
+        return visible_servers(self.request.user).select_related('created_by')
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -104,7 +107,7 @@ class MCPServerViewSet(
         server = self.get_object()
         server.review_status = MCPServerReview.APPROVED
         server.save(update_fields=['review_status', 'updated_at'])
-        return Response(MCPServerSerializer(server).data)
+        return Response(self.get_serializer(server).data)
 
     @action(detail=True, methods=['get'], url_path='tools')
     def tools(self, request, slug=None):

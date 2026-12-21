@@ -2,16 +2,22 @@
 Serializers for MCP API.
 """
 
+from django.db.models import Q
 from rest_framework import serializers
+from core.helpers.public_http import is_public_url
 from mcp.constants import MCPAuthType, MCPTransport
 from mcp.models import MCPServer, UserMCPConnection, MCPToolExecution
 from mcp.services.credential_service import MCPCredentialService
-from mcp.services.public_http import is_public_url
 from mcp.services.server_access import visible_servers
 
 
 class MCPServerSerializer(serializers.ModelSerializer):
-    """Serializer for listing available MCP servers."""
+    """
+    Serializer for listing available MCP servers. ``created_by`` is null here: only
+    reviewers see it, through ``MCPServerReviewSerializer``.
+    """
+
+    created_by = serializers.SerializerMethodField()
 
     class Meta:
         model = MCPServer
@@ -24,14 +30,51 @@ class MCPServerSerializer(serializers.ModelSerializer):
             'transport',
             'auth_type',
             'remote_url',
+            'oauth_authorize_url',
+            'oauth_token_url',
+            'oauth_registration_url',
             'required_credentials',
             'credentials_help_url',
             'setup_guide',
             'review_status',
+            'created_by',
             'is_active',
             'created_at',
         ]
         read_only_fields = fields
+
+    def get_created_by(self, server) -> None:
+        return None
+
+
+class MCPServerSubmitterSerializer(serializers.Serializer):
+    """The person who added a server, as its reviewers see them."""
+
+    name = serializers.CharField(source='get_full_name')
+    email = serializers.EmailField()
+
+
+class MCPServerReviewSerializer(MCPServerSerializer):
+    """A server as its reviewers see it, with who added it."""
+
+    created_by = MCPServerSubmitterSerializer(read_only=True)
+
+
+class MCPServerSelectionField(serializers.PrimaryKeyRelatedField):
+    """
+    Servers selected on a saved record (``many=True``): any its owner may use, plus
+    those already on it, since access can end after a server was selected. The owner
+    is ``context["owner"]``, or else the requesting user. Running a server's tools
+    checks access again.
+    """
+
+    def get_queryset(self):
+        owner = self.context.get('owner') or self.context['request'].user
+        allowed = Q(pk__in=visible_servers(owner))
+        saved = self.parent.parent.instance
+        if saved is not None:
+            allowed |= Q(pk__in=getattr(saved, self.parent.source).values('pk'))
+        return MCPServer.all_objects.filter(allowed)
 
 
 class MCPServerCreateSerializer(serializers.ModelSerializer):

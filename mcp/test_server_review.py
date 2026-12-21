@@ -7,6 +7,8 @@ from django.contrib.auth.models import AnonymousUser
 from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIClient
 
+from conversations.models import Conversation
+from core.helpers.public_http import NonPublicAddress
 from mcp.constants import MCPAuthType, MCPServerReview, MCPTransport
 from mcp.models import MCPServer, UserMCPConnection
 from mcp.services.artifact_bridge import _fetch_pdf
@@ -15,10 +17,11 @@ from mcp.services.mcp_client import MCPConnectionError
 from mcp.services.mcp_gateway import list_user_tools
 from mcp.services.mcp_tool_executor import MCPToolExecutor
 from mcp.services.oauth_service import MCPOAuthError, mcp_oauth_service
-from mcp.services.public_http import NonPublicAddress
 from mcp.services.server_access import visible_servers
 from mcp.services.streamable_http_client import StreamableHTTPMCPClient
 from users.constants import RoleChoice
+from workflows.models import StepNodeData, Workflow, WorkflowNode
+from workflows.services.workflow_cloning_service import WorkflowCloningService
 
 PUBLIC_ADDRESS = "93.184.215.14"
 SERVERS = "/mcp/api/servers/"
@@ -28,7 +31,7 @@ def _resolves_by_host(hosts):
     def getaddrinfo(host, port, *args, **kwargs):
         return [(2, 1, 6, "", (hosts.get(host, PUBLIC_ADDRESS), 443))]
 
-    return patch("mcp.services.public_http.socket.getaddrinfo", side_effect=getaddrinfo)
+    return patch("core.helpers.public_http.socket.getaddrinfo", side_effect=getaddrinfo)
 
 
 def _new_server(**fields):
@@ -126,6 +129,33 @@ class ServerReviewTests(TestCase):
             MCPServerReview.PENDING,
         )
 
+    def test_only_reviewers_see_who_added_a_server(self):
+        addresses = {
+            "oauth_authorize_url": "https://auth.example.org/authorize",
+            "oauth_token_url": "https://auth.example.org/token",
+            "oauth_registration_url": "https://auth.example.org/register",
+        }
+        self._create(auth_type=MCPAuthType.OAUTH2, **addresses)
+        self.creator.first_name, self.creator.last_name = "Ada", "Park"
+        self.creator.save(update_fields=["first_name", "last_name"])
+        expected = {
+            **addresses,
+            "created_by": {"name": "Ada Park", "email": self.creator.email},
+        }
+
+        detail = f"{SERVERS}lab-tools/"
+        for response in (
+            self._as(self.reviewer).get(detail),
+            self._as(self.reviewer).post(f"{detail}approve/"),
+        ):
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual({key: response.data[key] for key in expected}, expected)
+        seen_by_others = self._as(self.other).get(detail).data
+        self.assertEqual(
+            {key: seen_by_others[key] for key in expected},
+            {**addresses, "created_by": None},
+        )
+
     def test_a_server_a_reviewer_adds_is_approved_at_once(self):
         self._create(user=self.reviewer)
 
@@ -198,6 +228,101 @@ class ServerReviewTests(TestCase):
         self.reviewer.platform_role = RoleChoice.RESEARCHER
         self.reviewer.save(update_fields=["platform_role"])
         self.assertEqual(reach(self.reviewer), ((404, 404), 0, False))
+
+    def _pending_and_approved(self):
+        return [
+            MCPServer.all_objects.create(
+                name=slug,
+                slug=slug,
+                transport=MCPTransport.STREAMABLE_HTTP,
+                review_status=review,
+            )
+            for slug, review in (
+                ("park-notes", MCPServerReview.PENDING),
+                ("park-maps", MCPServerReview.APPROVED),
+            )
+        ]
+
+    def _step_payload(self, *servers):
+        return {
+            "nodes": [
+                {
+                    "id": "n1",
+                    "type": "step",
+                    "position": {"x": 0, "y": 0},
+                    "data": {
+                        "label": "Step",
+                        "mcpServers": [server.pk for server in servers],
+                    },
+                }
+            ],
+            "edges": [],
+        }
+
+    def test_copies_keep_only_the_servers_their_owner_may_use(self):
+        pending, approved = self._pending_and_approved()
+        chat = Conversation.active_objects.create(user=self.reviewer, title="Parks")
+        chat.selected_mcp_servers.set([pending, approved])
+        workflow = Workflow.objects.create(user=self.reviewer)
+        node = WorkflowNode.objects.create(
+            workflow=workflow,
+            node_id="n1",
+            node_type="step",
+            position_x=0,
+            position_y=0,
+            data_object=StepNodeData.objects.create(label="Step"),
+        )
+        node.data_object.mcp_servers.set([pending, approved])
+
+        for owner, kept in (
+            (self.reviewer, {pending, approved}),
+            (self.other, {approved}),
+        ):
+            with self.subTest(owner=owner.email):
+                chat_copy = chat.clone(user=owner)
+                self.assertEqual(set(chat_copy.selected_mcp_servers.all()), kept)
+                workflow_copy = WorkflowCloningService().clone_workflow(
+                    workflow, target_user=owner
+                )
+                step = workflow_copy.nodes.get().data_object
+                self.assertEqual(set(step.mcp_servers.all()), kept)
+
+    def test_a_workflow_step_selects_only_servers_its_owner_may_use(self):
+        pending, approved = self._pending_and_approved()
+
+        for server, status in ((pending, 400), (approved, 201)):
+            with self.subTest(server=server.slug):
+                response = self._as(self.other).post(
+                    "/api/workflows/", self._step_payload(server), format="json"
+                )
+                self.assertEqual(response.status_code, status)
+
+    def test_a_selection_its_owner_can_no_longer_use_still_saves(self):
+        held, _ = self._pending_and_approved()
+        new = MCPServer.all_objects.create(name="Trail Log", slug="trail-log")
+        client = self._as(self.reviewer)
+        workflow = client.post(
+            "/api/workflows/", self._step_payload(held), format="json"
+        )
+        chat = Conversation.active_objects.create(user=self.reviewer, title="Parks")
+        chat.selected_mcp_servers.add(held)
+        self.reviewer.platform_role = RoleChoice.RESEARCHER
+        self.reviewer.save(update_fields=["platform_role"])
+
+        for servers, status in (([held], 200), ([held, new], 400)):
+            with self.subTest(servers=[server.slug for server in servers]):
+                saved_chat = client.patch(
+                    f"/api/conversations/{chat.conversation_id}/",
+                    {"selectedMcpServerIds": [server.pk for server in servers]},
+                    format="json",
+                )
+                self.assertEqual(saved_chat.status_code, status)
+                saved_workflow = client.patch(
+                    f"/api/workflows/{workflow.data['id']}/",
+                    self._step_payload(*servers),
+                    format="json",
+                )
+                self.assertEqual(saved_workflow.status_code, status)
 
     def test_visitors_who_are_not_signed_in_can_chat_but_see_no_servers(self):
         client = APIClient()

@@ -27,8 +27,8 @@ from PyPDF2 import PdfReader
 
 from conversations.constants import Provider
 from core.helpers import provider_clients
+from core.helpers.public_http import PublicHTTPTransport
 from core.services.api_key_service import get_provider_api_key_sync
-from mcp.services.public_http import PublicHTTPTransport
 
 logger = logging.getLogger(__name__)
 

@@ -6,7 +6,7 @@ from core.services.model_ref import ModelRefUnavailable, resolve_model_ref
 from dare_tools.models import DareTool
 from files.models import File
 from libraries.models import SharedLibrary, UserLibraryAccess
-from mcp.services.server_access import visible_servers
+from mcp.api.serializers import MCPServerSelectionField
 from prompts.models import Prompt
 
 
@@ -34,6 +34,7 @@ class AgentSerializer(serializers.ModelSerializer):
         required=False,
         queryset=DareTool.active_objects.filter(is_active=True),
     )
+    mcp_servers = MCPServerSelectionField(many=True, required=False)
 
     class Meta:
         model = Agent
@@ -93,7 +94,6 @@ class AgentSerializer(serializers.ModelSerializer):
                 )
             )
         )
-        self.fields["mcp_servers"].child_relation.queryset = visible_servers(user)
 
     def validate_model_ref(self, value):
         try:

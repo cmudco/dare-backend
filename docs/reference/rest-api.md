@@ -77,6 +77,15 @@ tool call uses that same visibility, so a pending server returns 404 to anyone
 else. `POST /mcp/api/servers/{slug}/approve/` (reviewers only) shows it to
 everyone. Both responses carry `reviewStatus`.
 
+The list, detail and approve responses also say where a server sends people:
+`oauthAuthorizeUrl`, `oauthTokenUrl` and `oauthRegistrationUrl` (strings, empty when
+unset). `createdBy` is `{name, email}` for reviewers; it is null for everyone else, and
+for a server an admin set up.
+
+A copied chat or workflow keeps only the servers its new owner may use. A chat, agent or
+workflow step that already holds a server its owner can no longer use still saves; the
+server's tools do not run.
+
 The remote URL, OAuth token URL and OAuth registration URL must resolve only to
 public addresses, or the request returns 400. DARE checks the address again on
 every request and redirect, and connects to the address it checked. An admin can

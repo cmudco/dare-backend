@@ -15,9 +15,9 @@ from conversations.constants import ArtifactType
 from conversations.models import Artifact, Message
 from conversations.services.artifact_service import (create_artifact,
                                                      create_artifact_version)
+from core.helpers.public_http import AsyncPublicHTTPTransport
 from core.services.tool_loop.binding import ArtifactHost
 from mcp.models import MCPServer
-from mcp.services.public_http import AsyncPublicHTTPTransport
 
 logger = logging.getLogger(__name__)
 

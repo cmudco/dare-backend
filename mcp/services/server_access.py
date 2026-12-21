@@ -17,7 +17,9 @@ from mcp.models import MCPServer, UserMCPConnection
 
 def reviews_servers(user) -> bool:
     """Reviewers approve servers others add, and see every server to try it first."""
-    return user.is_superuser or user.platform_role in IsSupervisorOrAbove.ALLOWED_ROLES
+    return user.is_authenticated and (
+        user.is_superuser or user.platform_role in IsSupervisorOrAbove.ALLOWED_ROLES
+    )
 
 
 def visible_servers(user) -> QuerySet[MCPServer]:

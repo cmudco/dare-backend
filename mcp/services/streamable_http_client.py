@@ -7,6 +7,7 @@ from typing import Optional
 
 import httpx
 
+from core.helpers.public_http import AsyncPublicHTTPTransport
 from mcp.services.base_client import BaseMCPClient
 from mcp.services.client_dtos import MCPConnectionConfig
 from mcp.services.mcp_client import (
@@ -14,7 +15,6 @@ from mcp.services.mcp_client import (
     MCPProtocolError,
     MCPTimeoutError,
 )
-from mcp.services.public_http import AsyncPublicHTTPTransport
 
 logger = logging.getLogger(__name__)
 

@@ -13,8 +13,8 @@ from django.core.signing import BadSignature, Signer
 from django.urls import reverse
 
 from config import env as config_env
+from core.helpers.public_http import AsyncPublicHTTPTransport, PublicHTTPTransport
 from mcp.models import MCPServer
-from mcp.services.public_http import AsyncPublicHTTPTransport, PublicHTTPTransport
 
 
 OAUTH_STATE_CACHE_PREFIX = "mcp:oauth:state:"
