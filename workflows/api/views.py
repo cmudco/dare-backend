@@ -279,13 +279,14 @@ class WorkflowViewSet(viewsets.ModelViewSet):
             )
 
 
-class WorkflowRunViewSet(viewsets.ModelViewSet):
+class WorkflowRunViewSet(viewsets.ReadOnlyModelViewSet):
     """
     Workflow Run ViewSet.
 
-    Execution is handled via Socket.IO (/workflow namespace).
+    Execution is handled via Socket.IO (/workflow namespace), which is the only
+    way to create or change a run.
     This ViewSet provides:
-    - CRUD operations for workflow runs
+    - List and retrieve the user's workflow runs
     - get-active-partial-run: Get current partial run state on page load
     - export-pdf: Export workflow run results as PDF
     """
