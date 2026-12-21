@@ -5,7 +5,7 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from urllib.request import urlopen
+from urllib.request import OpenerDirector
 
 from django.test import SimpleTestCase, TestCase
 from PIL import Image
@@ -19,7 +19,7 @@ from users.models import User
 from workflows.models import Workflow, WorkflowRun, WorkflowRunStep
 
 MARKER = "server-file-marker"
-URLOPEN = "weasyprint.urls.urlopen"
+URLOPEN = "urllib.request.OpenerDirector.open"
 
 
 def pdf_text(pdf: bytes) -> bytes:
@@ -66,10 +66,10 @@ class RenderPdfTests(SimpleTestCase):
         )
         encoded = base64.b64encode(svg.encode()).decode()
 
-        with patch(URLOPEN, wraps=urlopen) as opened:
+        with patch(URLOPEN, autospec=True, side_effect=OpenerDirector.open) as opened:
             render_pdf(f'<img src="data:image/svg+xml;base64,{encoded}">')
 
-        [svg_request] = [call.args[0].full_url for call in opened.call_args_list]
+        [svg_request] = [call.args[1].full_url for call in opened.call_args_list]
         self.assertTrue(svg_request.startswith("data:image/svg+xml"))
 
     def test_an_embedded_image_is_shown(self):
