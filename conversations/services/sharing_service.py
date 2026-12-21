@@ -104,14 +104,11 @@ class ConversationSharingService:
             )
 
         with transaction.atomic():
-            is_cross_user = conversation.user != user
-            file_owner_id = conversation.user.id if is_cross_user else None
             fork_title = f"{FORK_TITLE_PREFIX}{conversation.title or DEFAULT_FORK_TITLE}"
 
             forked = conversation.clone(
                 user=user,
                 custom_title=fork_title,
-                file_owner_id=file_owner_id,
             )
 
         return forked

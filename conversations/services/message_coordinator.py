@@ -70,6 +70,7 @@ from conversations.services.message_helpers import (  # Database helpers; Learni
 from conversations.services.message_validation_service import MessageValidationService
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
+from conversations.services.turn_files import hold_to_readable_files
 from conversations.services.web_search_source_service import WebSearchSourceService
 from conversations.services.websocket_response_service import WebSocketResponseService
 from core.services.api_key_service import (
@@ -912,6 +913,9 @@ class MessageCoordinator:
                 message_data.get("web_search_enabled", False),
             )
             await self._drop_disabled_sources(message_data)
+            await database_sync_to_async(hold_to_readable_files)(
+                message_data, self.conversation
+            )
             # Build LLM query request using DTO builder
             # Note: mcp_server_ids are automatically extracted in the builder
             request = LLMQueryRequestBuilder.from_message_data(

@@ -5,6 +5,7 @@ from djangorestframework_camel_case.util import underscoreize
 from rest_framework import serializers
 
 from conversations.models import LLM
+from files.models import File
 from prompts.models import Prompt
 from workflows.constants import WorkflowRunStepStatus
 from workflows.handlers.utils import MetadataKey
@@ -171,7 +172,22 @@ class WorkflowSerializer(serializers.ModelSerializer):
 # ==========================================
 
 
-class StepNodeDataSerializer(serializers.ModelSerializer):
+class OwnedFilesMixin:
+    """Accepts only files of the workflow's owner, passed as ``context["owner"]``."""
+
+    owned_file_fields = ()
+
+    def get_fields(self):
+        fields = super().get_fields()
+        files = File.active_objects.filter(user=self.context["owner"])
+        for name in self.owned_file_fields:
+            fields[name].child_relation.queryset = files
+        return fields
+
+
+class StepNodeDataSerializer(OwnedFilesMixin, serializers.ModelSerializer):
+    owned_file_fields = ("content_files", "embedding_files")
+
     # Make fields explicitly optional for save operations
     prompt = serializers.PrimaryKeyRelatedField(
         queryset=Prompt.active_objects.all(), required=False, allow_null=True
@@ -259,8 +275,10 @@ class NotesNodeDataSerializer(serializers.ModelSerializer):
         fields = ["content"]
 
 
-class FileNodeDataSerializer(serializers.ModelSerializer):
+class FileNodeDataSerializer(OwnedFilesMixin, serializers.ModelSerializer):
     """Serializer for file node data — dedicated file retrieval."""
+
+    owned_file_fields = ("files",)
 
     class Meta:
         model = FileNodeData
@@ -537,7 +555,10 @@ class WorkflowNodeSerializer(serializers.ModelSerializer):
                 k: v for k, v in snake_case_data.items() if k in allowed_fields
             }
 
-            data_serializer = serializer_class(data=filtered_data)
+            data_serializer = serializer_class(
+                data=filtered_data,
+                context={"owner": validated_data["workflow"].user},
+            )
             if data_serializer.is_valid(raise_exception=True):
                 data_object = data_serializer.save()
 
@@ -570,14 +591,17 @@ class WorkflowNodeSerializer(serializers.ModelSerializer):
                 snake_case_data = underscoreize(data_dict)
 
                 # Filter incoming data to only allowed fields for the target serializer
-                allowed_fields = set(serializer_class().get_fields().keys())
+                allowed_fields = set(serializer_class.Meta.fields)
                 filtered_data = {
                     k: v for k, v in snake_case_data.items() if k in allowed_fields
                 }
 
                 # Update the existing data object
                 data_serializer = serializer_class(
-                    instance.data_object, data=filtered_data, partial=True
+                    instance.data_object,
+                    data=filtered_data,
+                    partial=True,
+                    context={"owner": instance.workflow.user},
                 )
                 if data_serializer.is_valid(raise_exception=True):
                     data_serializer.save()
