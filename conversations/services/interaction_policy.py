@@ -1,6 +1,9 @@
 """Interaction modes, enforced where tools run.
 
-- Manual: one tool step per reply; calls that change something ask first.
+- Manual: one action per reply, so nothing the AI finds decides what it does next.
+  Calls made together are one action; a web search or code run by the provider is
+  one too, and a look at saved tool results is none. Every call to a connected
+  service asks first.
 - Augmented: as many steps as the loop allows; the same calls ask first.
 - Automated: nothing asks. It grants no tool, data or spending permission.
 
@@ -19,6 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from channels.db import database_sync_to_async
 
 from conversations.constants import (
+    SEARCH_TOOL_RESULTS,
     TOOL_APPROVAL_POLL_SECONDS,
     TOOL_APPROVAL_TIMEOUT_SECONDS,
     ToolCallOrigin,
@@ -35,6 +39,18 @@ from mcp.services.mcp_tool_executor import mcp_tool_executor
 from users.constants import AuthSourceChoice, InteractionMode
 from users.models import User
 
+# The limits below would stop a second action anyway, but a model that plans for one
+# ends with an answer the user can act on instead of a refused call.
+MANUAL_OPENING_NOTE = (
+    "# One action per reply\n"
+    "The user guides this chat one action at a time. In this reply take only the "
+    "first action the request needs: a web search, a page read, a code run, or a "
+    "set of tool calls that do not depend on each other's results. Never let one "
+    "action's result lead to another action in the same reply. Then answer from "
+    "that result, say plainly what is not done yet, and name the next step so the "
+    "user can ask for it. This overrides any instruction to work through several "
+    "steps. If the request needs no tool, just answer."
+)
 MANUAL_STEP_NOTE = (
     "[Automatic note, not from the user] The user guides this chat one step at a "
     "time, so no further tool calls will run in this reply. Answer from the "
@@ -87,18 +103,21 @@ class _ModePolicy:
     async def _rules(self) -> InteractionRules:
         return await database_sync_to_async(rules_for)(self._conversation.pk)
 
+    async def opening_note(self) -> Optional[str]:
+        rules = await self._rules()
+        return MANUAL_OPENING_NOTE if rules.mode == InteractionMode.MANUAL else None
+
     async def stop_note(self) -> Optional[str]:
         rules = await self._rules()
         return MANUAL_STEP_NOTE if rules.mode == InteractionMode.MANUAL else None
 
-    async def _may_change_something(self, call: ProposedCall) -> bool:
-        # DARE's own tools read the user's sources or add an artifact to this
-        # chat; only a connected service can change something outside it.
-        if call.origin != ToolCallOrigin.MCP:
-            return False
-        return not await mcp_tool_executor.runs_without_approval(
-            self._user, call.server_slug, call.bare_name
-        )
+
+def _is_next_step(call: ProposedCall, rules: InteractionRules) -> bool:
+    return (
+        rules.mode == InteractionMode.MANUAL
+        and call.after_hosted_tool
+        and call.name != SEARCH_TOOL_RESULTS
+    )
 
 
 class ChatToolPolicy(_ModePolicy):
@@ -116,10 +135,12 @@ class ChatToolPolicy(_ModePolicy):
         self, call: ProposedCall, emitter: ToolEventEmitter
     ) -> Optional[ToolRefusal]:
         rules = await self._rules()
+        if _is_next_step(call, rules):
+            return ToolRefusal.NEXT_STEP
         if (
             rules.mode == InteractionMode.AUTOMATED
             or call.name in rules.approved_tools
-            or not await self._may_change_something(call)
+            or call.origin != ToolCallOrigin.MCP
         ):
             return None
         row = await self._open_request(call)
@@ -175,9 +196,13 @@ class EnsembleToolPolicy(_ModePolicy):
     async def review(
         self, call: ProposedCall, emitter: ToolEventEmitter
     ) -> Optional[ToolRefusal]:
-        if await self._may_change_something(call):
-            return ToolRefusal.NEEDS_SINGLE_MODEL
-        return None
+        if _is_next_step(call, await self._rules()):
+            return ToolRefusal.NEXT_STEP
+        if call.origin != ToolCallOrigin.MCP or await mcp_tool_executor.is_read_only(
+            self._user, call.server_slug, call.bare_name
+        ):
+            return None
+        return ToolRefusal.NEEDS_SINGLE_MODEL
 
 
 def _refusal(status: str) -> Optional[ToolRefusal]:

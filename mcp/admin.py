@@ -58,7 +58,7 @@ class MCPServerAdmin(admin.ModelAdmin):
                 "description": "Define what credentials users need to provide to connect.",
             },
         ),
-        ("Approval", {"fields": ("runs_without_approval",)}),
+        ("Panels and councils", {"fields": ("read_only",)}),
         ("Status", {"fields": ("is_active",)}),
         (
             "Timestamps",

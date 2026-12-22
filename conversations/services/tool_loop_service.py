@@ -32,11 +32,11 @@ import asyncio
 import logging
 import os
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import count
 from typing import Any, Dict, List, Optional
 
-from conversations.constants import MAX_TOOL_ROUNDS
+from conversations.constants import MAX_TOOL_ROUNDS, SEARCH_TOOL_RESULTS
 from conversations.services.message_helpers.usage_helpers import (
     UsageAccumulator,
     estimate_usage,
@@ -64,6 +64,9 @@ from core.services.tool_loop.events import ToolEventEmitter
 from dare_tools.services.retrieval_tool_executor import RetrievalScope
 
 logger = logging.getLogger(__name__)
+
+# Usage keys that show the provider ran a tool of its own during a round.
+HOSTED_TOOL_SIGNS = ("hosted_tool_ran", "web_search_sources", "provider_tool_calls")
 
 
 def _cancel_requested() -> bool:
@@ -93,6 +96,16 @@ class ToolLoopResult:
     error_response: Optional[Dict[str, Any]] = None
     # What the provider said when it failed; ``text`` ends with it too.
     provider_failure: Optional[str] = None
+
+
+def _with_system_note(
+    messages: List[Dict[str, Any]], note: str
+) -> List[Dict[str, Any]]:
+    """The prompt with ``note`` at the end of its system message."""
+    if messages and messages[0].get("role") == "system":
+        first, *rest = messages
+        return [{**first, "content": f"{first['content']}\n\n{note}"}, *rest]
+    return [{"role": "system", "content": note}, *messages]
 
 
 class ToolLoopService:
@@ -180,6 +193,8 @@ class ToolLoopService:
             logger.info("[journey] mid=%s cancelled during prepare", turn_key)
             return ToolLoopResult(cancelled=True)
         messages = list(prepared.messages)
+        if prepared.tools and (note := await binding.policy.opening_note()):
+            messages = _with_system_note(messages, note)
         logger.info(
             "[journey] mid=%s prepared: %d prompt turns, %d tools, regenerate=%s",
             turn_key,
@@ -221,6 +236,7 @@ class ToolLoopService:
         # recovery. ``round_index`` remains the logical tool round, so a
         # provider anomaly cannot consume the user's bounded tool budget.
         tools_open = True
+        hosted_tool_ran = False
         for stream_index in range(1, self.config.max_rounds + 3):
             round_index = stream_index - int(empty_stream_retried)
             if round_index > self.config.max_rounds + 1:
@@ -339,6 +355,9 @@ class ToolLoopService:
                             observed_usage.get("stop_reason") or round_stop_reason
                         )
                         usage.observe(round_index, observed_usage)
+                        hosted_tool_ran = hosted_tool_ran or any(
+                            event.usage.get(key) for key in HOSTED_TOOL_SIGNS
+                        )
                         if event.usage.get("web_search_sources"):
                             web_search_sources = event.usage["web_search_sources"]
                         sandbox_files.extend(event.usage.get("sandbox_files") or [])
@@ -478,7 +497,9 @@ class ToolLoopService:
             )
             try:
                 tool_results = await self.execution_service.execute_round(
-                    pending_calls, ctx, round_index
+                    pending_calls,
+                    replace(ctx, after_hosted_tool=hosted_tool_ran),
+                    round_index,
                 )
             except asyncio.CancelledError:
                 result.cancelled = True
@@ -508,7 +529,11 @@ class ToolLoopService:
                     result.tool_calls_made,
                 )
                 await emitter.rounds_capped(round_index)
-            elif stop_note := await binding.policy.stop_note():
+            # Looking something up in saved results is not a step for the user to guide.
+            elif (
+                hosted_tool_ran
+                or any(call.name != SEARCH_TOOL_RESULTS for call in pending_calls)
+            ) and (stop_note := await binding.policy.stop_note()):
                 tools_open = False
                 messages.append({"role": "user", "content": stop_note})
 

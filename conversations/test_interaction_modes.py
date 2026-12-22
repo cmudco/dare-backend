@@ -7,11 +7,17 @@ from asgiref.sync import sync_to_async
 from django.test import TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
-from conversations.constants import SenderType, ToolApprovalDecision, ToolCallStatus
+from conversations.constants import (
+    SEARCH_TOOL_RESULTS,
+    SenderType,
+    ToolApprovalDecision,
+    ToolCallStatus,
+)
 from conversations.models import Conversation, Message, MessageToolCall
 from conversations.namespaces.chat import ChatNamespace
 from conversations.services import generation_registry, interaction_policy
 from conversations.services.interaction_policy import (
+    MANUAL_OPENING_NOTE,
     MANUAL_STEP_NOTE,
     ChatToolPolicy,
     EnsembleToolPolicy,
@@ -80,9 +86,9 @@ class InteractionModeTests(TransactionTestCase):
         self.run_tool = executor.execute_tool_call = AsyncMock(
             return_value={"content": [{"type": "text", "text": "posted"}]}
         )
-        self.known_safe = patch.object(
+        self.read_only = patch.object(
             interaction_policy.mcp_tool_executor,
-            "runs_without_approval",
+            "is_read_only",
             AsyncMock(return_value=False),
         ).start()
         self.addCleanup(patch.stopall)
@@ -112,7 +118,7 @@ class InteractionModeTests(TransactionTestCase):
             llm=SimpleNamespace(),
             send_callback=send,
             billing_service=SimpleNamespace(
-                check_can_continue=AsyncMock(return_value=(True, None))
+                check_streaming_credit_usage=AsyncMock(return_value=(True, None))
             ),
             policy=policy or ChatToolPolicy(self.reply, self.chat, self.user),
         )
@@ -292,16 +298,20 @@ class InteractionModeTests(TransactionTestCase):
         await self.answer(ToolApprovalDecision.SKIP)
         await turn
 
-    async def test_automated_and_known_safe_tools_do_not_ask(self):
+    async def test_automated_does_not_ask(self):
         await sync_to_async(self.set_mode)(default=InteractionMode.AUTOMATED)
         await (await self.start())
         self.run_tool.assert_awaited_once()
-        self.known_safe.assert_not_awaited()
 
-        await sync_to_async(self.set_mode)(chat=InteractionMode.AUGMENTED)
-        self.known_safe.return_value = True
-        await (await self.start())
-        self.assertEqual(self.run_tool.await_count, 2)
+    async def test_the_mode_asks_even_for_a_read_only_tool(self):
+        self.read_only.return_value = True
+        for mode in (InteractionMode.MANUAL, InteractionMode.AUGMENTED):
+            with self.subTest(mode=mode):
+                await sync_to_async(self.set_mode)(chat=mode)
+                turn = await self.start()
+                await self.wait_for_card()
+                await self.stop(turn)
+        self.run_tool.assert_not_awaited()
 
     async def test_chat_mode_wins_over_the_default(self):
         await sync_to_async(self.set_mode)(
@@ -312,9 +322,60 @@ class InteractionModeTests(TransactionTestCase):
         await self.answer(ToolApprovalDecision.APPROVE)
         await turn
 
+        self.assertIn(MANUAL_OPENING_NOTE, self.llm.seen[0][0]["content"])
         # Manual: one step, then the model answers however much it wanted more.
         self.run_tool.assert_awaited_once()
         self.assertEqual(self.llm.seen[-1][-1]["content"], MANUAL_STEP_NOTE)
+
+    async def test_manual_does_not_count_a_look_at_saved_results(self):
+        class LookThenCall(_OneToolThenAnswer):
+            async def stream_round(self, prepared, messages, tools, **kwargs):
+                if not self.seen:
+                    self.seen.append(list(messages))
+                    yield LLMStreamEvent.tool_call_ready(
+                        ToolCallRequest(
+                            id="look",
+                            name=SEARCH_TOOL_RESULTS,
+                            arguments='{"query": "endpoint"}',
+                        )
+                    )
+                    return
+                async for event in super().stream_round(
+                    prepared, messages, tools, **kwargs
+                ):
+                    yield event
+
+        await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
+        turn = await self.start(LookThenCall(rounds=4))
+        await self.wait_for_card()
+        await sync_to_async(answer_tool_approval)(
+            self.chat, self.reply.id, "call-2", ToolApprovalDecision.APPROVE
+        )
+        await turn
+
+        self.run_tool.assert_awaited_once()
+        self.assertEqual(self.llm.seen[-1][-1]["content"], MANUAL_STEP_NOTE)
+
+    async def test_manual_stops_after_the_providers_own_search(self):
+        class SearchThenCall(_OneToolThenAnswer):
+            async def stream_round(self, *args, **kwargs):
+                if not self.seen:
+                    yield LLMStreamEvent.usage_frame({"hosted_tool_ran": True})
+                async for event in super().stream_round(*args, **kwargs):
+                    yield event
+
+        await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
+        await (await self.start(SearchThenCall()))
+
+        self.run_tool.assert_not_awaited()
+        self.assertFalse(self.card_shown.is_set())
+        self.assertEqual((await self.row()).error, str(ToolRefusal.NEXT_STEP.label))
+        self.assertEqual(self.llm.seen[-1][-1]["content"], MANUAL_STEP_NOTE)
+
+        await MessageToolCall.objects.all().adelete()
+        await sync_to_async(self.set_mode)(chat=InteractionMode.AUTOMATED)
+        await (await self.start(SearchThenCall()))
+        self.run_tool.assert_awaited_once()
 
     async def test_panel_only_runs_tools_known_to_change_nothing(self):
         panel = EnsembleToolPolicy(self.chat, self.user)
@@ -327,7 +388,7 @@ class InteractionModeTests(TransactionTestCase):
         self.run_tool.assert_not_awaited()
         self.assertEqual((await self.row()).status, ToolCallStatus.CANCELLED)
 
-        self.known_safe.return_value = True
+        self.read_only.return_value = True
         await (await self.start(policy=panel))
         self.run_tool.assert_awaited_once()
 

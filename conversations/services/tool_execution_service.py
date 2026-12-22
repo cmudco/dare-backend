@@ -111,6 +111,7 @@ class ToolExecutionContext:
     retrieval_scope: Optional[RetrievalScope] = None
     artifact_host: Optional[ArtifactHost] = None
     account_host: Optional[AccountHost] = None
+    after_hosted_tool: bool = False
 
 
 def _search_sessions(ctx: ToolExecutionContext, arguments: Dict) -> Dict:
@@ -180,6 +181,7 @@ class ToolExecutionService:
             bare_name=bare_tool_name,
             arguments=arguments,
             round_index=round_index,
+            after_hosted_tool=ctx.after_hosted_tool,
         )
         refusal = await ctx.policy.review(proposed, ctx.emitter)
         if refusal is not None:

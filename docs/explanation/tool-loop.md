@@ -79,17 +79,17 @@ Failure semantics: `ToolExecutionService` **never raises**. A failed call become
 
 The loop asks its host's **policy** (`core/services/tool_loop/policy.py`) two things: may this call run (`review`), and must tool use end after this round (`stop_note`). In a DARE chat the answer comes from the user's interaction mode: the chat's `interaction_mode`, else the owner's default.
 
-| Mode | Steps per reply | A connected service (MCP) that may change something |
+| Mode | Steps per reply | A connected service (MCP) |
 |---|---|---|
-| Manual | One round, then the model answers and the user decides | Asks first |
+| Manual | One action, then the model answers and the user decides. Calls made together are one action, and so is a web search or code run by the provider: calls that follow it in the same reply are refused. Inside that one search or run the provider may work several times, which DARE cannot pause. A search of saved tool results does not count | Asks first |
 | Augmented (default for new accounts) | Up to the round cap | Asks first |
 | Automated | Up to the round cap | Runs |
 
-- **What asks.** Only MCP tools. DARE's own tools read the user's sources or add an artifact to the chat. An MCP tool runs without asking when the server declares it `readOnlyHint: true`, when an admin set **Runs without approval** on the server, or when the user approved that tool for the chat (`Conversation.approved_tools`). Provider-run tools (web search, code sandbox) cannot be paused; the user turns them on per chat.
+- **What asks.** Only MCP tools. DARE's own tools read the user's sources or add an artifact to the chat. The mode alone decides, whatever the tool does; only a tool the user approved for the chat (`Conversation.approved_tools`) stops asking. Provider-run tools (web search, code sandbox) cannot be paused; the user turns them on per chat.
 - **Waiting.** `ChatToolPolicy` saves the call as a `MessageToolCall` with status `awaiting_confirmation` and polls that row. The card therefore survives a reload, and any worker can take the answer. An unanswered call is refused after 30 minutes; Stop refuses it at once.
 - **Refused calls** become `cancelled` results the model can read. They never reach the server.
 - **Switching** takes effect at the next step, because the mode is read at each decision. A card already on screen still needs its answer.
-- **Panel and council** run only tools known to change nothing, in every mode. Each model runs its own tools, so a change would happen once per model. Other calls are refused with a pointer to use a single model.
+- **Panel and council** run only tools known to change nothing, in every mode: the server declares the tool `readOnlyHint: true`, or an admin marked the server **Read only**. Each model runs its own tools, so a change would happen once per model. Other calls are refused with a pointer to use a single model.
 - **No card, no asking.** Workflows, Socratic Bots and public chats use `RunFreely`.
 - **Ask DARE** follows the open chat's mode, else the default: Manual only explains, Augmented proposes changes to apply, Automated applies them and leaves an Undo.
 
@@ -123,6 +123,11 @@ Two provider gotchas encoded in the converters (`core/services/llm_utils/provide
 2. **Gemini `FunctionCallingConfig` is `AUTO`, never `ANY`** — `ANY` forces a function call on *every* request, which inside a loop means the model can never produce a final text answer (it would spin until the round cap on every message).
 
 History replays the same way: `core/services/llm_helpers/history_helpers.py` reconstructs structured tool turns from persisted `MessageToolCall` rows (grouped by `round_index`), full-fidelity for the most recent `TOOL_HISTORY_MESSAGE_WINDOW` (6) assistant messages, compressed to a one-line `[used tools: …]` note beyond that.
+
+A result longer than `TOOL_RESULT_HISTORY_MAX_CHARS` (2,000) is not replayed. Later turns see a one-line note in its place, and the model finds any part of the full text (`MessageToolCall.model_text`) with the `search_tool_results` tool, which reads only the chat it runs in. Two things this depends on:
+
+- **No partial excerpt.** Shown the first part of a result, models retract the sound answer they gave when they had all of it.
+- **A stable tool list.** Providers cache the prompt from its start, and tools come first, so a chat with connected services or source search offers the tool from its first turn, and DARE tools are always sent in the same order.
 
 ## 5. The streaming layer: `LLMStreamEvent`
 

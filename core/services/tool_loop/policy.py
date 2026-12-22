@@ -19,6 +19,9 @@ class ToolRefusal(models.TextChoices):
     SKIPPED = "skipped", _("You skipped this step.")
     EXPIRED = "expired", _("Nobody approved this step in time.")
     STOPPED = "stopped", _("The answer was stopped before this step was approved.")
+    NEXT_STEP = "next_step", _(
+        "Manual mode does one action per reply. Ask for this next."
+    )
     NEEDS_SINGLE_MODEL = "needs_single_model", _(
         "Only a single model can do this; a panel or council would do it once "
         "per model."
@@ -43,6 +46,12 @@ REFUSAL_NOTES = {
         "call it again in this turn. Say it is still to be done and that they can "
         "ask for it again."
     ),
+    ToolRefusal.NEXT_STEP: (
+        "Not run: the user guides this chat one action at a time, and the web "
+        "search, page read or code run above was this reply's action. Answer from "
+        "what it returned, then say what the next step would be and let the user "
+        "decide."
+    ),
     ToolRefusal.NEEDS_SINGLE_MODEL: (
         "Not run: several models are answering together and each would do this "
         "again, so a panel or council may not change anything in a connected "
@@ -63,9 +72,14 @@ class ProposedCall:
     bare_name: str
     arguments: Dict[str, Any]
     round_index: int
+    # The provider ran a tool of its own (web search, code) earlier in the turn.
+    after_hosted_tool: bool = False
 
 
 class ToolLoopPolicy(Protocol):
+    async def opening_note(self) -> Optional[str]:
+        """Standing guidance for the turn, added to the system prompt."""
+
     async def stop_note(self) -> Optional[str]:
         """Asked after each tool round: a note for the model ends its tool use
         and makes it answer; None lets it carry on."""
@@ -78,6 +92,9 @@ class ToolLoopPolicy(Protocol):
 
 class RunFreely:
     """Hosts whose tools were chosen up front and that have nobody to ask."""
+
+    async def opening_note(self) -> Optional[str]:
+        return None
 
     async def stop_note(self) -> Optional[str]:
         return None
