@@ -89,7 +89,7 @@ The loop asks its host's **policy** (`core/services/tool_loop/policy.py`) two th
 - **Waiting.** `ChatToolPolicy` saves the call as a `MessageToolCall` with status `awaiting_confirmation` and polls that row. The card therefore survives a reload, and any worker can take the answer. An unanswered call is refused after 30 minutes; Stop refuses it at once.
 - **Refused calls** become `cancelled` results the model can read. They never reach the server.
 - **Switching** takes effect at the next step, because the mode is read at each decision. A card already on screen still needs its answer.
-- **Panel and council** cannot stop to ask, so a call that needs approval is refused with a pointer to use a single model.
+- **Panel and council** run only tools known to change nothing, in every mode. Each model runs its own tools, so a change would happen once per model. Other calls are refused with a pointer to use a single model.
 - **No card, no asking.** Workflows, Socratic Bots and public chats use `RunFreely`.
 - **Ask DARE** follows the open chat's mode, else the default: Manual only explains, Augmented proposes changes to apply, Automated applies them and leaves an Undo.
 

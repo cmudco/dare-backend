@@ -316,10 +316,20 @@ class InteractionModeTests(TransactionTestCase):
         self.run_tool.assert_awaited_once()
         self.assertEqual(self.llm.seen[-1][-1]["content"], MANUAL_STEP_NOTE)
 
-    async def test_panel_refuses_instead_of_waiting(self):
-        await (await self.start(policy=EnsembleToolPolicy(self.chat, self.user)))
+    async def test_panel_only_runs_tools_known_to_change_nothing(self):
+        panel = EnsembleToolPolicy(self.chat, self.user)
+        # Neither the mode nor an earlier approval lets several models repeat it.
+        await sync_to_async(self.set_mode)(chat=InteractionMode.AUTOMATED)
+        await Conversation.active_objects.filter(pk=self.chat.pk).aupdate(
+            approved_tools=[TOOL]
+        )
+        await (await self.start(policy=panel))
         self.run_tool.assert_not_awaited()
         self.assertEqual((await self.row()).status, ToolCallStatus.CANCELLED)
+
+        self.known_safe.return_value = True
+        await (await self.start(policy=panel))
+        self.run_tool.assert_awaited_once()
 
     def test_dead_turn_leaves_no_open_calls(self):
         for index, status in enumerate(

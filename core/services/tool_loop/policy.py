@@ -20,7 +20,8 @@ class ToolRefusal(models.TextChoices):
     EXPIRED = "expired", _("Nobody approved this step in time.")
     STOPPED = "stopped", _("The answer was stopped before this step was approved.")
     NEEDS_SINGLE_MODEL = "needs_single_model", _(
-        "Needs your approval, which a panel or council can't ask for."
+        "Only a single model can do this; a panel or council would do it once "
+        "per model."
     )
 
 
@@ -43,9 +44,10 @@ REFUSAL_NOTES = {
         "ask for it again."
     ),
     ToolRefusal.NEEDS_SINGLE_MODEL: (
-        "Not run: this call needs the user's approval, which cannot be given while "
-        "several models answer together. Say what you would have done so the user "
-        "can ask a single model to do it."
+        "Not run: several models are answering together and each would do this "
+        "again, so a panel or council may not change anything in a connected "
+        "service. Say what you would have done so the user can ask a single "
+        "model to do it."
     ),
 }
 

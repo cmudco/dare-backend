@@ -4,6 +4,10 @@
 - Augmented: as many steps as the loop allows; the same calls ask first.
 - Automated: nothing asks. It grants no tool, data or spending permission.
 
+A panel or council never changes anything in a connected service, whatever the
+mode: every model runs its own tools, so one request would be carried out once
+per model.
+
 The mode is read from the database at each decision, so switching it while an
 answer is running takes effect on the next step.
 """
@@ -87,13 +91,10 @@ class _ModePolicy:
         rules = await self._rules()
         return MANUAL_STEP_NOTE if rules.mode == InteractionMode.MANUAL else None
 
-    async def _needs_approval(self, call: ProposedCall) -> bool:
+    async def _may_change_something(self, call: ProposedCall) -> bool:
         # DARE's own tools read the user's sources or add an artifact to this
         # chat; only a connected service can change something outside it.
         if call.origin != ToolCallOrigin.MCP:
-            return False
-        rules = await self._rules()
-        if rules.mode == InteractionMode.AUTOMATED or call.name in rules.approved_tools:
             return False
         return not await mcp_tool_executor.runs_without_approval(
             self._user, call.server_slug, call.bare_name
@@ -114,7 +115,12 @@ class ChatToolPolicy(_ModePolicy):
     async def review(
         self, call: ProposedCall, emitter: ToolEventEmitter
     ) -> Optional[ToolRefusal]:
-        if not await self._needs_approval(call):
+        rules = await self._rules()
+        if (
+            rules.mode == InteractionMode.AUTOMATED
+            or call.name in rules.approved_tools
+            or not await self._may_change_something(call)
+        ):
             return None
         row = await self._open_request(call)
         await emitter.tool_call_awaiting_approval(
@@ -163,12 +169,13 @@ class ChatToolPolicy(_ModePolicy):
 
 
 class EnsembleToolPolicy(_ModePolicy):
-    """A panel or council: several models run at once, so none may stop to ask."""
+    """A panel or council: several models run at once, so none may stop to ask,
+    and a change let through would happen once per model."""
 
     async def review(
         self, call: ProposedCall, emitter: ToolEventEmitter
     ) -> Optional[ToolRefusal]:
-        if await self._needs_approval(call):
+        if await self._may_change_something(call):
             return ToolRefusal.NEEDS_SINGLE_MODEL
         return None
 
