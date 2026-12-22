@@ -71,6 +71,8 @@ class CustomUserDetailsSerializer(UserDetailsSerializer):
         ]
         read_only_fields = [
             "id",
+            "email",
+            "is_active",
             "auth_source",
             "platform_role",
             "billing_mode",
