@@ -1,21 +1,20 @@
 # Core Django
-Django~=5.1.6
-djangorestframework~=3.15.2
+Django~=5.2.20
+djangorestframework~=3.18.3
 asgiref~=3.8.1
 channels~=4.2.0
 channels-redis~=4.2.0
-# 5.12+ matches Engine.IO's disconnect-reason callback contract. Stay on the
-# 5.13 line to include the upstream disconnect race fixes without crossing the
-# 5.14 Redis manager wire-format change during a rolling deployment.
-python-socketio~=5.13.0
+# 5.14 changed how servers talk through Redis: restart every API process and worker
+# together when upgrading from an older version.
+python-socketio~=5.20
 uvicorn[standard]~=0.34.0
 # Serves STATIC_ROOT from the app process, so the admin works with DEBUG off.
 whitenoise~=6.12.0
 
 # Authentication
-dj-rest-auth~=7.0.1
-PyJWT<2.10.0
-django-allauth~=65.4.1
+dj-rest-auth~=7.2.0
+PyJWT~=2.15
+django-allauth~=65.23.2
 
 # Database (Optional, if using PostgreSQL)
 psycopg2-binary~=2.9.10
@@ -37,7 +36,7 @@ djangorestframework-camel-case~=1.4.2
 drf-spectacular~=0.28.0
 djangorestframework_simplejwt~=5.5.0
 
-requests~=2.32.3
+requests~=2.34
 httpx~=0.28.1
 
 # Document parsing
@@ -46,11 +45,11 @@ httpx~=0.28.1
 # layout model on top of the torch stack sentence-transformers already brings
 # in, so it is imported lazily and only ever reached in the RQ worker that
 # parses uploads — see core/services/document_parsers/__init__.py.
-docling~=2.117.0
+docling~=2.159
 # Independent native-text safety lane used to detect content Docling omitted.
 PyMuPDF~=1.28.0
-# PyPDF2 remains the compatibility fallback when PyMuPDF cannot read a PDF.
-PyPDF2~=3.0.1
+# pypdf remains the compatibility fallback when PyMuPDF cannot read a PDF.
+pypdf~=6.0
 # Renders a page region back to an image, so a picture the parser located can
 # be cropped out of the original on demand instead of being stored twice.
 pypdfium2~=5.12.1
@@ -62,7 +61,7 @@ python-pptx~=1.0.2
 pinecone~=6.0.1
 
 # OpenAI (also used by the memory writer + text-embedding-3-small)
-openai>=2.8.0
+openai~=2.14
 tiktoken~=0.8.0
 
 # Claude/Anthropic (0.75.0+ includes structured outputs beta)
@@ -84,21 +83,22 @@ redis==5.2.1
 pycryptodome==3.22.0
 
 
-# weaviate
-weaviate-client==4.14.1
+# Newer clients refuse the Weaviate 1.26 server in docker-compose.yml.
+weaviate-client~=4.16.10
 
 # Local cross-encoder reranker (Track A). Imported lazily when advanced retrieval
 # runs; pulls in torch transitively. The Docker image installs the CPU build (see Dockerfile).
 sentence-transformers~=5.6.0
 
-# Pinned so the resolver can't move it while satisfying gliner, sentence-transformers
-# and docling-ibm-models at once; all three accept this version.
-transformers==5.8.1
+# Docling cannot parse PDFs on a Mac's GPU with 5.9 to 5.15.
+transformers~=5.16
 
 # Zero-shot named entities for cross-document links; rides on the torch and
 # transformers stack the reranker already needs. sentencepiece and onnxruntime
 # below are its runtime dependencies.
-gliner==0.2.28
+gliner==0.2.30
+# 2.16 dropped torch.jit.script, which the entity model still needs.
+torch<2.16
 # Personalized PageRank for the knowledge graph walk; pagerank needs scipy.
 networkx==3.6.1
 scipy==1.18.0
@@ -117,8 +117,9 @@ openpyxl~=3.1.5
 xlrd~=2.0.1
 
 # Video processing (for frame extraction and audio transcription)
-opencv-python~=4.10.0
-Pillow~=11.1.0
+# The build RapidOCR (Docling) uses; opencv-python would overwrite the same cv2 files.
+opencv-python-headless~=5.1
+Pillow~=13.0
 ffmpeg-python~=0.2.0
 
 # Cross-conversation memory layer: pgvector column type on MemoryRecord

@@ -15,7 +15,7 @@ from dataclasses import replace
 from typing import List, Optional
 
 import sentry_sdk
-from PyPDF2.errors import PdfReadError
+from pypdf.errors import PdfReadError
 
 from core.services.document_parsers import (
     get_docling_unavailable_reason,
