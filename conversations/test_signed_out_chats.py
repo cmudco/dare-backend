@@ -48,9 +48,8 @@ class SignedOutChatTests(TransactionTestCase):
                 patch(f"{chat_module}.sio", AsyncMock()),
                 patch(f"{chat_module}.MessageCoordinator", return_value=AsyncMock()),
             ):
-                return async_to_sync(ChatNamespace()._connect_with_session)(
-                    "sid", {}, SESSION, chat.conversation_id
-                )
+                auth = {"sessionId": SESSION, "conversationId": chat.conversation_id}
+                return async_to_sync(ChatNamespace().on_connect)("sid", {}, auth)
 
         with_bot, without_bot = (
             Conversation.active_objects.create(
@@ -60,7 +59,7 @@ class SignedOutChatTests(TransactionTestCase):
         )
 
         self.assertTrue(connect(with_bot))
-        with self.assertRaises(ConnectionRefusedError):
+        with self.assertRaisesRegex(ConnectionRefusedError, "Not a public"):
             connect(without_bot)
 
     def test_a_turn_without_a_user_or_bot_gets_no_key(self):
