@@ -10,8 +10,9 @@ from asgiref.sync import sync_to_async
 
 from conversations.constants import (ARTIFACT_CONTENT_TYPES, ArtifactStatus,
                                      ArtifactType)
-from conversations.models import Artifact, Message
-from conversations.services.artifact_service import create_artifact
+from conversations.models import Artifact
+from conversations.services.artifact_service import (create_artifact,
+                                                     host_artifacts)
 from core.services.llm_utils.diagram_tool import json_to_mermaid
 from core.services.tool_loop.binding import ArtifactHost
 from dare_tools.services.registry import (execute_create_docx,
@@ -444,10 +445,10 @@ class ArtifactToolExecutor:
         try:
             # Get the parent artifact and create new version
             new_artifact = await self._update_artifact_version(
+                host=host,
                 artifact_id=artifact_id,
                 new_content=new_content,
                 new_title=new_title,
-                message=host.message,
             )
 
             # Emit artifact_updated event
@@ -478,53 +479,33 @@ class ArtifactToolExecutor:
     @sync_to_async
     def _update_artifact_version(
         self,
+        host: ArtifactHost,
         artifact_id: int,
         new_content: str,
         new_title: Optional[str],
-        message: Message,
     ) -> Artifact:
         """
-        Create a new version of an artifact with updated content.
+        Create a new version of one of the host's artifacts with updated content.
         Uses the existing create_new_version() method from the Artifact model.
         """
         # Get the parent artifact
-        parent_artifact = Artifact.active_objects.get(id=artifact_id)
+        parent_artifact = host_artifacts(host).get(id=artifact_id)
         
         # Create new version using the model's method
         new_artifact = parent_artifact.create_new_version()
 
         # Update with new content
         new_artifact.content = new_content
-        new_artifact.message = message
+        new_artifact.message = host.message
         new_artifact.status = ArtifactStatus.COMPLETED
         new_artifact.source_tool = 'update_artifact'
 
         if new_title:
             new_artifact.title = new_title
 
-        update_fields = [
+        new_artifact.save(update_fields=[
             'content', 'message', 'status', 'source_tool', 'title', 'updated_at'
-        ]
-
-        # create_new_version() copies `conversation` from the parent artifact,
-        # which may belong to a DIFFERENT conversation than the current edit
-        # (e.g. a copied/forked chat, or a stale artifact_id referencing another
-        # conversation). The detail endpoint scopes by conversation, so a version
-        # left in the parent's conversation would be unreachable from the chat
-        # where the edit happened -> 404. Bind the version to the current
-        # message's conversation so it stays reachable where it is shown.
-        if message and message.conversation_id != new_artifact.conversation_id:
-            logger.info(
-                "Rebinding new artifact version %s from conversation %s to %s "
-                "(edit happened in a different conversation than the parent artifact)",
-                new_artifact.id,
-                new_artifact.conversation_id,
-                message.conversation_id,
-            )
-            new_artifact.conversation = message.conversation
-            update_fields.append('conversation')
-
-        new_artifact.save(update_fields=update_fields)
+        ])
 
         return new_artifact
     
@@ -606,7 +587,7 @@ class ArtifactToolExecutor:
         try:
             # Get the artifact - but always use the LATEST version from its group
             # This ensures edits apply to current state, not stale versions
-            artifact = await self._get_latest_artifact_version(artifact_id)
+            artifact = await self._get_latest_artifact_version(host, artifact_id)
 
             if artifact is None:
                 return {'success': False, 'error': f'Artifact {artifact_id} not found'}
@@ -645,10 +626,10 @@ class ArtifactToolExecutor:
             # Create new version with updated content
             # Use artifact.id (the actual latest version) not artifact_id (what LLM passed)
             new_artifact = await self._update_artifact_version(
+                host=host,
                 artifact_id=artifact.id,
                 new_content=new_content,
                 new_title=None,  # Keep original title
-                message=host.message,
             )
 
             # Emit artifact_updated event with inline update type
@@ -684,47 +665,22 @@ class ArtifactToolExecutor:
             return {'success': False, 'error': str(e)}
 
     @sync_to_async
-    def _get_artifact_by_id(self, artifact_id: int) -> Optional[Artifact]:
-        """Fetch an artifact by ID.
+    def _get_latest_artifact_version(
+        self, host: ArtifactHost, artifact_id: int
+    ) -> Optional[Artifact]:
+        """The newest version of the host's artifact, or None if it has no such one.
 
-        Args:
-            artifact_id: The artifact's database ID
-
-        Returns:
-            Artifact instance or None if not found
+        The model may name an older version; edits apply to the current state.
         """
-        try:
-            return Artifact.active_objects.get(id=artifact_id)
-        except Artifact.DoesNotExist:
-            return None
-
-    @sync_to_async
-    def _get_latest_artifact_version(self, artifact_id: int) -> Optional[Artifact]:
-        """Fetch the LATEST version of an artifact from its group.
-
-        When the LLM references an artifact by ID, it might reference an older version.
-        This method finds the artifact group and returns its latest_version to ensure
-        edits are applied to the current state.
-
-        Args:
-            artifact_id: The artifact's database ID (may be any version in the group)
-
-        Returns:
-            The latest Artifact version from the group, or None if not found
-        """
-        try:
-            artifact = Artifact.active_objects.select_related(
-                'artifact_group__latest_version'
-            ).get(id=artifact_id)
-
-            # If the artifact has a group with a latest_version, use that
-            if artifact.artifact_group and artifact.artifact_group.latest_version:
-                return artifact.artifact_group.latest_version
-
-            # Fallback to the requested artifact if no group/latest
+        artifacts = host_artifacts(host)
+        artifact = artifacts.filter(id=artifact_id).first()
+        if artifact is None or artifact.artifact_group_id is None:
             return artifact
-        except Artifact.DoesNotExist:
-            return None
+        return (
+            artifacts.filter(artifact_group=artifact.artifact_group_id)
+            .order_by('-id')
+            .first()
+        )
 
     async def _emit_artifact_updated_inline(
         self,

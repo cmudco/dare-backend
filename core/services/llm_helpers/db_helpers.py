@@ -10,7 +10,7 @@ as parameters instead of accessing class instance state.
 
 import base64
 import logging
-from typing import Callable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 from channels.db import database_sync_to_async
 
@@ -24,19 +24,19 @@ logger = logging.getLogger(__name__)
 
 
 @database_sync_to_async
-def get_prompt(prompt_id: str = None) -> str:
-    """Fetches the prompt if the prompt_id is provided.
+def get_prompt(prompt_id: Optional[str], conversation: Optional[Conversation]) -> str:
+    """The text of a turn's saved prompt, or an empty string.
 
-    Args:
-        prompt_id: UUID of the prompt to fetch
-
-    Returns:
-        Prompt content string or empty string
+    A chat turn's id comes from the browser, so it only counts when it is the
+    prompt attached to that chat. A workflow step's id comes from the step.
     """
-    if prompt_id:
-        prompt = Prompt.active_objects.filter(id=prompt_id).first()
-        return prompt.content if prompt else ""
-    return ""
+    if not prompt_id:
+        return ""
+    prompts = Prompt.active_objects.filter(id=prompt_id)
+    if conversation is not None:
+        prompts = prompts.filter(conversations=conversation)
+    prompt = prompts.first()
+    return prompt.content if prompt else ""
 
 
 def save_library_snippet(message_obj, chunk) -> None:
@@ -113,13 +113,17 @@ def save_retrieval_trace(message_obj, payload) -> None:
 
 
 @database_sync_to_async
-def get_live_file_ids(file_ids) -> list:
-    """The ids among ``file_ids`` whose files are not deleted or disabled."""
-    if not file_ids:
-        return []
-    return list(
-        File.active_objects.filter(id__in=file_ids).values_list("id", flat=True)
-    )
+def get_live_file_ids_by_owner(
+    file_ids: Iterable[int], owner_ids: Iterable[Optional[int]]
+) -> Dict[int, List[int]]:
+    """The files not deleted or disabled, under each allowed owner who has some."""
+    by_owner: Dict[int, List[int]] = {}
+    files = File.active_objects.filter(
+        id__in=file_ids, user_id__in=[pk for pk in owner_ids if pk]
+    ).order_by("id")
+    for file_id, owner_id in files.values_list("id", "user_id"):
+        by_owner.setdefault(owner_id, []).append(file_id)
+    return by_owner
 
 
 @database_sync_to_async
@@ -182,11 +186,12 @@ def get_selected_file_names(
 
 
 @database_sync_to_async
-def get_audio_or_video_files(media_ids: list) -> list:
+def get_audio_or_video_files(media_ids: list, owner_ids: list) -> list:
     """Fetch audio/video File objects by IDs for transcription.
 
     Args:
         media_ids: List of media file IDs
+        owner_ids: Users whose files may be read; anyone else's are skipped
 
     Returns:
         List of File objects
@@ -194,16 +199,21 @@ def get_audio_or_video_files(media_ids: list) -> list:
     if not media_ids:
         return []
     return list(
-        File.active_objects.filter(id__in=media_ids, media_type__in=["audio", "video"])
+        File.active_objects.filter(
+            id__in=media_ids,
+            user_id__in=owner_ids,
+            media_type__in=["audio", "video"],
+        )
     )
 
 
 @database_sync_to_async
-def get_full_file_contents(file_ids: list, file_processor) -> list:
+def get_full_file_contents(file_ids: list, owner_ids: list, file_processor) -> list:
     """Read full content from files for the given file IDs.
 
     Args:
         file_ids: List of file IDs
+        owner_ids: Users whose files may be read; anyone else's are skipped
         file_processor: FileProcessor instance for reading file content
 
     Returns:
@@ -214,7 +224,7 @@ def get_full_file_contents(file_ids: list, file_processor) -> list:
         return []
 
     file_contents = []
-    files = File.active_objects.filter(id__in=file_ids)
+    files = File.active_objects.filter(id__in=file_ids, user_id__in=owner_ids)
     for file in files:
         try:
             content = file_processor.read_file_content(file)

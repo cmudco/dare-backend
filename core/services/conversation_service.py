@@ -5,10 +5,12 @@ from typing import Dict, Optional
 from channels.db import database_sync_to_async
 from djangorestframework_camel_case.util import camelize
 
+from assessments.services.lock import scope_to_running_assessment
 from conversations.api.serializers import MessageSerializer
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
 from conversations.services.message_query_service import messages_for_display
+from conversations.services.turn_files import conversation_files
 from core.constants import BackgroundTask
 from core.services.background_model_service import (
     BackgroundModelService,
@@ -16,7 +18,7 @@ from core.services.background_model_service import (
 )
 from core.services.billing_service import BillingService
 from core.services.dtos import LLMDescriptor
-from files.models import File, Tag
+from files.models import Tag
 from users.models import User
 
 logger = logging.getLogger(__name__)
@@ -76,16 +78,13 @@ class ConversationService:
         all_file_ids = list(set((file_ids or []) + (embedding_ids or [])))
 
         if all_file_ids:
-            # For forked conversations, allow files from both current user and original owner
+
             def _get_accessible_files():
-                allowed_user_ids = [conversation.user_id]
-                if conversation.file_owner_id:
-                    allowed_user_ids.append(conversation.file_owner_id)
                 # Ids only: a full row carries the file's whole parsed document.
                 return list(
-                    File.active_objects.filter(
-                        pk__in=all_file_ids, user_id__in=allowed_user_ids
-                    ).values_list("pk", flat=True)
+                    conversation_files(conversation)
+                    .filter(pk__in=all_file_ids)
+                    .values_list("pk", flat=True)
                 )
 
             files = await database_sync_to_async(_get_accessible_files)()
@@ -104,10 +103,13 @@ class ConversationService:
     async def get_conversation(
         self, conversation_id: str, user: "User"
     ) -> Optional[Conversation]:
-        """Retrieve a conversation by ID for the given user."""
+        """A conversation the user owns and may open right now."""
         return await database_sync_to_async(
-            lambda: Conversation.active_objects.filter(
-                conversation_id=conversation_id, user=user
+            lambda: scope_to_running_assessment(
+                Conversation.active_objects.filter(
+                    conversation_id=conversation_id, user=user
+                ),
+                user,
             ).first()
         )()
 
