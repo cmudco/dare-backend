@@ -398,6 +398,7 @@ class SnippetSerializer(serializers.ModelSerializer):
             "text",
             "similarity_score",
             "chunk_index",
+            "citation_tag",
             "vector_db_source",
         ]
         read_only_fields = [
@@ -408,6 +409,7 @@ class SnippetSerializer(serializers.ModelSerializer):
             "text",
             "similarity_score",
             "chunk_index",
+            "citation_tag",
             "vector_db_source",
         ]
 

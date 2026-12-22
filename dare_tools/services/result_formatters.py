@@ -9,6 +9,8 @@ this module renders the compact text the MODEL sees in its
 import json
 from typing import Any, Dict
 
+from core.services.rag.dtos import CITE_INSTRUCTION
+
 
 def format_dare_result_for_llm(tool_name: str, result: Dict[str, Any]) -> str:
     """Format a DARE tool result as text for the model's tool-result turn."""
@@ -48,10 +50,10 @@ def format_dare_result_for_llm(tool_name: str, result: Dict[str, Any]) -> str:
                 f'No relevant passages found for query "{query}". '
                 "The attached sources may not cover this topic."
             )
+        cite = f" {CITE_INSTRUCTION}." if result["cite"] else ""
         return (
-            f'Retrieved {len(blocks)} passages for query "{query}". '
-            "When you use a passage in your answer, cite it inline with "
-            "its [S#] tag:\n\n" + "\n\n".join(blocks)
+            f'Retrieved {len(blocks)} passages for query "{query}".{cite}\n\n'
+            + "\n\n".join(blocks)
         )
     elif tool_name == "search_platform_docs":
         blocks = result.get("blocks") or []
