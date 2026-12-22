@@ -21,7 +21,7 @@ from typing import List
 from xml.etree import ElementTree as ET
 
 import fitz
-import PyPDF2
+import pypdf
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +91,7 @@ def read_pdf(data: bytes) -> str:
     """Extract native PDF text as paragraph-like blocks.
 
     PyMuPDF's blocks preserve enough separation to compare native text with
-    Docling's structured elements. PyPDF2 remains the compatibility fallback
+    Docling's structured elements. pypdf remains the compatibility fallback
     for PDFs PyMuPDF cannot open.
     """
     try:
@@ -116,8 +116,8 @@ def read_pdf(data: bytes) -> str:
             if not signature or repeated[signature] < 2
         )
     except (RuntimeError, ValueError, TypeError) as error:
-        logger.warning("PyMuPDF extraction failed; using PyPDF2: %s", error)
-        reader = PyPDF2.PdfReader(io.BytesIO(data))
+        logger.warning("PyMuPDF extraction failed; using pypdf: %s", error)
+        reader = pypdf.PdfReader(io.BytesIO(data))
         return "\n\n".join(page.extract_text() or "" for page in reader.pages)
 
 
@@ -226,7 +226,7 @@ FLAT_TEXT_EXTENSIONS = frozenset(_READERS)
 
 # What the readers raise on a corrupt or mislabeled file.
 UNREADABLE_DOCUMENT_ERRORS = (
-    PyPDF2.errors.PdfReadError,
+    pypdf.errors.PdfReadError,
     zipfile.BadZipFile,
     ET.ParseError,
     KeyError,

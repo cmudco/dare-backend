@@ -1,7 +1,7 @@
 """
 Basic Document Parser
 
-Wraps the pre-Docling extraction path (PyPDF2, zipfile/ElementTree for DOCX,
+Wraps the pre-Docling extraction path (pypdf, zipfile/ElementTree for DOCX,
 openpyxl and xlrd for spreadsheets, encoding-sniffing for text) behind the
 ``BaseDocumentParser`` interface.
 

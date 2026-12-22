@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
-from PyPDF2.errors import PdfReadError
+from pypdf.errors import PdfReadError
 
 from core.services.document_parsers.basic_parser import BasicDocumentParser
 from core.services.document_parsing_service import DocumentParsingService
