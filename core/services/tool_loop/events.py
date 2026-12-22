@@ -6,8 +6,9 @@ covering the full lifecycle the FE renders:
 
     tool_call_pending        the model is writing the call (name known)
     tool_call_args_progress  arguments are streaming (throttled char count)
+    tool_call_awaiting_approval  the call waits for the user (final arguments)
     tool_call_executing      the tool is running (final arguments attached)
-    tool_call_result         completed or failed, with the typed result
+    tool_call_result         completed, failed or cancelled, with the typed result
     tool_rounds_capped       the loop hit its round cap
     context_trace            the turn's context-assembly trace
 
@@ -26,7 +27,7 @@ from typing import Any, Callable, Dict, Optional
 
 from djangorestframework_camel_case.util import camelize
 
-from conversations.constants import ToolCallOrigin
+from conversations.constants import ToolCallOrigin, ToolCallStatus
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,26 @@ class ToolEventEmitter:
                 "tool_call_id": tool_call_id,
                 "args_chars": args_chars,
             }
+        )
+
+    async def tool_call_awaiting_approval(
+        self,
+        tool_call_id: str,
+        tool_name: str,
+        server_slug: str,
+        origin: str,
+        round_index: int,
+        arguments: Dict[str, Any],
+    ) -> None:
+        await self._emit(
+            "tool_call_awaiting_approval",
+            tool_call_id,
+            tool_name,
+            server_slug,
+            origin,
+            round_index,
+            status=ToolCallStatus.AWAITING_CONFIRMATION,
+            arguments=arguments,
         )
 
     async def tool_call_executing(

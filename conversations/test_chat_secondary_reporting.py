@@ -7,6 +7,7 @@ import sentry_sdk
 from django.test import SimpleTestCase
 from sentry_sdk.integrations.logging import LoggingIntegration
 
+from conversations.constants import ToolCallStatus
 from conversations.namespaces.chat import ChatNamespace
 from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.tool_loop_binding import ChatToolLoopStore
@@ -101,7 +102,7 @@ class SecondaryFailureReportingTests(SimpleTestCase):
     async def test_tool_call_save_failure_includes_traceback(self):
         store = ChatToolLoopStore(SimpleNamespace(id=42))
         with patch(
-            "conversations.services.tool_loop_binding.MessageToolCall.objects.create",
+            "conversations.services.tool_loop_binding.MessageToolCall.objects.update_or_create",
             side_effect=RuntimeError("DB failure"),
         ):
             await store.save_tool_call(
@@ -110,7 +111,7 @@ class SecondaryFailureReportingTests(SimpleTestCase):
                 origin="mcp",
                 arguments={},
                 raw_result={},
-                is_error=False,
+                status=ToolCallStatus.COMPLETED,
                 error="",
                 round_index=1,
                 execution_time_ms=1,

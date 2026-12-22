@@ -16,6 +16,7 @@ from conversations.models import LLM, Conversation, Message
 from data_exports.constants import ExportScope
 from data_exports.services import export_service, restore_service
 from prompts.models import Prompt
+from users.constants import InteractionMode
 from workflows.models import Workflow, WorkflowEdge, WorkflowNode
 from workflows.models.nodes import StartNodeData, StepNodeData
 
@@ -50,6 +51,27 @@ class RoundTripTests(TestCase):
         restored = Conversation.active_objects.get(user=self.target)
         self.assertNotEqual(restored.conversation_id, original.conversation_id)
         self.assertTrue(restored.conversation_id)
+
+    def test_interaction_mode_of_the_account_and_of_each_chat_come_back(self):
+        self.source.interaction_mode = InteractionMode.MANUAL
+        self.source.save(update_fields=["interaction_mode"])
+        for title, mode in (("Own", InteractionMode.AUTOMATED), ("Default", None)):
+            Conversation.active_objects.create(
+                user=self.source, title=title, interaction_mode=mode
+            )
+
+        self._restore_into_target()
+
+        self.target.refresh_from_db()
+        self.assertEqual(self.target.interaction_mode, InteractionMode.MANUAL)
+        self.assertEqual(
+            dict(
+                Conversation.active_objects.filter(user=self.target).values_list(
+                    "title", "interaction_mode"
+                )
+            ),
+            {"Own": InteractionMode.AUTOMATED, "Default": None},
+        )
 
     def test_transcript_keeps_its_order_despite_auto_now_add(self):
         conversation = Conversation.active_objects.create(

@@ -22,6 +22,7 @@ from conversations.models import LLM
 from conversations.services.llm_filter_service import WalletMeta, _litellm_entry
 from core.services.reference_pricing import ReferenceRates
 from prompts.models import Prompt
+from users.constants import InteractionMode
 
 # Gateway models with registry output prices (USD per million tokens).
 GATEWAY_PRICES = {
@@ -87,6 +88,7 @@ class AgentBuilderTestCase(TestCase):
                 "actions": [{"type": "create_agent", "name": name, "agent": agent}],
             },
             self.user,
+            InteractionMode.AUGMENTED,
         )
 
     def post(self, proposal_id, verb, body=None):
@@ -99,7 +101,9 @@ class AgentBuilderTestCase(TestCase):
 
 class ListModelsTests(AgentBuilderTestCase):
     def test_chat_models_with_quality_balanced_and_budget_picks_first(self):
-        models = execute_account_tool(LIST_MY_MODELS, {}, self.user)["models"]
+        models = execute_account_tool(
+            LIST_MY_MODELS, {}, self.user, InteractionMode.AUGMENTED
+        )["models"]
 
         self.assertEqual(
             [(m["name"], m["recommended_as"]) for m in models[:3]],
@@ -118,7 +122,9 @@ class ListModelsTests(AgentBuilderTestCase):
 
     @override_settings(ASSISTANT_AGENT_MAX_OUTPUT_RATE=Decimal("5"))
     def test_a_lower_ceiling_drops_the_quality_pick(self):
-        models = execute_account_tool(LIST_MY_MODELS, {}, self.user)["models"]
+        models = execute_account_tool(
+            LIST_MY_MODELS, {}, self.user, InteractionMode.AUGMENTED
+        )["models"]
 
         roles = [m["recommended_as"] for m in models if m["recommended_as"]]
         self.assertEqual(roles, ["balanced", "budget"])
@@ -244,7 +250,9 @@ class PromptSuggestionTests(AgentBuilderTestCase):
         )
 
     def search(self, query):
-        return execute_account_tool(SEARCH_MY_PROMPTS, {"query": query}, self.user)
+        return execute_account_tool(
+            SEARCH_MY_PROMPTS, {"query": query}, self.user, InteractionMode.AUGMENTED
+        )
 
     def test_title_matches_rank_first_and_other_users_prompts_never_appear(self):
         prompts = self.search("A2 Parametric Span Grasshopper")["prompts"]
@@ -329,7 +337,9 @@ class DareWalletTests(TestCase):
             output_token_rate_per_million=Decimal("60"),
         )
 
-        models = execute_account_tool(LIST_MY_MODELS, {}, user)["models"]
+        models = execute_account_tool(
+            LIST_MY_MODELS, {}, user, InteractionMode.AUGMENTED
+        )["models"]
 
         self.assertEqual(
             [

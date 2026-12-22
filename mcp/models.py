@@ -126,6 +126,14 @@ class MCPServer(BaseModel):
         """,
     )
 
+    runs_without_approval = models.BooleanField(
+        default=False,
+        help_text=(
+            "No tool on this server changes anything outside the chat, so its tools "
+            "never ask for approval. Leave off unless that is certain."
+        ),
+    )
+
     # In-app setup guide (markdown)
     setup_guide = models.TextField(
         blank=True,

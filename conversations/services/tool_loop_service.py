@@ -201,6 +201,8 @@ class ToolLoopService:
             store=binding.store,
             retrieval_scope=retrieval_scope,
             artifact_host=binding.artifact_host,
+            account_host=binding.account_host,
+            policy=binding.policy,
         )
 
         result = ToolLoopResult()
@@ -500,6 +502,9 @@ class ToolLoopService:
                     result.tool_calls_made,
                 )
                 await emitter.rounds_capped(round_index)
+            elif stop_note := await binding.policy.stop_note():
+                tools_open = False
+                messages.append({"role": "user", "content": stop_note})
 
         token_usage = usage.totals() if usage.has_usage() else {}
         if web_search_sources:

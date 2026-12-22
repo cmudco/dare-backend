@@ -53,6 +53,11 @@ from conversations.services.ensemble_service import (
     ensemble_enabled_for,
 )
 from conversations.services.image_generation_service import ImageGenerationService
+from conversations.services.interaction_policy import (
+    ChatToolPolicy,
+    can_ask,
+    settle_open_calls,
+)
 from conversations.services.message_helpers import (  # Database helpers; Learning progress helpers; Billing helpers; Finalization helpers; Regeneration helpers
     build_generated_image_data,
     build_transcription_data,
@@ -85,6 +90,8 @@ from core.services.file_upload_service import FileUploadService
 from core.services.learning_progress_service import LearningProgressService
 from core.services.llm_service import LLMService
 from core.services.sb_client import SocraticBooksClient
+from core.services.tool_loop.events import ToolEventEmitter
+from core.services.tool_loop.policy import RunFreely, ToolLoopPolicy
 from dare_tools.services.retrieval_tool_executor import RetrievalScope
 from feature_flags.constants import ENABLE_RAG
 from feature_flags.services import is_flag_enabled_for_user
@@ -152,6 +159,7 @@ class MessageCoordinator:
         # inside the tool loop (the only phase that knows how to unwind).
         self._generation_tasks: Dict[int, asyncio.Task] = {}
         self._cancellable_message_ids: set = set()
+        self._recheck_task: Optional[asyncio.Task] = None
 
     async def send(self, data: Dict[str, Any]):
         """Send data through WebSocket if callback is available."""
@@ -828,15 +836,30 @@ class MessageCoordinator:
         ``generation_active``; one that died with its worker is saved as
         interrupted so it stops looking like an empty answer.
         """
+        live = await self._settle_dead_generations()
+        for message_id in live:
+            await self.send({"type": "generation_active", "messageId": message_id})
+        if live:
+            self._recheck_task = asyncio.create_task(self._recheck_generations())
+
+    async def _recheck_generations(self) -> None:
+        """A worker killed moments before still looks live until its key expires."""
+        await asyncio.sleep(generation_registry.LIVE_TTL_SECONDS)
+        await self._settle_dead_generations()
+
+    async def _settle_dead_generations(self) -> List[int]:
+        """Close what replies without a running turn left open; returns the live
+        ones."""
         replies = await self._recent_ai_replies()
         live = await generation_registry.live_ids(
             self.conversation.id, [reply.id for reply in replies]
         )
-        for reply in replies:
-            if reply.id in live:
-                await self.send({"type": "generation_active", "messageId": reply.id})
-            elif generation_registry.is_interrupted(reply.message, reply.has_files):
+        ended = [reply for reply in replies if reply.id not in live]
+        await self._settle_open_calls([reply.id for reply in ended])
+        for reply in ended:
+            if generation_registry.is_interrupted(reply.message, reply.has_files):
                 await self._mark_interrupted(reply)
+        return sorted(live)
 
     @database_sync_to_async
     def _recent_ai_replies(self) -> List[Message]:
@@ -852,6 +875,20 @@ class MessageCoordinator:
             )
             .order_by("-id")[:RECENT_REPLIES_CHECKED]
         )
+
+    async def _settle_open_calls(self, message_ids: List[int]) -> None:
+        for call in await database_sync_to_async(settle_open_calls)(message_ids):
+            await ToolEventEmitter(
+                self.send, {"message_id": call.message_id}
+            ).tool_call_result(
+                call.tool_call_id,
+                call.tool_name,
+                call.server_slug,
+                call.origin,
+                call.round_index,
+                status=call.status,
+                error=call.error,
+            )
 
     async def _mark_interrupted(self, reply: Message) -> None:
         updated = await database_sync_to_async(
@@ -950,6 +987,7 @@ class MessageCoordinator:
                 llm=llm,
                 send_callback=self.send,
                 billing_service=self.billing_service,
+                policy=self._tool_policy(message_obj),
                 regenerate=regenerate,
             )
             ensemble = message_data.get("ensemble")
@@ -979,6 +1017,7 @@ class MessageCoordinator:
                     )
             finally:
                 self._cancellable_message_ids.discard(message_obj.id)
+                await self._settle_open_calls([message_obj.id])
 
             if result.cancelled:
                 # The loop swallowed the CancelledError; clear the task's
@@ -1097,6 +1136,11 @@ class MessageCoordinator:
                 regenerate=regenerate,
             )
             await self.send_error(ErrorCode.STREAM_ERROR, ErrorMessage.STREAM_ERROR)
+
+    def _tool_policy(self, message_obj: Message) -> ToolLoopPolicy:
+        if can_ask(self.user, self.platform):
+            return ChatToolPolicy(message_obj, self.conversation, self.user)
+        return RunFreely()
 
     async def _stream_media_response(
         self,

@@ -25,8 +25,10 @@ PAGES = {
         Page(
             "conversation",
             "Chat",
-            "Chat with AI models; attach files, prompts, tools, web search and "
-            "pick the model and retrieval (RAG) mode per message.",
+            "Chat with AI models; attach files, folders, knowledge graphs, prompts, "
+            "tools and connected services, pick the model (or a panel or council of "
+            "models), and choose how much the AI does on its own: Manual, "
+            "Augmented or Automated.",
         ),
         Page(
             "dashboard",
@@ -42,9 +44,16 @@ PAGES = {
         ),
         Page(
             "files",
-            "Files",
+            "Sources",
             "The user's document library: upload, tag, organise into folders, "
             "and watch ingestion (parsing and indexing) status.",
+        ),
+        Page(
+            "knowledge_graphs",
+            "Knowledge graphs",
+            "Graphs of the people, places and ideas in chosen documents and how "
+            "they connect. Relationships are read only after the user approves "
+            "the cost; a chat uses a graph once it is picked as a source.",
         ),
         Page(
             "prompts",
@@ -77,13 +86,14 @@ PAGES = {
             "settings",
             "Settings",
             "Tabs for Account (details, avatar, password), Appearance, Chat "
-            "(conversation defaults, API keys), Memory, Integrations and Data "
-            "(export or delete the account).",
+            "(default interaction mode, message size, API keys), Background "
+            "models, Memory, Integrations and Data (export or delete the account).",
         ),
         Page(
             "help",
             "Help",
-            "The model catalogue by tier and capability, plus learning modules.",
+            "The user manual, the model catalogue by tier and capability, and "
+            "learning modules.",
         ),
         Page(
             "mcp",
@@ -115,20 +125,22 @@ _ROUTES: Tuple[Tuple[re.Pattern, str], ...] = tuple(
     for pattern, key in (
         (r"^/conversation(?:/(?P<conversation_id>[\w-]+))?/?$", "conversation"),
         (r"^/projects(?:/(?P<project_id>\d+))?/?$", "projects"),
-        (r"^/workflows/(?:create|\d+/edit)/?$", "workflow_builder"),
+        (r"^/knowledge-graphs(?:/(?P<graph_id>\d+))?/?$", "knowledge_graphs"),
+        (
+            r"^/workflows/(?:create|(?P<workflow_id>\d+)/edit)/?$",
+            "workflow_builder",
+        ),
         (r"^/workflows/?$", "workflows"),
         (r"^/research(?:/.*)?$", "research"),
         (r"^/settings/integrations(?:/.*)?$", "mcp"),
         (r"^/settings/memory/?$", "memory"),
-        (r"^/settings(?:/(?:appearance|chat|data))?/?$", "settings"),
+        (r"^/settings(?:/(?:appearance|chat|background-models|data))?/?$", "settings"),
         (r"^/templates(?:/prompts)?/?$", "prompts"),
         (r"^/templates/agents/?$", "agents"),
         (r"^/billing/?$", "billing"),
         (r"^/(groups|group-wallet)/?$", "group_wallet"),
-        (
-            r"^/(?P<page>dashboard|files|help|onboarding)/?$",
-            "",
-        ),
+        (r"^/help(?:/user-guide(?:/.*)?)?/?$", "help"),
+        (r"^/(?P<page>dashboard|files|onboarding)/?$", ""),
     )
 )
 
@@ -139,6 +151,8 @@ class PageContext:
     page: Page
     conversation_id: Optional[str] = None
     project_id: Optional[int] = None
+    graph_id: Optional[int] = None
+    workflow_id: Optional[int] = None
 
 
 def resolve_page_context(path: str) -> PageContext:
@@ -148,12 +162,15 @@ def resolve_page_context(path: str) -> PageContext:
         if not match:
             continue
         groups = match.groupdict()
-        project_id = groups.get("project_id")
         return PageContext(
             path=path,
             page=PAGES[key or groups["page"]],
             conversation_id=groups.get("conversation_id"),
-            project_id=int(project_id) if project_id else None,
+            **{
+                field: int(groups[field])
+                for field in ("project_id", "graph_id", "workflow_id")
+                if groups.get(field)
+            },
         )
     return PageContext(path=path, page=PAGES["other"])
 
@@ -177,5 +194,15 @@ def describe_page_context(context: PageContext) -> str:
         lines.append(
             f"The open project's id is {context.project_id}; call get_project "
             "with it when the question is about this project."
+        )
+    if context.graph_id:
+        lines.append(
+            f"The open knowledge graph's id is {context.graph_id}; find it in "
+            "list_my_graphs when the question is about this graph."
+        )
+    if context.workflow_id:
+        lines.append(
+            f"The open workflow's id is {context.workflow_id}; find it in "
+            "list_my_workflows when the question is about this workflow."
         )
     return "\n".join(lines)

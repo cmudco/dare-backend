@@ -6,7 +6,14 @@ from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase
 from django.utils import timezone
 
+from conversations.constants import ToolCallStatus
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
+from core.services.tool_loop.policy import RunFreely
+
+
+def _saved_row(tool_call_model):
+    kwargs = tool_call_model.objects.update_or_create.call_args.kwargs
+    return {**kwargs, **kwargs["defaults"]}
 
 
 class ChatToolLoopBindingTests(SimpleTestCase):
@@ -24,6 +31,7 @@ class ChatToolLoopBindingTests(SimpleTestCase):
             llm=SimpleNamespace(),
             send_callback=send,
             billing_service=None,
+            policy=RunFreely(),
         )
 
     def test_correlation_and_turn_key_identify_the_message(self):
@@ -41,13 +49,13 @@ class ChatToolLoopBindingTests(SimpleTestCase):
                 origin="dare",
                 arguments={"query": "pensions"},
                 raw_result={"success": True, "snippets": 3},
-                is_error=False,
+                status=ToolCallStatus.COMPLETED,
                 error="",
                 round_index=2,
                 execution_time_ms=17,
             )
 
-        kwargs = tool_call_model.objects.create.call_args.kwargs
+        kwargs = _saved_row(tool_call_model)
         self.assertIs(kwargs["message"], self.message)
         self.assertEqual(kwargs["tool_call_id"], "call-1")
         self.assertEqual(kwargs["tool_name"], "search_documents")
@@ -67,13 +75,13 @@ class ChatToolLoopBindingTests(SimpleTestCase):
                 origin="mcp",
                 arguments={},
                 raw_result={"isError": True},
-                is_error=True,
+                status=ToolCallStatus.FAILED,
                 error="boom",
                 round_index=1,
                 execution_time_ms=3,
             )
 
-        kwargs = tool_call_model.objects.create.call_args.kwargs
+        kwargs = _saved_row(tool_call_model)
         self.assertEqual(kwargs["status"], "failed")
         self.assertEqual(kwargs["error"], "boom")
         self.assertIsNone(kwargs["result"])
@@ -94,6 +102,7 @@ class ChatToolLoopBindingTests(SimpleTestCase):
             llm=SimpleNamespace(),
             send_callback=self.binding.send_callback,
             billing_service=None,
+            policy=RunFreely(),
         )
 
         async_to_sync(binding.store.save_context_trace)({"stages": [{"name": "rag"}]})

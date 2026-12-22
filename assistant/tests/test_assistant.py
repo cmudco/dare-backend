@@ -1,5 +1,8 @@
 """Platform assistant: threads, tenant isolation, budget, docs scope, turn wiring."""
 
+import asyncio
+import threading
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from asgiref.sync import async_to_sync
@@ -24,17 +27,27 @@ from assistant.models import (
     AssistantThread,
 )
 from assistant.services.account_tools import execute_account_tool
+from assistant.services.proposal_service import undo_actions
 from assistant.services.thread_service import (
     AssistantLimitReached,
     begin_turn,
     knowledge_scope,
 )
 from assistant.services.turn_service import AssistantTurnService
+from conversations.constants import ToolCallStatus
 from conversations.models import LLM, Conversation
+from conversations.services.interaction_policy import assistant_mode
+from conversations.services.tool_execution_service import ToolExecutionService
 from conversations.services.tool_loop_service import ToolLoopResult
+from core.services.dtos import ToolCallRequest
+from core.services.tool_loop.binding import AccountHost
+from core.services.tool_loop.policy import RunFreely
 from files.constants import FileStatus
 from files.models import File, Folder, Tag
 from projects.models import PersonalProject
+from users.constants import InteractionMode
+
+User = get_user_model()
 
 THREAD_URL = "/api/assistant/thread/"
 NEW_THREAD_URL = "/api/assistant/thread/new/"
@@ -77,6 +90,11 @@ class PageContextTests(TestCase):
         self.assertEqual(resolve_page_context("/dashboard").page.key, "dashboard")
         self.assertEqual(
             resolve_page_context("/workflows/7/edit").page.key, "workflow_builder"
+        )
+        graph = resolve_page_context("/knowledge-graphs/9")
+        self.assertEqual((graph.page.key, graph.graph_id), ("knowledge_graphs", 9))
+        self.assertEqual(
+            resolve_page_context("/help/user-guide/projects").page.key, "help"
         )
 
     def test_unknown_route_is_other_without_ids(self):
@@ -198,11 +216,17 @@ class AccountToolTests(AssistantTestCase):
         mine = Conversation.active_objects.create(user=self.user, title="Mine")
         theirs = Conversation.active_objects.create(user=self.other, title="Theirs")
         found = execute_account_tool(
-            GET_CONVERSATION, {"conversation_id": mine.conversation_id}, self.user
+            GET_CONVERSATION,
+            {"conversation_id": mine.conversation_id},
+            self.user,
+            InteractionMode.AUGMENTED,
         )
         self.assertEqual(found["title"], "Mine")
         hidden = execute_account_tool(
-            GET_CONVERSATION, {"conversation_id": theirs.conversation_id}, self.user
+            GET_CONVERSATION,
+            {"conversation_id": theirs.conversation_id},
+            self.user,
+            InteractionMode.AUGMENTED,
         )
         self.assertFalse(hidden["success"])
 
@@ -210,15 +234,21 @@ class AccountToolTests(AssistantTestCase):
         mine = PersonalProject.active_objects.create(user=self.user, name="Grant")
         theirs = PersonalProject.active_objects.create(user=self.other, name="Secret")
         self.assertEqual(
-            execute_account_tool(GET_PROJECT, {"project_id": mine.id}, self.user)[
-                "name"
-            ],
+            execute_account_tool(
+                GET_PROJECT,
+                {"project_id": mine.id},
+                self.user,
+                InteractionMode.AUGMENTED,
+            )["name"],
             "Grant",
         )
         self.assertFalse(
-            execute_account_tool(GET_PROJECT, {"project_id": theirs.id}, self.user)[
-                "success"
-            ]
+            execute_account_tool(
+                GET_PROJECT,
+                {"project_id": theirs.id},
+                self.user,
+                InteractionMode.AUGMENTED,
+            )["success"]
         )
 
 
@@ -275,7 +305,10 @@ class AssistantProposalTests(AssistantTestCase):
 
     def propose(self, actions, user=None):
         return execute_account_tool(
-            PROPOSE_CHANGES, {"summary": "Tidy", "actions": actions}, user or self.user
+            PROPOSE_CHANGES,
+            {"summary": "Tidy", "actions": actions},
+            user or self.user,
+            InteractionMode.AUGMENTED,
         )
 
     def post(self, proposal_id, verb, action_ids=None):
@@ -451,3 +484,106 @@ class AssistantProposalTests(AssistantTestCase):
         )
         self.assertIn("is taken", result["error"])
         self.assertFalse(paper.tags.exists())
+
+
+class AssistantModeTests(AssistantTestCase):
+    """What a plan of changes becomes in each interaction mode."""
+
+    PLAN = {
+        "summary": "Set up",
+        "actions": [{"type": "create_project", "name": "Thesis"}],
+    }
+
+    def set_default(self, mode):
+        User.objects.filter(pk=self.user.pk).update(interaction_mode=mode)
+
+    def propose(self, mode):
+        return execute_account_tool(PROPOSE_CHANGES, self.PLAN, self.user, mode)
+
+    def test_plan_is_refused_proposed_or_applied(self):
+        self.assertFalse(self.propose(InteractionMode.MANUAL)["success"])
+        self.assertFalse(AssistantProposal.objects.exists())
+
+        self.assertTrue(self.propose(InteractionMode.AUGMENTED)["success"])
+        self.assertFalse(PersonalProject.active_objects.filter(user=self.user).exists())
+
+        result = self.propose(InteractionMode.AUTOMATED)
+        self.assertTrue(result["applied"])
+        self.assertTrue(
+            PersonalProject.active_objects.filter(
+                user=self.user, name="Thesis"
+            ).exists()
+        )
+        undo_actions(self.user, result["proposal_id"])
+        self.assertFalse(
+            PersonalProject.active_objects.filter(
+                user=self.user, name="Thesis"
+            ).exists()
+        )
+
+    def test_mode_follows_the_open_chat_then_the_default(self):
+        self.set_default(InteractionMode.AUTOMATED)
+        mine = Conversation.active_objects.create(
+            user=self.user, interaction_mode=InteractionMode.MANUAL
+        )
+        theirs = Conversation.active_objects.create(
+            user=self.other, interaction_mode=InteractionMode.MANUAL
+        )
+        self.assertEqual(
+            assistant_mode(self.user, mine.conversation_id), InteractionMode.MANUAL
+        )
+        for conversation_id in (theirs.conversation_id, None):
+            self.assertEqual(
+                assistant_mode(self.user, conversation_id), InteractionMode.AUTOMATED
+            )
+
+    def test_manual_turn_cannot_reach_the_changing_tool(self):
+        self.set_default(InteractionMode.MANUAL)
+        service = AssistantTurnService()
+        service.tool_loop.run = AsyncMock(return_value=ToolLoopResult(text="Do this."))
+        turn = begin_turn(self.user, "Make a project", "/projects")
+        async_to_sync(service.complete)(turn, self.user, "/projects", AsyncMock())
+        request, binding, _scope = service.tool_loop.run.call_args.args
+        self.assertNotIn(PROPOSE_CHANGES, request.dare_tool_slugs)
+        self.assertEqual(binding.account_host.mode, InteractionMode.MANUAL)
+
+    async def test_stop_waits_for_a_change_that_has_started(self):
+        started, release = threading.Event(), threading.Event()
+
+        def apply_plan(*_):
+            started.set()
+            release.wait(5)
+            return {"success": True, "applied": True, "proposal_id": 1, "actions": 1}
+
+        ctx = SimpleNamespace(
+            user=self.user,
+            policy=RunFreely(),
+            account_host=AccountHost(mode=InteractionMode.AUTOMATED),
+            emitter=AsyncMock(),
+            store=AsyncMock(turn_key="reply"),
+            message=None,
+            conversation=None,
+        )
+        call = ToolCallRequest(id="c1", name=PROPOSE_CHANGES, arguments="{}")
+        with patch(
+            "conversations.services.tool_execution_service.execute_account_tool",
+            apply_plan,
+        ), patch.object(ToolExecutionService, "_save_dare_execution", AsyncMock()):
+            turn = asyncio.create_task(
+                ToolExecutionService().execute_round([call], ctx, 1)
+            )
+            while not started.is_set():
+                await asyncio.sleep(0)
+            # Pressed twice, as when Stop is followed by closing the tab.
+            turn.cancel()
+            await asyncio.sleep(0)
+            turn.cancel()
+            await asyncio.sleep(0)
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await turn
+
+        # Recorded with its result, so the reply links the plan and its Undo.
+        saved = ctx.store.save_tool_call.await_args.kwargs
+        self.assertEqual(saved["status"], ToolCallStatus.COMPLETED)
+        self.assertEqual(saved["raw_result"]["proposal_id"], 1)

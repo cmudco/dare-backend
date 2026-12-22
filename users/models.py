@@ -10,7 +10,7 @@ from core.fields import EncryptedCharField
 from syftbox.mixins import SyftBoxTokenMixin
 from core.storage.constants import StorageBackendChoice
 from users.managers import UserManager
-from users.constants import VectorDBChoice, AuthSourceChoice, RoleChoice, AccessCodeProvisionerChoice
+from users.constants import VectorDBChoice, AuthSourceChoice, InteractionMode, RoleChoice, AccessCodeProvisionerChoice
 from prompts.models import Prompt
 from api_keys.constants import BillingModeChoice
 from users.access_request_models import (  # noqa: F401
@@ -219,6 +219,13 @@ class User(SyftBoxTokenMixin, AbstractUser, IsDeletedMixin):
         default="",
         verbose_name=_("Background Model"),
         help_text=_("Model for titles, summaries, memory extraction and retrieval query analysis; empty means the platform default.")
+    )
+    interaction_mode = models.CharField(
+        max_length=20,
+        choices=InteractionMode.choices,
+        default=InteractionMode.AUGMENTED,
+        verbose_name=_("AI Interaction Mode"),
+        help_text=_("How much the AI may do on its own; a chat can override it.")
     )
     # Additional fields sourced from onboarding form
     role = models.TextField(

@@ -12,12 +12,17 @@ from assistant.domain.tool_schemas import (
     get_account_overview_schema,
     get_conversation_schema,
     get_project_schema,
+    get_usage_breakdown_schema,
+    list_my_connections_schema,
     list_my_conversations_schema,
     list_my_files_schema,
+    list_my_graphs_schema,
     list_my_models_schema,
     list_my_projects_schema,
-    search_my_prompts_schema,
+    list_my_research_schema,
+    list_my_workflows_schema,
     propose_changes_schema,
+    search_my_prompts_schema,
     search_platform_docs_schema,
     start_page_tour_schema,
 )
@@ -1001,6 +1006,21 @@ class DareToolRegistry:
         ),
         "search_my_prompts": _assistant_tool(
             "search_my_prompts", "Search My Prompts", search_my_prompts_schema
+        ),
+        "list_my_graphs": _assistant_tool(
+            "list_my_graphs", "List My Graphs", list_my_graphs_schema
+        ),
+        "list_my_workflows": _assistant_tool(
+            "list_my_workflows", "List My Workflows", list_my_workflows_schema
+        ),
+        "list_my_research": _assistant_tool(
+            "list_my_research", "List My Research", list_my_research_schema
+        ),
+        "list_my_connections": _assistant_tool(
+            "list_my_connections", "List My Connections", list_my_connections_schema
+        ),
+        "get_usage_breakdown": _assistant_tool(
+            "get_usage_breakdown", "Usage Breakdown", get_usage_breakdown_schema
         ),
         "propose_changes": _assistant_tool(
             "propose_changes", "Propose Changes", propose_changes_schema

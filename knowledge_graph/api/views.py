@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from rq.exceptions import NoSuchJobError
 from rq.job import Job, JobStatus
 
-from conversations.services.source_groups import drop_graph_from_chats
+from conversations.services.source_groups import remove_graph_from_chats
 from core.services.rag import build_pipeline
 from core.services.rag.dtos import RetrievalRequest
 from feature_flags.permissions import IsRagEnabled
@@ -132,7 +132,7 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
     def destroy(self, request, pk=None):
         graph = self._graph(pk)
         with transaction.atomic():
-            drop_graph_from_chats(request.user, graph.pk)
+            remove_graph_from_chats(request.user, graph.pk)
             graph.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 

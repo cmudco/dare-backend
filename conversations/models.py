@@ -11,6 +11,7 @@ from assessments.services.lock import catalog_group
 from common.managers import ActiveObjectsManager
 from common.models import BaseModel, TimeStampMixin
 from core.fields import EncryptedCharField
+from users.constants import InteractionMode
 
 from .constants import (
     DEFAULT_MAX_INPUT_TOKENS,
@@ -677,6 +678,19 @@ class Conversation(BaseModel):
         null=True, blank=True, help_text="Timestamp when feedback prompt was last shown"
     )
 
+    interaction_mode = models.CharField(
+        max_length=20,
+        choices=InteractionMode.choices,
+        null=True,
+        blank=True,
+        help_text="How much the AI may do on its own in this chat. Null uses the owner's default.",
+    )
+    approved_tools = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Tool names the owner approved for the rest of this chat.",
+    )
+
     # MCP Server integration
     selected_mcp_servers = models.ManyToManyField(
         "mcp.MCPServer",
@@ -821,6 +835,10 @@ class Conversation(BaseModel):
                 prompt=self.prompt,
                 # A fork belongs to another user, who cannot see this project.
                 project=self.project if user in (None, self.user) else None,
+                # Someone else's fork follows their own default.
+                interaction_mode=(
+                    self.interaction_mode if user in (None, self.user) else None
+                ),
                 sort_order=self.sort_order,
                 selected_agent=self.selected_agent,
                 # Copy file/embedding selections for forked conversations

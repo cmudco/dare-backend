@@ -46,6 +46,7 @@ _CONVERSATION_SETTINGS = (
     "audio_transcription_enabled",
     "artifacts_enabled",
     "memory_enabled",
+    "interaction_mode",
     "sort_order",
     "learning_metadata",
 )
@@ -67,6 +68,7 @@ _PROFILE_FIELDS = (
     "country",
     "chunk_size",
     "overlap_size",
+    "interaction_mode",
     "role",
     "industry",
     "purpose",

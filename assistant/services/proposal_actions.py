@@ -12,10 +12,15 @@ from django.db.models import Q
 
 from assistant.constants import ProposalActionType as Type
 from assistant.services.agent_builder import create_agent, remove_agent
-from conversations.constants import ConversationSource
+from conversations.constants import ConversationSource, RagMode
 from conversations.models import Conversation
+from conversations.services.source_groups import (
+    add_graph_to_chats,
+    remove_graph_from_chats,
+)
 from files.models import File, Folder, Tag
 from files.services.trash_service import move_to_trash, restore_files
+from knowledge_graph.models import KnowledgeGraph
 from projects.models import PersonalProject
 from projects.services.project_service import touch_project
 
@@ -46,6 +51,10 @@ def find_tag(user, label: str) -> Optional[Tag]:
 
 def find_project(user, name: str) -> Optional[PersonalProject]:
     return PersonalProject.active_objects.filter(user=user, name__iexact=name).first()
+
+
+def find_graph(user, name: str) -> Optional[KnowledgeGraph]:
+    return KnowledgeGraph.objects.filter(user=user, name__iexact=name).first()
 
 
 def _file_ids(action: Action) -> List[int]:
@@ -229,6 +238,52 @@ def _undo_delete_conversations(user, journal: Journal) -> Notes:
     return []
 
 
+# --- Knowledge graphs in chats -------------------------------------------------
+
+
+def _change_graph_in_chats(
+    change: Callable[[Any, int, List[int]], List[Tuple[int, str]]],
+    unchanged_note: str,
+) -> Callable[[Any, Action], Tuple[Journal, Notes]]:
+    """An apply that adds or removes the named graph and journals the chats."""
+
+    def apply(user, action: Action) -> Tuple[Journal, Notes]:
+        graph = find_graph(user, action["name"])
+        if graph is None:
+            return {}, ["The knowledge graph no longer exists."]
+        chats = list(live_chats(user, _chat_ids(action)).values_list("pk", flat=True))
+        changed = change(user, graph.id, chats)
+        notes = _gone_notes(action, 0, len(chats))
+        if len(changed) < len(chats):
+            unchanged = _plural(len(chats) - len(changed), "chat")
+            notes.append(f"{unchanged} {unchanged_note}")
+        return {"graph_id": graph.id, "chats": changed}, notes
+
+    return apply
+
+
+def _undo_add_graph_to_chats(user, journal: Journal) -> Notes:
+    before = dict(journal["chats"])
+    for pk, mode in remove_graph_from_chats(user, journal["graph_id"], before):
+        # A search mode the user has picked since stays.
+        if mode == RagMode.GRAPH:
+            _set_search_mode(user, pk, before[pk])
+    return []
+
+
+def _undo_remove_graph_from_chats(user, journal: Journal) -> Notes:
+    if not KnowledgeGraph.objects.filter(user=user, pk=journal["graph_id"]).exists():
+        return ["The knowledge graph no longer exists."]
+    before = dict(journal["chats"])
+    for pk, _ in add_graph_to_chats(user, journal["graph_id"], before):
+        _set_search_mode(user, pk, before[pk])
+    return []
+
+
+def _set_search_mode(user, chat_pk: int, mode: str) -> None:
+    Conversation._base_manager.filter(user=user, pk=chat_pk).update(rag_mode=mode)
+
+
 # --- Agents ------------------------------------------------------------------
 
 
@@ -408,6 +463,14 @@ HANDLERS: Dict[
     Type.DELETE_CONVERSATIONS: (
         _apply_delete_conversations,
         _undo_delete_conversations,
+    ),
+    Type.ADD_GRAPH_TO_CHATS: (
+        _change_graph_in_chats(add_graph_to_chats, "already used this graph."),
+        _undo_add_graph_to_chats,
+    ),
+    Type.REMOVE_GRAPH_FROM_CHATS: (
+        _change_graph_in_chats(remove_graph_from_chats, "did not use this graph."),
+        _undo_remove_graph_from_chats,
     ),
     Type.CREATE_AGENT: (_apply_create_agent, _undo_create_agent),
 }

@@ -5,10 +5,11 @@ graph later are used from the next message on. Groups resolve only for the user
 who owns them.
 """
 
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from django.db.models import Q
 
+from conversations.constants import RagMode
 from conversations.models import Conversation
 from files.constants import FileStatus
 from files.models import File
@@ -90,11 +91,42 @@ def freeze_groups_into_fork(original: Conversation, fork: Conversation) -> None:
     )
 
 
-def drop_graph_from_chats(user, graph_id: int) -> None:
-    """Unpick a graph that is being deleted from every chat that uses it."""
-    chats = Conversation.active_objects.filter(
+def add_graph_to_chats(
+    user, graph_id: int, chat_pks: Iterable[int]
+) -> List[Tuple[int, str]]:
+    """Pick a graph in these chats and search them by graph, as the source
+    picker does; returns the chats that did not have it, each with the search
+    mode it had."""
+    chats = list(
+        Conversation._base_manager.select_for_update()
+        .filter(user=user, pk__in=chat_pks)
+        .exclude(selected_graph_ids__contains=[graph_id])
+    )
+    changed = [(chat.pk, chat.rag_mode) for chat in chats]
+    for chat in chats:
+        chat.selected_graph_ids.append(graph_id)
+        chat.rag_mode = RagMode.GRAPH
+    Conversation._base_manager.bulk_update(chats, ["selected_graph_ids", "rag_mode"])
+    return changed
+
+
+def remove_graph_from_chats(
+    user, graph_id: int, chat_pks: Optional[Iterable[int]] = None
+) -> List[Tuple[int, str]]:
+    """Unpick a graph in these chats, or in every chat when none are named. A
+    chat left without a graph stops searching by graph. Returns the chats that
+    had it, each with the search mode it had. Deleted chats are included: they
+    can be restored."""
+    chats = Conversation._base_manager.select_for_update().filter(
         user=user, selected_graph_ids__contains=[graph_id]
     )
+    if chat_pks is not None:
+        chats = chats.filter(pk__in=chat_pks)
+    chats = list(chats)
+    changed = [(chat.pk, chat.rag_mode) for chat in chats]
     for chat in chats:
         chat.selected_graph_ids.remove(graph_id)
-    Conversation.active_objects.bulk_update(chats, ["selected_graph_ids"])
+        if chat.rag_mode == RagMode.GRAPH and not chat.selected_graph_ids:
+            chat.rag_mode = RagMode.ADVANCED
+    Conversation._base_manager.bulk_update(chats, ["selected_graph_ids", "rag_mode"])
+    return changed

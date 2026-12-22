@@ -1,0 +1,84 @@
+"""Who decides whether a tool call the model made may run.
+
+The loop asks its host's policy before every call and after every round, so a
+limit holds whatever the prompt said or the model chose to do.
+"""
+
+from dataclasses import dataclass
+from typing import Any, Dict, Optional, Protocol
+
+from django.db import models
+from django.utils.translation import gettext_lazy as _
+
+from core.services.tool_loop.events import ToolEventEmitter
+
+
+class ToolRefusal(models.TextChoices):
+    """Why a call was not run; the label is what the user reads."""
+
+    SKIPPED = "skipped", _("You skipped this step.")
+    EXPIRED = "expired", _("Nobody approved this step in time.")
+    STOPPED = "stopped", _("The answer was stopped before this step was approved.")
+    NEEDS_SINGLE_MODEL = "needs_single_model", _(
+        "Needs your approval, which a panel or council can't ask for."
+    )
+
+
+# A call that had been let through when its turn ended.
+STOPPED_WHILE_RUNNING = _(
+    "Stopped while this was running; it may still have taken effect."
+)
+
+# What the model reads in place of the tool's result.
+REFUSAL_NOTES = {
+    ToolRefusal.SKIPPED: (
+        "Not run: the user chose to skip this call. Do not call it again in this "
+        "turn. Carry on without it, or ask what they would like instead."
+    ),
+    ToolRefusal.EXPIRED: (
+        "Not run: this call needs the user's approval and nobody answered. Do not "
+        "call it again in this turn. Say it is still to be done and that they can "
+        "ask for it again."
+    ),
+    ToolRefusal.NEEDS_SINGLE_MODEL: (
+        "Not run: this call needs the user's approval, which cannot be given while "
+        "several models answer together. Say what you would have done so the user "
+        "can ask a single model to do it."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class ProposedCall:
+    """A complete call the model wants to make, before anything has run."""
+
+    id: str
+    name: str
+    origin: str
+    server_slug: str
+    bare_name: str
+    arguments: Dict[str, Any]
+    round_index: int
+
+
+class ToolLoopPolicy(Protocol):
+    async def stop_note(self) -> Optional[str]:
+        """Asked after each tool round: a note for the model ends its tool use
+        and makes it answer; None lets it carry on."""
+
+    async def review(
+        self, call: ProposedCall, emitter: ToolEventEmitter
+    ) -> Optional[ToolRefusal]:
+        """None lets the call run. May wait for the user to answer."""
+
+
+class RunFreely:
+    """Hosts whose tools were chosen up front and that have nobody to ask."""
+
+    async def stop_note(self) -> Optional[str]:
+        return None
+
+    async def review(
+        self, call: ProposedCall, emitter: ToolEventEmitter
+    ) -> Optional[ToolRefusal]:
+        return None

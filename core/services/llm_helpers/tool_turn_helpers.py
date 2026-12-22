@@ -14,6 +14,7 @@ import logging
 from copy import deepcopy
 from typing import Any, Dict, List, Sequence
 
+from conversations.constants import ToolCallStatus
 from core.services.dtos.tool_dto import ToolCallRequest, ToolCallResult
 
 logger = logging.getLogger(__name__)
@@ -164,10 +165,15 @@ def build_history_tool_turns(
 
 
 def summarize_tool_usage(tool_call_rows: List[Any]) -> str:
-    """One-line usage note for messages outside the full-replay window."""
+    """One-line usage note for messages outside the full-replay window; empty
+    when no call ran."""
     counts: Dict[str, int] = {}
     for row in tool_call_rows:
+        if row.status == ToolCallStatus.CANCELLED:
+            continue
         counts[row.tool_name] = counts.get(row.tool_name, 0) + 1
+    if not counts:
+        return ""
     parts = [
         name if count == 1 else f"{name} x{count}"
         for name, count in sorted(counts.items())
@@ -200,6 +206,8 @@ def _history_result_text(row: Any, web_quotes: str = "") -> str:
     assistant ``tool_calls`` turn and makes providers reject the whole
     request (tool_use without a matching tool_result).
     """
+    if row.status == ToolCallStatus.CANCELLED:
+        return f"Not run: {row.error}"
     if row.status == "failed" or (not row.result and row.error):
         return f"Error: {row.error or 'tool execution failed'}"
     if _is_unstored_web_search(row):

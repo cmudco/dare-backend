@@ -75,7 +75,27 @@ flowchart TD
 
 Failure semantics: `ToolExecutionService` **never raises**. A failed call becomes a `ToolCallResult` whose content is `"Error: …"` — persisted, emitted to the FE as `status:"failed"`, and appended as a `role:"tool"` turn so the model can acknowledge or retry in the next round.
 
-## 3. Internal message schema (OpenAI format) & provider converters
+## 3. Interaction modes
+
+The loop asks its host's **policy** (`core/services/tool_loop/policy.py`) two things: may this call run (`review`), and must tool use end after this round (`stop_note`). In a DARE chat the answer comes from the user's interaction mode: the chat's `interaction_mode`, else the owner's default.
+
+| Mode | Steps per reply | A connected service (MCP) that may change something |
+|---|---|---|
+| Manual | One round, then the model answers and the user decides | Asks first |
+| Augmented (default for new accounts) | Up to the round cap | Asks first |
+| Automated | Up to the round cap | Runs |
+
+- **What asks.** Only MCP tools. DARE's own tools read the user's sources or add an artifact to the chat. An MCP tool runs without asking when the server declares it `readOnlyHint: true`, when an admin set **Runs without approval** on the server, or when the user approved that tool for the chat (`Conversation.approved_tools`). Provider-run tools (web search, code sandbox) cannot be paused; the user turns them on per chat.
+- **Waiting.** `ChatToolPolicy` saves the call as a `MessageToolCall` with status `awaiting_confirmation` and polls that row. The card therefore survives a reload, and any worker can take the answer. An unanswered call is refused after 30 minutes; Stop refuses it at once.
+- **Refused calls** become `cancelled` results the model can read. They never reach the server.
+- **Switching** takes effect at the next step, because the mode is read at each decision. A card already on screen still needs its answer.
+- **Panel and council** cannot stop to ask, so a call that needs approval is refused with a pointer to use a single model.
+- **No card, no asking.** Workflows, Socratic Bots and public chats use `RunFreely`.
+- **Ask DARE** follows the open chat's mode, else the default: Manual only explains, Augmented proposes changes to apply, Automated applies them and leaves an Undo.
+
+Automated adds no tool, data or spending permission; it only removes the question.
+
+## 4. Internal message schema (OpenAI format) & provider converters
 
 Tool turns live in the message list in OpenAI's shape, built by `core/services/llm_helpers/tool_turn_helpers.py`:
 
@@ -104,7 +124,7 @@ Two provider gotchas encoded in the converters (`core/services/llm_utils/provide
 
 History replays the same way: `core/services/llm_helpers/history_helpers.py` reconstructs structured tool turns from persisted `MessageToolCall` rows (grouped by `round_index`), full-fidelity for the most recent `TOOL_HISTORY_MESSAGE_WINDOW` (6) assistant messages, compressed to a one-line `[used tools: …]` note beyond that.
 
-## 4. The streaming layer: `LLMStreamEvent`
+## 5. The streaming layer: `LLMStreamEvent`
 
 Every provider SDK stream is normalized into typed events by `core/services/llm_utils/stream_processors.py`:
 
@@ -124,7 +144,7 @@ How early each provider reveals a call:
 
 `LLMService.query()` serves single-shot consumers (workflows, summaries, learning progress) and downgrades events to `(chunk, usage)` tuples internally. **Chat does not use `query()`**; it uses `prepare_chat()` + `stream_round()`.
 
-## 5. Frontend event protocol (one vocabulary)
+## 6. Frontend event protocol (one vocabulary)
 
 Emitted by `conversations/services/tool_event_service.py` (`ToolEventEmitter`), keys camelized, origin is a **field** — there is exactly one set of events for DARE, MCP, and provider-native tools:
 
@@ -132,15 +152,16 @@ Emitted by `conversations/services/tool_event_service.py` (`ToolEventEmitter`), 
 |---|---|---|
 | `tool_call_pending` | messageId, toolCallId, toolName, serverSlug, origin, round | "Writing search_documents…" — the model is authoring the call |
 | `tool_call_args_progress` | messageId, toolCallId, argsChars | live char counter (throttled ≥400ms; big artifact payloads get visible progress) |
+| `tool_call_awaiting_approval` | pending fields + `arguments` (parsed dict) | show the approval card; answer with `respond_tool_approval` |
 | `tool_call_executing` | pending fields + `arguments` (parsed dict) | tool is running |
-| `tool_call_result` | pending fields + status `completed`\|`failed`, error?, exactly one of `dareResult`/`mcpResult`/`providerResult` | done — typed result matches the persisted-history shape |
+| `tool_call_result` | pending fields + status `completed`\|`failed`\|`cancelled`, error?, exactly one of `dareResult`/`mcpResult`/`providerResult` | done — typed result matches the persisted-history shape |
 | `tool_rounds_capped` | messageId, round | loop hit the cap; final answer is being forced |
 
 Rounds are **1-based** on the wire and in the DB. Text still streams via `ai_stream` with cumulative content; post-tool text **appends** after a `\n\n` and never replaces what the user has already read. The completion `message` event carries the full persisted `toolCalls` array (statuses + rounds), which the FE spread-merges over live state — so live and reloaded conversations render identically.
 
 These events were removed with no compatibility shims; do not emit them: `mcp_tool_call`/`mcp_tool_result`, `dareToolCall`/`dareToolResult`, provider `tool_call`/`tool_result`.
 
-## 6. Billing across rounds
+## 7. Billing across rounds
 
 ```mermaid
 flowchart LR
@@ -154,11 +175,12 @@ flowchart LR
 
 Every round is billed: a 3-call turn bills all 3 calls, not only the last one, and `usage_details` makes the breakdown auditable. On a mid-stream balance cutoff the loop returns `interrupted` and the coordinator **skips finalize** (the partial debit already happened), preventing double billing.
 
-## 7. File map
+## 8. File map
 
 | Concern | File |
 |---|---|
 | The round loop | `conversations/services/tool_loop_service.py` |
+| Interaction modes: what may run, what must ask | `conversations/services/interaction_policy.py`, `tool_approval_service.py` |
 | Tool execution + persistence (routes DARE retrieval / artifact / registry, MCP) | `conversations/services/tool_execution_service.py` |
 | FE event vocabulary + throttling | `conversations/services/tool_event_service.py` |
 | Cross-round usage accumulation | `conversations/services/message_helpers/usage_helpers.py` |
@@ -171,7 +193,7 @@ Every round is billed: a 3-call turn bills all 3 calls, not only the last one, a
 | Round cap constant | `conversations/constants.py` (`MAX_TOOL_ROUNDS`) |
 | Coordinator (thin orchestration + media single-pass path) | `conversations/services/message_coordinator.py` |
 
-## 8. Adding a new DARE tool
+## 9. Adding a new DARE tool
 
 1. Schema pair + registry entry in `dare_tools/services/registry.py` (`get_<tool>_tool_openai/_claude`, `TOOLS` entry).
 2. Model-facing result text branch in `dare_tools/services/result_formatters.py`.
@@ -180,7 +202,7 @@ Every round is billed: a 3-call turn bills all 3 calls, not only the last one, a
 
 Nothing else: events, persistence, rounds, history replay and billing come from the loop.
 
-## 9. Known follow-ups (not built)
+## 10. Known follow-ups (not built)
 
 - **Progressive artifact rendering** — args-progress events exist; the artifact panel still renders whole. A `generating` artifact state + partial-args streaming is the natural next rung.
 - **CRAG-style corrective retrieval** — grade retrieved passages, re-search on weak results. The loop is the prerequisite; the grounding stage already computes confidence.
