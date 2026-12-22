@@ -11,6 +11,8 @@ env = environ.Env()
 environ.Env.read_env(os.path.join(BASE_DIR, ".env"))
 
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
+# The first encrypts saved secrets; the others only open older ones.
+ENCRYPTION_KEYS = env.list("ENCRYPTION_KEYS", default=[])
 # Signs the JWTs this project shares with Research Tools and Socratic Bots. With
 # an empty key anyone can sign a token for any email, so a short one is refused.
 SSO_JWT_KEY = os.getenv("SSO_JWT_KEY", "")

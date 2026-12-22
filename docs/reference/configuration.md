@@ -20,6 +20,7 @@ them differently for local development.
 | --- | --- | --- |
 | `DJANGO_SETTINGS_MODULE` | `config.settings.production` | Settings module. `manage.py`, `dare/asgi.py` and `dare/wsgi.py` fall back to production when unset; `.example.env` sets `config.settings.local`. |
 | `DJANGO_SECRET_KEY` | **Required** | Django secret key. Replace the example value before any non-local use. |
+| `ENCRYPTION_KEYS` | *(none)* | Comma-separated keys for saved API keys and connection credentials. The first encrypts, the others open older values. `DJANGO_SECRET_KEY` is used while it is empty. See [rotating secrets](../how-to/administer-dare.md#rotating-secrets). |
 | `JWT_ACCESS_TOKEN_MINUTES` | `15` | How long an access token lasts, at least 1. It cannot be revoked, so this is how long one still works after logout. The frontends renew it silently. |
 | `JWT_REFRESH_TOKEN_DAYS` | `7` | How long a session may go unused, at least 1. Each refresh issues a new refresh token and blacklists the old one, so an active session never expires. Workers delete expired token records daily. |
 | `SSO_JWT_KEY` | **Required** | Signs the JWTs DARE issues (SimpleJWT `SIGNING_KEY`). At least 32 characters, or the app refuses to start: anyone could sign a token with an empty or short key. |

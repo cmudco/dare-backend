@@ -80,7 +80,7 @@ django-rq==3.0.1
 rq-scheduler==0.14.0
 redis==5.2.1
 
-pycryptodome==3.22.0
+cryptography>=46.0
 
 
 # Newer clients refuse the Weaviate 1.26 server in docker-compose.yml.
