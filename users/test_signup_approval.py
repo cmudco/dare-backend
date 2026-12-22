@@ -120,6 +120,15 @@ class SignupApprovalTests(TestCase):
         self.assertFalse(response.data["approval_required"])
         request.code_group.refresh_from_db()
         self.assertEqual(request.code_group.current_usage, 1)
+        self.assertIsNone(request.code_group.expires_at)
+
+    def test_code_that_runs_out_during_signup_leaves_no_account(self):
+        AccessCodeGroup.objects.create(access_code="last-slot", max_capacity=1)
+        with patch.object(AccessCodeGroup, "use_code", return_value=False):
+            response = self.register("late@example.test", "last-slot")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("access_code", response.data)
+        self.assertFalse(User.objects.filter(email="late@example.test").exists())
 
     def test_invitation_cannot_be_used_by_another_email(self):
         request_access(name="Invited", email="invite@example.test", reason="Test")

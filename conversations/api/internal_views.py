@@ -5,16 +5,16 @@ These views use X-Internal-Key authentication for trusted backend-to-backend cal
 where JWT authentication is not appropriate (e.g., viewing student data on behalf of professors).
 """
 
-import hmac
 import logging
 
 from django.conf import settings
 from django.db.models import Count
 from rest_framework import serializers, status
-from rest_framework.permissions import AllowAny, BasePermission
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from common.permissions import HasInternalKey
 from conversations.models import Conversation, Message
 from conversations.services.llm_filter_service import bot_model_problem
 from users.models import User
@@ -155,15 +155,6 @@ class InternalConversationMessagesView(APIView):
             'messages': message_list,
             'total_count': len(message_list),
         })
-
-
-class HasInternalKey(BasePermission):
-    """Trusted service-to-service caller presenting ``DARE_INTERNAL_KEY``."""
-
-    def has_permission(self, request, view):
-        expected = getattr(settings, "DARE_INTERNAL_KEY", "")
-        provided = request.headers.get("X-Internal-Key", "")
-        return bool(expected) and hmac.compare_digest(provided, expected)
 
 
 class BotModelCheckRequestSerializer(serializers.Serializer):
