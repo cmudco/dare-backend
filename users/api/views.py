@@ -24,6 +24,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from common.permissions import HasInternalKey
 from users.access_request_constants import RequestState
 from users.access_request_models import AccessRequest
 from users.sso import tokens_for
@@ -552,25 +553,26 @@ class InternalSetRoleView(APIView):
 
 class InternalAccessCodeSyncView(APIView):
     """
-    Endpoint for inter-service communication.
-    Allows Socratic Bots backend to create/update/deactivate AccessCodeGroups
-    when subscription codes are saved in Socratic Bots.
+    Service-to-service endpoint for Socratic Bots tutor access codes.
 
-    Authenticated via JWT token (same token used for all DARE API calls).
+    A tutor code is registered here as an SB_USER access-code group, so that DARE's
+    normal registration path makes its holder a student. A group with any other role
+    is not a tutor code and is never modified.
+
+    Authenticated via X-Internal-Key header (shared secret).
 
     POST body:
     {
-        "access_code": "ABC123",       # The code string
-        "max_capacity": 100,           # Max redemptions (maps from SB limit)
-        "default_role": "SB_USER",     # Role for users who register with this code
-        "action": "sync"               # "sync" (create/update) or "delete" (deactivate)
+        "access_code": "ABC123",
+        "action": "sync" | "delete",   # delete deactivates the group
+        "max_capacity": 100            # sync only
     }
     """
 
-    permission_classes = [IsAuthenticated]
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
 
     def post(self, request, *args, **kwargs):
-
         access_code = request.data.get("access_code", "").strip()
         action = request.data.get("action", "sync")
 
@@ -579,20 +581,18 @@ class InternalAccessCodeSyncView(APIView):
                 {"error": "access_code is required"}, status=status.HTTP_400_BAD_REQUEST
             )
 
+        code_group = AccessCodeGroup.objects.filter(access_code=access_code).first()
+        if code_group and code_group.default_role != RoleChoice.SB_USER:
+            return Response(
+                {
+                    "conflict": True,
+                    "message": "Access code is already in use by a different registration group",
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
         if action == "delete":
-            # Deactivate the access code group
-            try:
-                code_group = AccessCodeGroup.objects.get(access_code=access_code)
-                code_group.is_active = False
-                code_group.save(update_fields=["is_active"])
-                return Response(
-                    {
-                        "success": True,
-                        "action": "deactivated",
-                        "access_code": access_code,
-                    }
-                )
-            except AccessCodeGroup.DoesNotExist:
+            if code_group is None:
                 return Response(
                     {
                         "success": True,
@@ -600,18 +600,19 @@ class InternalAccessCodeSyncView(APIView):
                         "message": "Access code not found, nothing to deactivate",
                     }
                 )
+            code_group.is_active = False
+            code_group.save(update_fields=["is_active"])
+            return Response(
+                {
+                    "success": True,
+                    "action": "deactivated",
+                    "access_code": access_code,
+                }
+            )
 
         # action == 'sync': create or update
-        max_capacity = request.data.get("max_capacity", 9999)
-        default_role = request.data.get("default_role", RoleChoice.SB_USER)
-
-        # Validate role
-        valid_roles = [choice[0] for choice in RoleChoice.choices]
-        if default_role not in valid_roles:
-            default_role = RoleChoice.SB_USER
-
         try:
-            max_capacity = int(max_capacity)
+            max_capacity = int(request.data.get("max_capacity", 9999))
             if max_capacity <= 0:
                 max_capacity = 9999
         except (TypeError, ValueError):
@@ -621,7 +622,7 @@ class InternalAccessCodeSyncView(APIView):
             access_code=access_code,
             defaults={
                 "max_capacity": max_capacity,
-                "default_role": default_role,
+                "default_role": RoleChoice.SB_USER,
                 "is_active": True,
             },
         )

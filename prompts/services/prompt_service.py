@@ -2,6 +2,7 @@ from http import HTTPStatus
 from typing import Any
 
 from django.db import transaction
+from django.db.models import Q, QuerySet
 
 from prompts.models import Prompt, PublishedPrompt
 from sharing.services.sharing_service import SharingService
@@ -17,6 +18,15 @@ class PromptServiceError(Exception):
 
 class PromptService:
     """Service for prompt lifecycle operations."""
+
+    @staticmethod
+    def selectable_by(user) -> QuerySet[Prompt]:
+        """The prompts a user may put to work: their own and the public library."""
+        if not user.is_authenticated:
+            return Prompt.active_objects.none()
+        return Prompt.active_objects.filter(
+            Q(user=user) | Q(published__in=PublishedPrompt.active_objects.all())
+        )
 
     @staticmethod
     def create_prompt(validated_data: dict[str, Any], user, is_default: bool) -> Prompt:

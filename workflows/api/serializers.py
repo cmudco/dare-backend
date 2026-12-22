@@ -6,7 +6,7 @@ from rest_framework import serializers
 
 from conversations.models import LLM
 from mcp.api.serializers import MCPServerSelectionField
-from prompts.models import Prompt
+from prompts.services import PromptService
 from workflows.constants import WorkflowRunStepStatus
 from workflows.handlers.utils import MetadataKey
 from workflows.handlers.utils.constants import NodeType
@@ -172,11 +172,16 @@ class WorkflowSerializer(serializers.ModelSerializer):
 # ==========================================
 
 
+class SelectablePromptField(serializers.PrimaryKeyRelatedField):
+    """A prompt the workflow's owner, passed as ``context["owner"]``, may use."""
+
+    def get_queryset(self):
+        return PromptService.selectable_by(self.context["owner"])
+
+
 class StepNodeDataSerializer(serializers.ModelSerializer):
     # Make fields explicitly optional for save operations
-    prompt = serializers.PrimaryKeyRelatedField(
-        queryset=Prompt.active_objects.all(), required=False, allow_null=True
-    )
+    prompt = SelectablePromptField(required=False, allow_null=True)
     llm = serializers.PrimaryKeyRelatedField(
         queryset=LLM.objects.all(),
         required=False,
@@ -225,9 +230,7 @@ class ChatOutputNodeDataSerializer(serializers.ModelSerializer):
 
 class StructuredOutputNodeDataSerializer(serializers.ModelSerializer):
     routes = serializers.JSONField(required=False, allow_null=True)
-    prompt = serializers.PrimaryKeyRelatedField(
-        queryset=Prompt.active_objects.all(), required=False, allow_null=True
-    )
+    prompt = SelectablePromptField(required=False, allow_null=True)
     llm = serializers.PrimaryKeyRelatedField(
         queryset=LLM.objects.all(),
         required=False,
