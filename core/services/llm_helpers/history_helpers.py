@@ -14,9 +14,15 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from channels.db import database_sync_to_async
+from django.db.models import Prefetch
+from django.db.models.functions import Left, Length
 
-from conversations.constants import MAX_TOOL_ROUNDS, SenderType
-from conversations.models import Artifact, Conversation, Message
+from conversations.constants import (
+    MAX_TOOL_ROUNDS,
+    TOOL_RESULT_HISTORY_MAX_CHARS,
+    SenderType,
+)
+from conversations.models import Artifact, Conversation, Message, MessageToolCall
 
 from .db_helpers import convert_file_to_base64_dict
 from .tool_turn_helpers import (
@@ -99,7 +105,15 @@ def get_conversation_history(
         Message.active_objects.filter(conversation=conversation)
         .prefetch_related(
             "files",
-            "mcp_tool_calls",
+            # The full text of a tool result can be huge, and only its start or its
+            # length is ever replayed.
+            Prefetch(
+                "mcp_tool_calls",
+                queryset=MessageToolCall.objects.defer("model_text").annotate(
+                    model_text_chars=Length("model_text"),
+                    model_text_start=Left("model_text", TOOL_RESULT_HISTORY_MAX_CHARS),
+                ),
+            ),
             "web_search_sources",
             "artifacts__artifact_group__latest_version",
         )

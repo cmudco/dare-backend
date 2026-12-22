@@ -88,6 +88,15 @@ def format_dare_result_for_llm(tool_name: str, result: Dict[str, Any]) -> str:
             "conversations, each with the turn before and after it:\n\n"
             + result.get("transcript", "")
         )
+    elif tool_name == "search_tool_results":
+        passages = result["passages"]
+        if not passages:
+            return "Nothing in the saved tool results matches those words."
+        return "\n\n".join(
+            f"[{passage['tool_name']}, tool_call_id {passage['tool_call_id']}, from "
+            f"character {passage['from']} of {passage['of']}]\n{passage['text']}"
+            for passage in passages
+        )
     elif tool_name == "create_react_component":
         return f"React component created successfully. Artifact ID: {result.get('artifact_id')}, Title: {result.get('message', 'Component')}"
     elif tool_name == "update_artifact_inline":

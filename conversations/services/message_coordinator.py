@@ -15,6 +15,7 @@ duplicated across ChatConsumer and PublicBotConsumer.
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional
 
 from channels.db import database_sync_to_async
@@ -31,6 +32,7 @@ from conversations.api.serializers import ArtifactListSerializer
 from conversations.constants import (
     DEFAULT_AI_SENDER_NAME,
     DEFAULT_CONVERSATION_TITLE,
+    SEARCH_TOOL_RESULTS,
     ArtifactStatus,
     ErrorCode,
     ErrorMessage,
@@ -76,6 +78,7 @@ from conversations.services.message_validation_service import MessageValidationS
 from conversations.services.source_groups import SOURCE_KEYS, add_group_files
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
+from conversations.services.tool_result_search import offers_result_search
 from conversations.services.web_search_source_service import WebSearchSourceService
 from conversations.services.websocket_response_service import WebSocketResponseService
 from core.services.api_key_service import (
@@ -975,6 +978,13 @@ class MessageCoordinator:
             )
             if self.platform == AuthSourceChoice.SOCRATIC_BOTS:
                 await self._record_history_limit(request.context.history_limit)
+            if await database_sync_to_async(offers_result_search)(
+                self.conversation, request
+            ):
+                request = replace(
+                    request,
+                    dare_tool_slugs=(*request.dare_tool_slugs, SEARCH_TOOL_RESULTS),
+                )
 
             # Image generation / audio transcription bypass the tool loop —
             # single-pass flows with their own usage payloads.
@@ -1078,16 +1088,17 @@ class MessageCoordinator:
                     (token_usage or {}).get("input_tokens"),
                     (token_usage or {}).get("output_tokens"),
                 )
+                # Saved first: the client asks why as soon as the reply arrives.
+                if result.provider_failure:
+                    await self._record_error(
+                        ErrorCode.AI_RESPONSE_ERROR, result.provider_failure
+                    )
                 await self._finalize_message(
                     message_obj=message_obj,
                     ai_response=result.text,
                     token_usage=token_usage,
                     regenerate=regenerate,
                 )
-                if result.provider_failure:
-                    await self._record_error(
-                        ErrorCode.AI_RESPONSE_ERROR, result.provider_failure
-                    )
 
                 # Write only new, memory-enabled turns from authenticated users.
                 if (
@@ -1114,6 +1125,9 @@ class MessageCoordinator:
                         "message_id": message_obj.id,
                     },
                 )
+                await self._record_error(
+                    ErrorCode.AI_RESPONSE_ERROR, ErrorMessage.EMPTY_RESPONSE
+                )
                 await self._finalize_message(
                     message_obj=message_obj,
                     ai_response=(
@@ -1122,9 +1136,6 @@ class MessageCoordinator:
                     ),
                     token_usage=token_usage,
                     regenerate=regenerate,
-                )
-                await self._record_error(
-                    ErrorCode.AI_RESPONSE_ERROR, ErrorMessage.EMPTY_RESPONSE
                 )
             else:
                 # Some provider streams can close cleanly without yielding a
@@ -1138,6 +1149,9 @@ class MessageCoordinator:
                         "message_id": message_obj.id,
                     },
                 )
+                await self._record_error(
+                    ErrorCode.AI_RESPONSE_ERROR, ErrorMessage.EMPTY_RESPONSE
+                )
                 await self._finalize_message(
                     message_obj=message_obj,
                     ai_response=(
@@ -1146,9 +1160,6 @@ class MessageCoordinator:
                     ),
                     token_usage=token_usage,
                     regenerate=regenerate,
-                )
-                await self._record_error(
-                    ErrorCode.AI_RESPONSE_ERROR, ErrorMessage.EMPTY_RESPONSE
                 )
 
         except Exception as e:

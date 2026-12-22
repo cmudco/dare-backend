@@ -122,6 +122,13 @@ class ToolApprovalDecision(models.TextChoices):
     SKIP = "skip", "Skip"
 
 
+# Longer tool results are searched in later turns instead of being replayed.
+TOOL_RESULT_HISTORY_MAX_CHARS = 2000
+SEARCH_TOOL_RESULTS = "search_tool_results"
+# A service can answer a failed call with a whole error page.
+MAX_TOOL_ERROR_CHARS = 2000
+
+
 class ToolCallOrigin(models.TextChoices):
     """Execution origin for a tool call."""
 

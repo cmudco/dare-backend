@@ -55,6 +55,7 @@ class WorkflowToolLoopBindingTests(SimpleTestCase):
                 origin="dare",
                 arguments={"query": "pensions"},
                 raw_result={"success": True},
+                model_text="",
                 status=ToolCallStatus.COMPLETED,
                 error="",
                 round_index=2,

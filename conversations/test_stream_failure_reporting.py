@@ -94,6 +94,9 @@ class StreamFailureReportingTests(SimpleTestCase):
                 with patch(
                     "conversations.services.message_coordinator.LLMQueryRequestBuilder.from_message_data",
                     return_value=request,
+                ), patch(
+                    "conversations.services.message_coordinator.offers_result_search",
+                    return_value=False,
                 ), self.assertLogs(
                     "conversations.services.message_coordinator", level="ERROR"
                 ) as logs:

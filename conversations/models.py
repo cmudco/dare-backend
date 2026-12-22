@@ -1254,6 +1254,11 @@ class MessageToolCall(BaseModel):
     result = models.TextField(
         null=True, blank=True, help_text="Result text from tool execution."
     )
+    model_text = models.TextField(
+        null=True,
+        blank=True,
+        help_text="The full text the model read. `result` is the shortened copy the chat shows.",
+    )
     error = models.TextField(
         null=True, blank=True, help_text="Error message if execution failed."
     )

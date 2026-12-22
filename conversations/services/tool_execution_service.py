@@ -33,10 +33,16 @@ from channels.db import database_sync_to_async
 
 from assistant.constants import ACCOUNT_TOOLS, SEARCH_PLATFORM_DOCS
 from assistant.services.account_tools import execute_account_tool
-from conversations.constants import ToolCallOrigin, ToolCallStatus
+from conversations.constants import (
+    MAX_TOOL_ERROR_CHARS,
+    SEARCH_TOOL_RESULTS,
+    ToolCallOrigin,
+    ToolCallStatus,
+)
 from conversations.models import Conversation, Message
 from conversations.services.artifact_tool_executor import \
     artifact_tool_executor
+from conversations.services.tool_result_search import search_tool_results
 from core.services.dtos import ToolCallRequest, ToolCallResult
 from core.services.tool_loop.binding import AccountHost, ArtifactHost, ToolLoopStore
 from core.services.tool_loop.events import ToolEventEmitter
@@ -225,7 +231,12 @@ class ToolExecutionService:
             is_error = True
         execution_time_ms = int((time.time() - start_time) * 1000)
 
-        error_message = raw_result.get("error", "") if is_error else ""
+        # A connected service explains its refusal in the result text.
+        error_message = (
+            (raw_result.get("error") or content)[:MAX_TOOL_ERROR_CHARS]
+            if is_error
+            else ""
+        )
         status = ToolCallStatus.FAILED if is_error else ToolCallStatus.COMPLETED
         logger.info(
             "[journey] mid=%s round %d tool %s (%s/%s) -> %s in %dms",
@@ -255,6 +266,7 @@ class ToolExecutionService:
             origin=origin,
             arguments=arguments,
             raw_result=raw_result,
+            model_text=content,
             status=status,
             error=error_message,
             round_index=round_index,
@@ -324,6 +336,7 @@ class ToolExecutionService:
             origin=proposed.origin,
             arguments=proposed.arguments,
             raw_result={},
+            model_text="",
             status=status,
             error=error,
             round_index=proposed.round_index,
@@ -368,6 +381,12 @@ class ToolExecutionService:
             )
         elif tool_name in MEMORY_TOOLS:
             raw_result = await sync_to_async(_search_sessions)(ctx, arguments)
+        elif tool_name == SEARCH_TOOL_RESULTS:
+            if ctx.conversation is None:
+                return self._unavailable_in_context(tool_name)
+            raw_result = await sync_to_async(search_tool_results)(
+                ctx.message, arguments
+            )
         elif tool_name in ARTIFACT_TOOLS:
             if ctx.artifact_host is None or not ctx.artifact_host.can_create:
                 return self._unavailable_in_context(tool_name)
