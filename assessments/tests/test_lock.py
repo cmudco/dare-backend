@@ -1,13 +1,16 @@
 """What a running assessment closes, scopes and rewrites for its student."""
 
+import json
 from datetime import timedelta
 from decimal import Decimal
+from unittest.mock import AsyncMock, patch
 
+from asgiref.sync import async_to_sync
 from django.utils import timezone
 
 from assessments.constants import ASSESSMENT_LOCKED_CODE, AssessmentFeature, TurnRefusal
 from assessments.services.lock import gate_turn
-from assessments.tests.base import AssessmentTestCase
+from assessments.tests.base import AssessmentSocketTestCase, AssessmentTestCase
 from billing.constants import (
     LITELLM_SPEND_LIMIT_REACHED,
     LiteLLMKeySourceChoice,
@@ -15,7 +18,11 @@ from billing.constants import (
 )
 from billing.exceptions import PaymentRequiredError
 from billing.models import GroupWallet, LiteLLMKey, LiteLLMSpend, UserWalletPreference
+from conversations.constants import ArtifactType
 from conversations.models import LLM, Conversation, Message, ModelGroup
+from conversations.namespaces.chat import ChatNamespace
+from conversations.services.artifact_service import create_artifact_sync
+from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.message_helpers.db_helpers import _resolve_litellm_ref
 from core.services.api_key_service import get_dispatch_credentials_for_user_sync
 from feature_flags.models import FeatureFlag
@@ -160,6 +167,79 @@ class ConversationScopeTests(AssessmentTestCase):
             [chat["conversation_id"] for chat in listed],
             [old.conversation_id, exam.conversation_id],
         )
+
+    def test_artifacts_of_old_chats_are_out_of_reach_during_the_window(self):
+        assessment = self.make_assessment(
+            allowed_features=[AssessmentFeature.ARTIFACTS]
+        )
+        client = self.client_for(self.member)
+
+        for chat, expected in (
+            (self.make_chat(self.member, title="Old"), 404),
+            (self.make_chat(self.member, assessment, title="Question 1"), 200),
+        ):
+            artifact = create_artifact_sync(
+                conversation=chat,
+                message=None,
+                title="Trail map",
+                content="Yosemite Falls",
+                artifact_type=ArtifactType.DOCUMENT,
+                filename="trail-map.md",
+                content_type="text/markdown",
+                source_tool="create_docx",
+            )
+            with self.subTest(chat=chat.title):
+                response = client.patch(
+                    f"/api/artifacts/{artifact.pk}/content/",
+                    {"content": "Bridalveil Fall"},
+                    format="json",
+                )
+                self.assertEqual(response.status_code, expected)
+
+
+class ChatSocketTests(AssessmentSocketTestCase):
+    """The chat socket follows the same window as the REST history."""
+
+    def subscribe(self, chat):
+        namespace = ChatNamespace()
+        session = {"user": self.member, "subscriptions": set(), "platform": "DARE"}
+        namespace.sessions["sid"] = session
+        chat_module = "conversations.namespaces.chat"
+        with (
+            patch(f"{chat_module}.sio", AsyncMock()),
+            patch(f"{chat_module}.MessageCoordinator", return_value=AsyncMock()),
+        ):
+            answer = async_to_sync(namespace.on_subscribe_conversation)(
+                "sid", {"conversationId": chat.conversation_id}
+            )
+        return answer.get("success", False), session["subscriptions"]
+
+    def test_only_the_assessments_chats_open_during_the_window(self):
+        old = self.make_chat(self.member, title="Old")
+        assessment = self.make_assessment()
+        current = self.make_chat(self.member, assessment, title="Question 1")
+
+        self.assertEqual(self.subscribe(old), (False, set()))
+        self.assertEqual(self.subscribe(current), (True, {current.conversation_id}))
+
+        assessment.ends_at = timezone.now() - timedelta(minutes=1)
+        assessment.save(update_fields=["ends_at"])
+        self.assertEqual(self.subscribe(old), (True, {old.conversation_id}))
+
+    def test_a_chat_opened_before_the_window_takes_no_turns_during_it(self):
+        old = self.make_chat(self.member, title="Old")
+        send = AsyncMock()
+        coordinator = MessageCoordinator(
+            conversation=old, user=self.member, send_callback=send
+        )
+        self.make_assessment()
+
+        async_to_sync(coordinator.handle_new_message)({"message": "Recap my notes"})
+
+        send.assert_awaited_once()
+        sent = json.loads(send.await_args.args[0])
+        self.assertEqual(sent["errorCode"], TurnRefusal.LOCKED)
+        self.assertFalse(old.messages.exists())
 
 
 class ModelCatalogTests(AssessmentTestCase):

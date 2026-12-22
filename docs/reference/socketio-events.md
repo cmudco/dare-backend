@@ -29,6 +29,8 @@ Subscribe to real-time updates for a conversation. Returns conversation history 
 
 **Callback response:** `{ success: boolean, error?: string, conversationId?: string }`
 
+While the user sits an assessment, only that assessment's chats can be subscribed to.
+
 After subscribing, the server emits a `message` event with `type: 'conversation_history'` containing full message history, then one `generation_active` event per AI turn still streaming in that conversation.
 
 #### `unsubscribe_conversation`
