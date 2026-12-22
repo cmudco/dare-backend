@@ -2,13 +2,10 @@
 import base64
 import json
 import logging
-import os
-import tempfile
 from decimal import Decimal
 from urllib.parse import quote
 
 import markdown
-import weasyprint
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Count, OuterRef, Prefetch, Q, Subquery
@@ -77,6 +74,7 @@ from conversations.services.sharing_service import (
     SharingValidationError,
 )
 from conversations.services.turn_files import conversation_files
+from core.services.pdf_renderer import render_pdf
 from core.services.sb_client import SocraticBooksClient
 from dare_tools.services.artifact_pdf_generator import (
     generate_docx_pdf_bytes,
@@ -111,9 +109,6 @@ from .serializers import (
 
 logger = logging.getLogger(__name__)
 
-MESSAGE_REACTION_FIELDS = frozenset(
-    {"feedback_type", "feedback_text", "feedback_source"}
-)
 BOT_LINK_FIELDS = frozenset({"bot_id", "access_code"})
 
 
@@ -164,7 +159,6 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
         return queryset.select_related(
             "selected_model",
             "prompt",
-            "prompt__user",
             "prompt__published",
             "user",
             "selected_agent",
@@ -174,9 +168,10 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         platform_source = detect_platform_from_request(self.request)
 
-        # Shared conversations: published by other users
+        # The shared library is a list to browse. A single published chat is opened
+        # by `retrieve`, so every other action only finds the requester's own chats.
         shared = self.request.query_params.get("shared", None)
-        if shared == "true":
+        if shared == "true" and self.action == "list":
             if (
                 hasattr(self.request, "user")
                 and self.request.user
@@ -243,12 +238,12 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
             instance.delete()
 
     def _check_bot_link(self, serializer):
-        """Socratic Books knows who may use a bot, so only it links a chat to one."""
+        """Socratic Bots knows who may use a bot, so only it links a chat to one."""
         if (
             serializer.validated_data.keys() & BOT_LINK_FIELDS
             and not HasInternalKey().has_permission(self.request, self)
         ):
-            raise PermissionDenied("Open this bot in Socratic Books to chat with it.")
+            raise PermissionDenied("Open this bot in Socratic Bots to chat with it.")
 
     def perform_update(self, serializer):
         self._check_bot_link(serializer)
@@ -862,18 +857,7 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
                 "conversations/conversation_export.html", context
             )
 
-            # Generate PDF
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-                weasyprint.HTML(
-                    string=html_content, base_url=request.build_absolute_uri("/")
-                ).write_pdf(tmp_file.name)
-
-                # Read PDF content
-                with open(tmp_file.name, "rb") as pdf_file:
-                    pdf_content = pdf_file.read()
-
-                # Clean up temporary file
-                os.unlink(tmp_file.name)
+            pdf_content = render_pdf(html_content)
 
             # Generate filename
             safe_title = "".join(
@@ -917,8 +901,14 @@ class ConversationSummaryViewSet(viewsets.ReadOnlyModelViewSet):
         )
 
 
-class MessageViewSet(viewsets.ModelViewSet):
-    """Endpoint for creating/retrieving messages within a conversation."""
+class MessageViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Read, react to and delete the user's messages. Only the chat writes them."""
 
     serializer_class = MessageSerializer
     permission_classes = [IsAuthenticated]
@@ -934,33 +924,11 @@ class MessageViewSet(viewsets.ModelViewSet):
             .prefetch_related(*message_file_prefetches(), "tags", "web_search_sources")
         )
 
-    def perform_create(self, serializer):
-        self._keep_assessment_record(
-            serializer.validated_data["conversation"], serializer.validated_data
-        )
-        serializer.save()
-
-    def perform_update(self, serializer):
-        self._keep_assessment_record(
-            serializer.instance.conversation, serializer.validated_data
-        )
-        serializer.save()
-
     def perform_destroy(self, instance):
         if instance.conversation.assessment_id:
             instance.soft_delete()
         else:
             instance.delete()
-
-    @staticmethod
-    def _keep_assessment_record(conversation, changes) -> None:
-        """An assessment chat is its instructor's record.
-
-        Only the chat itself writes its messages; over REST they take a
-        reaction and nothing else.
-        """
-        if conversation.assessment_id and changes.keys() - MESSAGE_REACTION_FIELDS:
-            raise PermissionDenied("Messages in an assessment chat can't be changed.")
 
     @action(detail=True, methods=["post"], url_path="soft-delete")
     def soft_delete_message(self, request, pk=None):
@@ -968,30 +936,20 @@ class MessageViewSet(viewsets.ModelViewSet):
         Soft delete a message by setting is_deleted to True.
         This is a non-destructive operation that hides the message from conversation history.
         """
-        try:
-            message = self.get_object()
+        message = self.get_object()
+        message.soft_delete()
+        return Response(
+            {
+                "status": "Message soft deleted successfully",
+                "message_id": str(message.id),
+            },
+            status=status.HTTP_200_OK,
+        )
 
-            message.soft_delete()
 
-            return Response(
-                {
-                    "status": "Message soft deleted successfully",
-                    "message_id": str(message.id),
-                },
-                status=status.HTTP_200_OK,
-            )
-
-        except Message.DoesNotExist:
-            return Response(
-                {"error": "Message not found"}, status=status.HTTP_404_NOT_FOUND
-            )
-        except Exception as e:
-
-            logger.error(f"Error soft deleting message {pk}: {str(e)}")
-            return Response(
-                {"error": f"Failed to delete message: {str(e)}"},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
+def _artifacts_within_assessment(queryset, user):
+    """During the user's assessment, only artifacts of its chats exist."""
+    return scope_to_running_assessment(queryset, user, field="conversation__assessment")
 
 
 class ArtifactStatusView(APIView):
@@ -1022,7 +980,10 @@ class ArtifactStatusView(APIView):
             )
 
         # Get artifact
-        artifact = get_object_or_404(Artifact.active_objects, id=artifact_id)
+        artifact = get_object_or_404(
+            _artifacts_within_assessment(Artifact.active_objects, request.user),
+            id=artifact_id,
+        )
 
         # Verify user owns this artifact's host (conversation or workflow)
         if artifact.owner != request.user:
@@ -1076,7 +1037,10 @@ class ArtifactContentView(APIView):
             )
 
         # Get artifact
-        artifact = get_object_or_404(Artifact.active_objects, id=artifact_id)
+        artifact = get_object_or_404(
+            _artifacts_within_assessment(Artifact.active_objects, request.user),
+            id=artifact_id,
+        )
 
         # Verify user owns this artifact's host (conversation or workflow)
         if artifact.owner != request.user:
@@ -1212,7 +1176,11 @@ class ArtifactDownloadView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, artifact_id):
-        artifact = Artifact._base_manager.filter(id=artifact_id).first()
+        artifact = (
+            _artifacts_within_assessment(Artifact._base_manager, request.user)
+            .filter(id=artifact_id)
+            .first()
+        )
 
         if not artifact:
             logger.warning(

@@ -6,7 +6,8 @@ from rest_framework import serializers
 
 from conversations.models import LLM
 from files.models import File
-from prompts.models import Prompt
+from mcp.api.serializers import MCPServerSelectionField
+from prompts.services import PromptService
 from workflows.constants import WorkflowRunStepStatus
 from workflows.handlers.utils import MetadataKey
 from workflows.handlers.utils.constants import NodeType
@@ -185,18 +186,24 @@ class OwnedFilesMixin:
         return fields
 
 
+class SelectablePromptField(serializers.PrimaryKeyRelatedField):
+    """A prompt the workflow's owner, passed as ``context["owner"]``, may use."""
+
+    def get_queryset(self):
+        return PromptService.selectable_by(self.context["owner"])
+
+
 class StepNodeDataSerializer(OwnedFilesMixin, serializers.ModelSerializer):
     owned_file_fields = ("content_files", "embedding_files")
 
     # Make fields explicitly optional for save operations
-    prompt = serializers.PrimaryKeyRelatedField(
-        queryset=Prompt.active_objects.all(), required=False, allow_null=True
-    )
+    prompt = SelectablePromptField(required=False, allow_null=True)
     llm = serializers.PrimaryKeyRelatedField(
         queryset=LLM.objects.all(),
         required=False,
         allow_null=True,
     )
+    mcp_servers = MCPServerSelectionField(many=True, required=False)
 
     class Meta:
         model = StepNodeData
@@ -239,9 +246,7 @@ class ChatOutputNodeDataSerializer(serializers.ModelSerializer):
 
 class StructuredOutputNodeDataSerializer(serializers.ModelSerializer):
     routes = serializers.JSONField(required=False, allow_null=True)
-    prompt = serializers.PrimaryKeyRelatedField(
-        queryset=Prompt.active_objects.all(), required=False, allow_null=True
-    )
+    prompt = SelectablePromptField(required=False, allow_null=True)
     llm = serializers.PrimaryKeyRelatedField(
         queryset=LLM.objects.all(),
         required=False,

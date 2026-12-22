@@ -24,7 +24,7 @@ from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
 
-from mcp.models import GatewayFetch, UserMCPConnection
+from mcp.models import GatewayFetch
 from mcp.services.mcp_tool_executor import MCPToolExecutorError, mcp_tool_executor
 from mcp.services.scholarly import (
     ScholarlyError,
@@ -33,6 +33,7 @@ from mcp.services.scholarly import (
     search_papers,
     work_by_doi,
 )
+from mcp.services.server_access import user_connections
 from mcp.services.web_fetch import PageUnreadable, fetch_page, web_search
 from research.constants import scout_limits
 from research.services.thread_service import ThreadTokenInvalid, resolve_run_token
@@ -233,10 +234,11 @@ def _connections(user, project):
     if project is None:
         return {}
     wanted = {slug.lower() for slug in project.enabled_tools or []}
-    connections = UserMCPConnection.all_objects.filter(
-        user=user, is_active=True, is_deleted=False
-    ).select_related("server")
-    return {c.server.slug: c for c in connections if c.server.slug.lower() in wanted}
+    return {
+        c.server.slug: c
+        for c in user_connections(user)
+        if c.server.slug.lower() in wanted
+    }
 
 
 def _connected_tool_defs(user, project):

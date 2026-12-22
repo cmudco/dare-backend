@@ -17,6 +17,7 @@ from mcp.constants import ExecutionStatus, MCPAuthType
 from mcp.services.mcp_manager import mcp_manager, MCPManagerError
 from mcp.services.credential_service import MCPCredentialService
 from mcp.services.oauth_service import mcp_oauth_service, MCPOAuthError
+from mcp.services.server_access import user_connections, visible_servers
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,7 @@ class MCPToolExecutor:
             return []
 
         # Get selected MCP servers for this conversation
-        selected_servers = await self._get_selected_servers(conversation)
+        selected_servers = await self._get_selected_servers(user, conversation)
         if not selected_servers:
             return []
 
@@ -113,7 +114,7 @@ class MCPToolExecutor:
             return []
 
         # Get servers by IDs
-        servers = await self._get_servers_by_ids(server_ids)
+        servers = await self._get_servers_by_ids(user, server_ids)
         if not servers:
             return []
 
@@ -161,7 +162,7 @@ class MCPToolExecutor:
             MCPToolExecutorError: If execution fails
         """
         # Get server and connection
-        server = await self._get_server_by_slug(server_slug)
+        server = await self._get_server_by_slug(user, server_slug)
         if not server:
             raise MCPToolExecutorError(f"MCP server not found: {server_slug}")
 
@@ -255,28 +256,26 @@ class MCPToolExecutor:
     # ========== Private Helper Methods ==========
 
     @sync_to_async
-    def _get_selected_servers(self, conversation) -> list:
-        """Get selected MCP servers for a conversation."""
-        return list(conversation.selected_mcp_servers.filter(is_active=True))
+    def _get_selected_servers(self, user, conversation) -> list[MCPServer]:
+        """The conversation's selected servers that ``user`` may run."""
+        return list(
+            visible_servers(user).filter(
+                id__in=conversation.selected_mcp_servers.values("id")
+            )
+        )
 
     @sync_to_async
-    def _get_server_by_slug(self, slug: str) -> Optional[MCPServer]:
-        """Get MCP server by slug."""
-        return MCPServer.active_objects.filter(slug=slug).first()
+    def _get_server_by_slug(self, user, slug: str) -> Optional[MCPServer]:
+        return visible_servers(user).filter(slug=slug).first()
 
     @sync_to_async
-    def _get_servers_by_ids(self, server_ids: list[int]) -> list[MCPServer]:
-        """Get MCP servers by their IDs."""
-        return list(MCPServer.active_objects.filter(id__in=server_ids))
+    def _get_servers_by_ids(self, user, server_ids: list[int]) -> list[MCPServer]:
+        return list(visible_servers(user).filter(id__in=server_ids))
 
     @sync_to_async
     def _get_user_connection(self, user, server) -> Optional[UserMCPConnection]:
         """Get user's connection to an MCP server."""
-        return (
-            UserMCPConnection.active_objects.select_related("server")
-            .filter(user=user, server=server)
-            .first()
-        )
+        return user_connections(user).filter(server=server).first()
 
     async def _get_tools_for_server(self, user, server) -> list[dict]:
         """

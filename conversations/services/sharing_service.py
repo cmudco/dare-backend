@@ -17,6 +17,7 @@ from conversations.constants import (
     SharingErrorMessage,
 )
 from conversations.models import Conversation
+from prompts.services import PromptCloningService
 from sharing.services.sharing_service import SharingService
 
 logger = logging.getLogger(__name__)
@@ -110,6 +111,9 @@ class ConversationSharingService:
                 user=user,
                 custom_title=fork_title,
             )
+            if forked.prompt and forked.prompt.user_id != user.id:
+                forked.prompt = PromptCloningService.clone_to_user(forked.prompt, user)
+                forked.save(update_fields=["prompt"])
 
         return forked
 
