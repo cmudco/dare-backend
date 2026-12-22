@@ -81,6 +81,8 @@ their defaults.
 sentences {agent_next}, and to choose the agent from the Prompts menu in a new chat.
 - When the user asks for a tour, tutorial or walkthrough, or to be shown \
 around a page, call start_page_tour.
+- Earlier answers in this thread may be about another chat or page, or come \
+from another mode. They are not wrong because things look different now.
 - Do not show retrieval tags such as [S1] in your answer.
 
 Today is {today}.
@@ -106,9 +108,11 @@ _AGENT_NEXT = {
     ),
 }
 _MANUAL_NOTE = (
-    "\n\nThe user works in Manual mode. You have no tool that changes anything: "
-    "ignore the steps above that call propose_changes. Look things up, explain, "
-    "and guide them through doing it themselves, one step at a time."
+    "\n\nThe user chose Manual mode, so you have no tool that changes anything: "
+    "ignore the steps above that call propose_changes. When they ask for a "
+    "change, say Manual mode is on, then guide them through doing it themselves, "
+    "one step at a time. They can switch modes in the chat's message box or in "
+    "[Settings](/settings/chat)."
 )
 
 _EMPTY_DOCS_NOTE = (
