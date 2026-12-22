@@ -2,13 +2,10 @@
 import base64
 import json
 import logging
-import os
-import tempfile
 from decimal import Decimal
 from urllib.parse import quote
 
 import markdown
-import weasyprint
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Count, OuterRef, Q, Subquery
@@ -75,6 +72,7 @@ from conversations.services.sharing_service import (
     ConversationSharingService,
     SharingValidationError,
 )
+from core.services.pdf_renderer import render_pdf
 from core.services.sb_client import SocraticBooksClient
 from dare_tools.services.artifact_pdf_generator import (
     generate_docx_pdf_bytes,
@@ -832,18 +830,7 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
                 "conversations/conversation_export.html", context
             )
 
-            # Generate PDF
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-                weasyprint.HTML(
-                    string=html_content, base_url=request.build_absolute_uri("/")
-                ).write_pdf(tmp_file.name)
-
-                # Read PDF content
-                with open(tmp_file.name, "rb") as pdf_file:
-                    pdf_content = pdf_file.read()
-
-                # Clean up temporary file
-                os.unlink(tmp_file.name)
+            pdf_content = render_pdf(html_content)
 
             # Generate filename
             safe_title = "".join(

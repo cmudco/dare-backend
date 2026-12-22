@@ -54,8 +54,7 @@ PyPDF2~=3.0.1
 # Renders a page region back to an image, so a picture the parser located can
 # be cropped out of the original on demand instead of being stored twice.
 pypdfium2~=5.12.1
-weasyprint~=62.3
-pydyf<0.12.0
+weasyprint~=70.0
 markdown~=3.7
 python-pptx~=1.0.2
 
