@@ -367,6 +367,9 @@ How accounts are matched and created:
   values exactly (Entra ID sends group object IDs, not names). Leave it empty to manage
   roles in DARE.
 - Groups are read from the ID token and the userinfo response.
+- With `OIDC_ACCESS_CODE` set, a first sign-in needs a free slot in that group. If the group
+  is full, expired, switched off or missing, no account is created and the login page says to
+  ask an administrator. People who already have an account still sign in.
 
 To try it locally, `devops/keycloak/city-test-realm.json` is a Keycloak realm with a `dare`
 client, three groups and five test users (`admin`, `supervisor`, `staff`, `existing` at

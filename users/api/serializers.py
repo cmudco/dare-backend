@@ -21,7 +21,7 @@ from users.services.access_request_service import (
     registration_approval_enabled,
     request_registration_approval,
 )
-from users.services.onboarding_service import onboard_user
+from users.services.onboarding_service import AccessCodeUnavailable, onboard_user
 from users.utils import detect_platform_from_request, get_platform_access_permission
 
 logger = logging.getLogger(__name__)
@@ -267,6 +267,7 @@ class CustomRegisterSerializer(RegisterSerializer):
     @transaction.atomic
     def save(self, request):
         code_group = None
+        invitation = None
         code = self.validated_data.get("access_code")
         if code:
             try:
@@ -280,15 +281,6 @@ class CustomRegisterSerializer(RegisterSerializer):
             invitation = self.validate_invitation(
                 code_group, self.validated_data["email"]
             )
-            if not code_group.use_code():
-                raise serializers.ValidationError(
-                    {"access_code": _("This access code is no longer available.")}
-                )
-            if invitation:
-                # Generated invitations expire before redemption, not the account
-                # they activate. Legacy groups retain their existing expiry policy.
-                code_group.expires_at = None
-                code_group.save(update_fields=["expires_at"])
         try:
             # Validation can race another signup for the same address. A savepoint
             # keeps a uniqueness failure from breaking the surrounding transaction.
@@ -312,7 +304,17 @@ class CustomRegisterSerializer(RegisterSerializer):
         review_required = self.approval_required
         if review_required:
             user.is_active = False
-        onboard_user(user, code_group)
+        try:
+            onboard_user(user, code_group)
+        except AccessCodeUnavailable:
+            raise serializers.ValidationError(
+                {"access_code": _("This access code is no longer available.")}
+            )
+        if invitation:
+            # Generated invitations expire before redemption, not the account
+            # they activate. Legacy groups retain their existing expiry policy.
+            code_group.expires_at = None
+            code_group.save(update_fields=["expires_at"])
         if review_required:
             try:
                 request_registration_approval(user, full_name)

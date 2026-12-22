@@ -6,11 +6,13 @@ from allauth.core.exceptions import ImmediateHttpResponse
 from allauth.socialaccount.models import SocialAccount, SocialLogin
 from django.contrib.auth import get_user_model
 from django.test import RequestFactory, SimpleTestCase, TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from config import env
 from users.adapter import SocialAccountAdapter
 from users.constants import RoleChoice
+from users.models import AccessCodeGroup
 from users.role_service import role_for_groups
 from users.services.oidc_service import issue_login_code
 
@@ -93,6 +95,46 @@ class SignInPolicyTests(TestCase):
         )
         user.refresh_from_db()
         self.assertEqual(user.platform_role, RoleChoice.RESEARCHER)
+
+
+@patch.object(env, "OIDC_ACCESS_CODE", "park-rangers")
+class FirstSignInTests(TestCase):
+    def setUp(self):
+        self.request = RequestFactory().get("/")
+        self.request.session = {}
+        self.group = AccessCodeGroup.objects.create(
+            access_code="park-rangers", max_capacity=5, initial_wallet_credit=2
+        )
+
+    def sign_in(self):
+        newcomer = User(email="ranger@city.test")
+        return SocialAccountAdapter().save_user(self.request, sociallogin_for(newcomer))
+
+    def test_newcomer_takes_a_slot_and_joins_the_group(self):
+        user = self.sign_in()
+        self.group.refresh_from_db()
+        user.refresh_from_db()
+        self.assertEqual(user.access_code_group, self.group)
+        self.assertEqual(self.group.current_usage, 1)
+        self.assertEqual(user.wallet.balance, 2)
+
+    def test_group_that_cannot_admit_leaves_no_account(self):
+        for closed in (
+            {"max_capacity": 0},
+            {"expires_at": timezone.now()},
+            {"is_active": False},
+            {"access_code": "renamed"},
+        ):
+            with self.subTest(closed):
+                group = AccessCodeGroup.objects.filter(pk=self.group.pk)
+                open_state = group.values(*closed).get()
+                group.update(**closed)
+                with self.assertRaises(ImmediateHttpResponse) as raised:
+                    self.sign_in()
+                self.assertIn("sso_error=signup_closed", raised.exception.response.url)
+                self.assertFalse(User.objects.filter(email="ranger@city.test").exists())
+                self.assertFalse(SocialAccount.objects.exists())
+                group.update(**open_state)
 
 
 class LoginCodeTests(TestCase):
