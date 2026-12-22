@@ -5,6 +5,7 @@ from typing import Dict, Optional
 from channels.db import database_sync_to_async
 from djangorestframework_camel_case.util import camelize
 
+from assessments.services.lock import scope_to_running_assessment
 from conversations.api.serializers import MessageSerializer
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
@@ -102,10 +103,13 @@ class ConversationService:
     async def get_conversation(
         self, conversation_id: str, user: "User"
     ) -> Optional[Conversation]:
-        """Retrieve a conversation by ID for the given user."""
+        """A conversation the user owns and may open right now."""
         return await database_sync_to_async(
-            lambda: Conversation.active_objects.filter(
-                conversation_id=conversation_id, user=user
+            lambda: scope_to_running_assessment(
+                Conversation.active_objects.filter(
+                    conversation_id=conversation_id, user=user
+                ),
+                user,
             ).first()
         )()
 

@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, List
 
-from PyPDF2 import PdfReader
+from pypdf import PdfReader
 
 from core.services.document_parsers.headings import heading_number
 

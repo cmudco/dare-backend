@@ -264,10 +264,17 @@ sudo systemctl enable --now dare-api dare-worker
 
 ## Reverse proxy (Nginx)
 
-This config terminates TLS in front of Uvicorn and passes Socket.IO upgrades. Uvicorn serves
+This config sends plain HTTP to HTTPS, terminates TLS in front of Uvicorn and passes Socket.IO
+upgrades. DARE adds the HSTS header itself when `DARE_BACKEND_URL` starts with `https://`. Uvicorn serves
 `/static/` itself through WhiteNoise, so the proxy needs no static block.
 
 ```nginx
+server {
+    listen 80;
+    server_name api.example.com;
+    return 301 https://$host$request_uri;
+}
+
 server {
     listen 443 ssl http2;
     server_name api.example.com;
@@ -293,16 +300,26 @@ server {
 }
 ```
 
+## Python packages
+
+`requirements/common.txt` lists what DARE uses. `requirements/constraints.txt` is the lock file: the exact
+version of every package, direct or not, that `prod.txt` and `local.txt` install. After changing
+`common.txt`, or to take in security updates, write it again and check it:
+
+```bash
+uv pip compile requirements/common.txt --universal --python-version 3.13 --upgrade -o requirements/constraints.txt
+uvx pip-audit -r requirements/constraints.txt --no-deps --disable-pip
+```
+
 ## Document parsing runtime
 
-Docling pulls in `opencv-python` through RapidOCR. Its Linux wheel links to `libGL.so.1` even
-though parsing never opens a display.
+Docling pulls in `opencv-python-headless` through RapidOCR, and DARE uses the same build.
 
-- **Do not install the headless wheel alongside it.** Both own `cv2`.
-- **Docker** installs `libgl1` and GLib and checks the runtime during the build.
-- **Native hosts** must install these libraries on every worker host
-  (`devops/install_document_runtime.sh`) and run `devops/check_document_runtime.py`. Any external
-  deploy script must run the same two steps.
+- **Do not install `opencv-python` alongside it.** Both own `cv2`.
+- **Docker** installs GLib and checks the runtime during the build.
+- **Native hosts** must run `devops/install_document_runtime.sh` in the virtual environment before
+  `pip install`, on every worker host: it installs GLib and removes the old OpenCV build. Then run
+  `devops/check_document_runtime.py`. Any external deploy script must run the same two steps.
 - **A passing API health check proves nothing here.** It does not exercise the worker's native
   libraries. After deploying, reprocess an affected file in Advanced mode and confirm its
   structure and image descriptions.

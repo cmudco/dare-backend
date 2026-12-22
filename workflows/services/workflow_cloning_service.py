@@ -9,6 +9,7 @@ Note: Files are NOT copied during cross-user forks - users upload their own file
 
 from django.contrib.contenttypes.models import ContentType
 
+from mcp.services.server_access import visible_servers
 from prompts.services import PromptCloningService
 from sharing.services.sharing_service import SharingService
 from workflows.models import (
@@ -161,9 +162,11 @@ class WorkflowCloningService:
             # Shared libraries are global corpora, not user files — they stay
             # attached on cross-user forks too.
             cloned_data.libraries.set(data_object.libraries.all())
-            # MCP servers are platform-level; access is checked per-user at
-            # execution time, so the references survive cross-user forks.
-            cloned_data.mcp_servers.set(data_object.mcp_servers.all())
+            # A server may be shown to some people only, so the copy keeps the
+            # ones its owner may use.
+            cloned_data.mcp_servers.set(
+                data_object.mcp_servers.filter(pk__in=visible_servers(target_user))
+            )
             # Clone file references only for same-user clones;
             # cross-user forks start with empty files so users upload their own
             if not is_cross_user:

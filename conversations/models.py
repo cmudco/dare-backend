@@ -12,6 +12,7 @@ from common.managers import ActiveObjectsManager
 from common.models import BaseModel, TimeStampMixin
 from core.fields import EncryptedCharField
 from files.models import File
+from mcp.services.server_access import visible_servers
 
 from .constants import (
     DEFAULT_MAX_INPUT_TOKENS,
@@ -856,10 +857,12 @@ class Conversation(BaseModel):
                 self._files_in_use() if is_fork else self.shared_files.all()
             )
 
-            # Clone MCP server selections
+            # Clone the MCP server selections the copy's owner may use
             if self.selected_mcp_servers.exists():
                 cloned_conversation.selected_mcp_servers.set(
-                    self.selected_mcp_servers.all()
+                    self.selected_mcp_servers.filter(
+                        pk__in=visible_servers(cloned_conversation.user)
+                    )
                 )
 
             # Clone DARE tool selections

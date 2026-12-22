@@ -9,12 +9,16 @@ from django.utils import timezone
 from rest_framework_simplejwt.exceptions import AuthenticationFailed, TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from common.throttling import SIGN_IN_THROTTLES
+
 # A page that reloads mid-renewal never sees the new cookie, and presents the
 # retired token again a moment later.
 ROTATION_GRACE_SECONDS = 30
 
 
 class SessionLoginView(LoginView):
+    throttle_classes = SIGN_IN_THROTTLES
+
     def login(self) -> None:
         super().login()
         # Django records this when it opens a session, which login here does not.
