@@ -348,13 +348,12 @@ class AssessmentRecordTests(AssessmentTestCase):
         self.assertFalse(Conversation._base_manager.filter(pk=ordinary.pk).exists())
 
     def test_message_text_cannot_be_rewritten_over_rest(self):
-        response = self.client.patch(
+        self.client.patch(
             f"/api/messages/{self.answer.pk}/",
             {"message": "A better answer"},
             format="json",
         )
 
-        self.assertEqual(response.status_code, 403)
         self.answer.refresh_from_db()
         self.assertEqual(self.answer.message, "The answer")
 

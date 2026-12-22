@@ -506,13 +506,13 @@ class MessageToolCallSerializer(serializers.ModelSerializer):
             return result
 
 
+MESSAGE_REACTION_FIELDS = ("feedback_type", "feedback_text", "feedback_source")
+
+
 class MessageSerializer(serializers.ModelSerializer):
     sender_name = serializers.ReadOnlyField(read_only=True)
     files = AttachedFileSerializer(many=True, read_only=True)
     tags = TagSerializer(many=True, read_only=True)
-    file_ids = serializers.ListField(
-        child=serializers.IntegerField(), write_only=True, required=False
-    )
     snippets = SnippetSerializer(many=True, read_only=True)
     web_search_sources = WebSearchSourceSerializer(many=True, read_only=True)
     llm = serializers.PrimaryKeyRelatedField(read_only=True, allow_null=True)
@@ -537,7 +537,6 @@ class MessageSerializer(serializers.ModelSerializer):
             "message",
             "sender_name",
             "files",
-            "file_ids",
             "tags",
             "snippets",
             "web_search_sources",
@@ -570,33 +569,9 @@ class MessageSerializer(serializers.ModelSerializer):
             "deliberation",
             "workflow_run_id",
         ]
+        # Only the chat writes messages; a request may change its reaction.
         read_only_fields = [
-            "id",
-            "created_at",
-            "sender_name",
-            "files",
-            "tags",
-            "snippets",
-            "web_search_sources",
-            "input_tokens",
-            "output_tokens",
-            "usage_details",
-            "cost",
-            "energy_wh",
-            "carbon_g",
-            "water_ml",
-            "energy_stats",
-            "artifactId",
-            "artifactIds",
-            "tool_calls",
-            "content_type",
-            "content_metadata",
-            "memory_context_data",
-            "memory_write_data",
-            "retrieval_trace",
-            "context_trace",
-            "deliberation",
-            "workflow_run_id",
+            name for name in fields if name not in MESSAGE_REACTION_FIELDS
         ]
 
     def get_artifactId(self, obj):
