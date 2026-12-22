@@ -11,6 +11,8 @@ env = environ.Env()
 environ.Env.read_env(os.path.join(BASE_DIR, ".env"))
 
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
+# The first encrypts saved secrets; the others only open older ones.
+ENCRYPTION_KEYS = env.list("ENCRYPTION_KEYS", default=[])
 # Signs the JWTs this project shares with Research Tools and Socratic Bots. With
 # an empty key anyone can sign a token for any email, so a short one is refused.
 SSO_JWT_KEY = os.getenv("SSO_JWT_KEY", "")
@@ -117,6 +119,12 @@ BACKGROUND_MODEL = os.getenv("BACKGROUND_MODEL", "gpt-5.6-luna")
 CLAUDE_API_KEY = env("CLAUDE_API_KEY", default="")
 GEMINI_API_KEY = env("GEMINI_API_KEY", default="")
 OLLAMA_HOST = env("OLLAMA_HOST", default="http://localhost:11434")
+# LiteLLM gateways on a private network that users' keys may point at, each as it
+# appears in the base URL: host, or host:port.
+LITELLM_PRIVATE_GATEWAYS = [
+    gateway.strip().lower()
+    for gateway in env.list("LITELLM_PRIVATE_GATEWAYS", default=[])
+]
 
 # Embeddings: an OpenAI-compatible /v1/embeddings endpoint ("openai") or Vertex AI
 # ("vertexai"). Documents and queries must share one model, so changing these
@@ -271,8 +279,11 @@ DARE_MCP_GATEWAY_URL = os.getenv(
 # Database toggle for local development
 # Set to True to use PostgreSQL (same as staging/prod), False for SQLite
 USE_POSTGRES = os.getenv("USE_POSTGRES", "False").lower() in ("true", "1", "yes")
-# Internal API key for inter-service communication (SB backend -> DARE backend)
-DARE_INTERNAL_KEY = os.getenv("DARE_INTERNAL_KEY", "local-dev-internal-key")
+# Proves a call comes from Socratic Bots. The fallback is public, so it is for
+# debug mode only; internal endpoints refuse every call while the key is empty.
+DARE_INTERNAL_KEY = os.getenv(
+    "DARE_INTERNAL_KEY", "local-dev-internal-key" if DEBUG == "True" else ""
+)
 
 
 # SyftBox Configuration

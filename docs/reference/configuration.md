@@ -20,6 +20,7 @@ them differently for local development.
 | --- | --- | --- |
 | `DJANGO_SETTINGS_MODULE` | `config.settings.production` | Settings module. `manage.py`, `dare/asgi.py` and `dare/wsgi.py` fall back to production when unset; `.example.env` sets `config.settings.local`. |
 | `DJANGO_SECRET_KEY` | **Required** | Django secret key. Replace the example value before any non-local use. |
+| `ENCRYPTION_KEYS` | *(none)* | Comma-separated keys for saved API keys and connection credentials. The first encrypts, the others open older values. `DJANGO_SECRET_KEY` is used while it is empty. See [rotating secrets](../how-to/administer-dare.md#rotating-secrets). |
 | `JWT_ACCESS_TOKEN_MINUTES` | `15` | How long an access token lasts, at least 1. It cannot be revoked, so this is how long one still works after logout. The frontends renew it silently. |
 | `JWT_REFRESH_TOKEN_DAYS` | `7` | How long a session may go unused, at least 1. Each refresh issues a new refresh token and blacklists the old one, so an active session never expires. Workers delete expired token records daily. |
 | `SSO_JWT_KEY` | **Required** | Signs the JWTs DARE issues (SimpleJWT `SIGNING_KEY`). At least 32 characters, or the app refuses to start: anyone could sign a token with an empty or short key. |
@@ -72,10 +73,27 @@ error and the rest of DARE keeps working.
 | `CLAUDE_API_KEY` | *(none)* | Anthropic API key, for Claude models. |
 | `GEMINI_API_KEY` | *(none)* | Google AI API key, for Gemini models. |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama server URL for self-hosted LLaMA models. |
+| `LITELLM_PRIVATE_GATEWAYS` | *(none)* | Comma-separated LiteLLM gateways on a private network that LiteLLM keys may use (see [Private LiteLLM gateways](#private-litellm-gateways)). |
 | `BACKGROUND_MODEL` | `gpt-5.6-luna` | Model for titles, summaries, memory extraction and Advanced RAG query analysis. |
 | `LLM_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | How long a provider stream may stay silent before the tool loop fails the round. |
 | `LLM_SANDBOX_IDLE_TIMEOUT_SECONDS` | `300` | The same limit while sandbox code runs or files upload. |
 | `BOT_WALLET_ENFORCEMENT_ENABLED` | `0` | `1` applies bot wallet routing (the chatter pays; anonymous chats fall back to the bot owner). |
+
+### Private LiteLLM gateways
+
+Users type the base URL of a LiteLLM key, so DARE reaches it only at a public address and
+verifies its TLS certificate. A gateway on a private network, or on `localhost` in
+development, must be listed, for keys added by users and by admins alike. Write each one as
+it appears in the base URL, `host` or `host:port`, without a default port (80 or 443):
+
+```bash
+LITELLM_PRIVATE_GATEWAYS=localhost:4000,litellm.pittsburgh.example
+```
+
+A listed gateway still needs a valid certificate when its URL is `https`. For an internal
+certificate authority, set `SSL_CERT_FILE` to a bundle that holds the public authorities and
+your own. Gateways set in the environment, such as `EMBEDDING_BASE_URL`, and the base URL an
+admin gives a custom model need no listing.
 
 ## Vertex AI
 
@@ -332,7 +350,7 @@ Used for unified authentication, email links and inter-service calls.
 | `DARE_BACKEND_URL` | *(none)* | Public URL of this backend. |
 | `SOCRATIC_BOTS_FRONTEND_URL` | *(none)* | Socratic Bots frontend URL (optional). |
 | `SOCRATIC_BOTS_BACKEND_URL` | *(none)* | Socratic Bots backend URL (optional). |
-| `DARE_INTERNAL_KEY` | `local-dev-internal-key` | Shared secret for partner backends calling internal endpoints. Replace it in production. |
+| `DARE_INTERNAL_KEY` | *(none)*; `local-dev-internal-key` when `DJANGO_DEBUG=True` | Shared secret for partner backends calling internal endpoints, which refuse every call while it is empty. |
 
 ## Single sign-on (OpenID Connect)
 
@@ -364,6 +382,10 @@ authorization code flow:
 `DARE_BACKEND_URL` and `DARE_FRONTEND_URL` must be set: the first decides whether the
 redirect URL is sent as `https`, the second is where the user lands after signing in.
 
+Sign-in finishes only in the browser that started it, within a minute of leaving the provider.
+The API's session cookie tracks this, so the frontend and API must be on one site, as they must
+for the refresh cookie (see the [production checklist](../how-to/deploy.md#production-checklist)).
+
 How accounts are matched and created:
 
 - A person is recognised by the provider's subject ID. On a first sign-in, an existing DARE
@@ -375,6 +397,9 @@ How accounts are matched and created:
   values exactly (Entra ID sends group object IDs, not names). Leave it empty to manage
   roles in DARE.
 - Groups are read from the ID token and the userinfo response.
+- With `OIDC_ACCESS_CODE` set, a first sign-in needs a free slot in that group. If the group
+  is full, expired, switched off or missing, no account is created and the login page says to
+  ask an administrator. People who already have an account still sign in.
 
 To try it locally, `devops/keycloak/city-test-realm.json` is a Keycloak realm with a `dare`
 client, three groups and five test users (`admin`, `supervisor`, `staff`, `existing` at
