@@ -47,6 +47,7 @@ class MessageValidationService:
             "media_ids": cls._get_list(data, "media_ids"),
             "tag_ids": cls._get_list(data, "tag_ids"),
             "folder_ids": cls._get_list(data, "folder_ids"),
+            "read_folder_ids": cls._get_list(data, "read_folder_ids"),
             "library_ids": cls._get_list(data, "library_ids"),
             "graph_ids": cls._get_list(data, "graph_ids"),
             "referenced_conversation_ids": cls._get_list(

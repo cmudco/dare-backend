@@ -280,6 +280,8 @@ class ConversationSerializer(serializers.ModelSerializer):
             "sort_order",
             "selected_embedding_ids",
             "selected_file_ids",
+            "selected_folder_ids",
+            "selected_read_folder_ids",
             "selected_library_ids",
             "selected_graph_ids",
             "feedback_auto_prompt_count",

@@ -640,6 +640,16 @@ class Conversation(BaseModel):
         blank=True,
         help_text="List of selected file IDs for this conversation.",
     )
+    selected_folder_ids = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Folders searched in this conversation, including files added later.",
+    )
+    selected_read_folder_ids = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Folders read in full in this conversation, including files added later.",
+    )
     selected_library_ids = models.JSONField(
         default=list,
         blank=True,
@@ -822,6 +832,8 @@ class Conversation(BaseModel):
                     if self.selected_embedding_ids
                     else []
                 ),
+                selected_folder_ids=list(self.selected_folder_ids),
+                selected_read_folder_ids=list(self.selected_read_folder_ids),
                 selected_library_ids=(
                     self.selected_library_ids.copy()
                     if self.selected_library_ids

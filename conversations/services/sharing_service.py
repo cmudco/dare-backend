@@ -17,6 +17,7 @@ from conversations.constants import (
     SharingErrorMessage,
 )
 from conversations.models import Conversation
+from conversations.services.source_groups import freeze_groups_into_fork
 from sharing.services.sharing_service import SharingService
 
 logger = logging.getLogger(__name__)
@@ -113,6 +114,8 @@ class ConversationSharingService:
                 custom_title=fork_title,
                 file_owner_id=file_owner_id,
             )
+            if is_cross_user:
+                freeze_groups_into_fork(conversation, forked)
 
         return forked
 

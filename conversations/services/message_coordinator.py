@@ -68,6 +68,7 @@ from conversations.services.message_helpers import (  # Database helpers; Learni
     should_generate_title,
 )
 from conversations.services.message_validation_service import MessageValidationService
+from conversations.services.source_groups import SOURCE_KEYS, add_group_files
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
 from conversations.services.web_search_source_service import WebSearchSourceService
@@ -92,16 +93,6 @@ from users.constants import AuthSourceChoice
 from users.utils import should_run_learning_progress
 
 logger = logging.getLogger(__name__)
-
-# Message fields that attach the user's documents to a turn.
-SOURCE_KEYS = (
-    "file_ids",
-    "embedding_ids",
-    "tag_ids",
-    "folder_ids",
-    "library_ids",
-    "graph_ids",
-)
 
 BOT_OWNER_ALLOWANCE_USED = _(
     "This bot's owner has used their AI gateway allowance. Ask them to raise it."
@@ -912,6 +903,8 @@ class MessageCoordinator:
                 message_data.get("web_search_enabled", False),
             )
             await self._drop_disabled_sources(message_data)
+            if self.user is not None:
+                await database_sync_to_async(add_group_files)(self.user, message_data)
             # Build LLM query request using DTO builder
             # Note: mcp_server_ids are automatically extracted in the builder
             request = LLMQueryRequestBuilder.from_message_data(
