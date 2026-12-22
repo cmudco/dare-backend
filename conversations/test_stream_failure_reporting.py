@@ -85,6 +85,7 @@ class StreamFailureReportingTests(SimpleTestCase):
                 coordinator._save_usage_breakdown = AsyncMock()
                 coordinator._finalize_message = AsyncMock()
                 coordinator._settle_open_calls = AsyncMock()
+                coordinator._record_error = AsyncMock()
                 request = MagicMock()
                 request.requires_audio_transcription.return_value = False
                 request.requires_image_generation.return_value = False

@@ -9,8 +9,8 @@ from typing import Dict, Optional
 
 CONTEXT_OVERFLOW_MESSAGE = (
     "Too long for this model: the files and chat don't fit in its context window. "
-    "Untick some files, use Embeddings to search them, or pick a model with a "
-    "larger context window."
+    "Have some files searched instead of read in full, remove some, or pick a "
+    "model with a larger context window."
 )
 # How Anthropic, OpenAI, LiteLLM and Gemini word a prompt over the window.
 _CONTEXT_OVERFLOW_MARKERS = (

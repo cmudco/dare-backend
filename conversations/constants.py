@@ -232,6 +232,9 @@ class ErrorMessage:
     )
     AI_RESPONSE_ERROR = "Failed to generate AI response"
     STREAM_ERROR = "Failed to stream AI response"
+    MODEL_STALLED = "The model stopped responding before it finished."
+    EMPTY_RESPONSE = "The model ended its reply without writing anything."
+    INTERRUPTED = "The server lost this reply before it finished."
     REGENERATE_ERROR = "Failed to regenerate response"
     EDIT_ERROR = "Failed to edit message"
     FINALIZE_ERROR = "Failed to finalize message"

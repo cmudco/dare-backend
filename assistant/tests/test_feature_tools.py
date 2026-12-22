@@ -140,6 +140,7 @@ class FeatureToolTests(AssistantTestCase):
                 llm=self.llm,
                 input_tokens=tokens,
                 output_tokens=0,
+                cached_input_tokens=tokens // 2,
             )
             Transaction.objects.filter(pk=row.pk).update(
                 created_at=timezone.now() - timedelta(days=days_ago)
@@ -147,6 +148,7 @@ class FeatureToolTests(AssistantTestCase):
         self.assertEqual(self.call(GET_USAGE_BREAKDOWN)["input_tokens"], 1000)
         recent = self.call(GET_USAGE_BREAKDOWN, {"period": "30d"})
         self.assertEqual(recent["input_tokens"], 100)
+        self.assertEqual(recent["input_tokens_served_from_cache"], 50)
         self.assertEqual(recent["models_by_cost"][0]["model"], "Assistant Test")
         self.assertFalse(
             self.call(GET_USAGE_BREAKDOWN, {"period": "1y"})["success"],
@@ -158,6 +160,7 @@ class FeatureToolTests(AssistantTestCase):
         chat = self.chat(
             selected_graph_ids=[graph.id, foreign.id],
             interaction_mode=InteractionMode.MANUAL,
+            last_error={"code": "x", "message": "Overloaded", "at": "2026-12-22"},
         )
         Message.active_objects.create(
             conversation=chat,
@@ -173,6 +176,7 @@ class FeatureToolTests(AssistantTestCase):
         found = self.call(GET_CONVERSATION, {"conversation_id": chat.conversation_id})
         self.assertEqual(found["knowledge_graphs"], ["Watergate"])
         self.assertEqual(found["interaction_mode"], "Manual")
+        self.assertEqual(found["last_error"]["message"], "Overloaded")
         self.assertEqual(
             found["latest_reply_line_up"],
             {"type": "council", "models": ["A", "B"], "chairman": "C"},

@@ -91,6 +91,8 @@ class ToolLoopResult:
     timed_out: bool = False
     cancelled: bool = False
     error_response: Optional[Dict[str, Any]] = None
+    # What the provider said when it failed; ``text`` ends with it too.
+    provider_failure: Optional[str] = None
 
 
 class ToolLoopService:
@@ -255,6 +257,8 @@ class ToolLoopService:
                         round_has_text = True
                         round_text += event.text
                         text_accum += event.text
+                        if event.failure:
+                            result.provider_failure = event.failure
                         await binding.sink.text(text_accum)
 
                     elif event.kind is StreamEventKind.THINKING_DELTA:

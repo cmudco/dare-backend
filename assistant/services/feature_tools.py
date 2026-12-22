@@ -216,6 +216,7 @@ def get_usage_breakdown(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
         "total_cost": totals["total_cost"],
         "estimated_cost_on_litellm_keys": totals["estimated_cost"],
         "input_tokens": totals["total_input_tokens"],
+        "input_tokens_served_from_cache": totals["total_cached_input_tokens"],
         "output_tokens": totals["total_output_tokens"],
         "models_by_cost": [
             {

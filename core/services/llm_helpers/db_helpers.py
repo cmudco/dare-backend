@@ -214,7 +214,9 @@ def get_full_file_contents(file_ids: list, file_processor) -> list:
         return []
 
     file_contents = []
-    files = File.active_objects.filter(id__in=file_ids)
+    # One fixed order: providers charge less for a prompt that starts as the
+    # last one did, and files come first.
+    files = File.active_objects.filter(id__in=file_ids).order_by("id")
     for file in files:
         try:
             content = file_processor.read_file_content(file)

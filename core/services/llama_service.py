@@ -186,7 +186,7 @@ class LlamaService:
         except Exception as e:
             elapsed = time.time() - start_time
             logger.error(f"[LlamaService] Error in stream_chat_completion after {elapsed:.2f}s: {type(e).__name__}: {e}", exc_info=True)
-            yield LLMStreamEvent.text_delta(f"Error: {str(e)}")
+            yield LLMStreamEvent.provider_failure(str(e))
 
     def _prepare_messages_with_images(
         self,

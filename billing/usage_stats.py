@@ -30,6 +30,7 @@ def _model_stat_row(
     is_estimated,
     input_tokens,
     output_tokens,
+    cached_input_tokens,
     transaction_count,
 ):
     """One model's row in the per-model token and cost breakdown.
@@ -52,6 +53,7 @@ def _model_stat_row(
         "llm_provider": provider,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
+        "cached_input_tokens": cached_input_tokens or 0,
         "total_tokens": input_tokens + output_tokens,
         "total_cost": "—" if unpriced else (f"${cost:.6f}" if cost else "$0.00"),
         "total_cost_decimal": cost,
@@ -90,6 +92,7 @@ def model_usage(
     token_sums = {
         "input_tokens": Sum("input_tokens"),
         "output_tokens": Sum("output_tokens"),
+        "cached_input_tokens": Sum("cached_input_tokens"),
         "transaction_count": Count("id"),
     }
 
@@ -103,6 +106,7 @@ def model_usage(
             is_estimated=False,
             input_tokens=stat["input_tokens"],
             output_tokens=stat["output_tokens"],
+            cached_input_tokens=stat["cached_input_tokens"],
             transaction_count=stat["transaction_count"],
         )
         for stat in base_qs.filter(llm__isnull=False)
@@ -120,6 +124,7 @@ def model_usage(
             is_estimated=True,
             input_tokens=stat["input_tokens"],
             output_tokens=stat["output_tokens"],
+            cached_input_tokens=stat["cached_input_tokens"],
             transaction_count=stat["transaction_count"],
         )
         for stat in base_qs.filter(billing_mode=BillingModeChoice.LITELLM)
@@ -137,6 +142,7 @@ def model_usage(
             is_estimated=False,
             input_tokens=stat["input_tokens"],
             output_tokens=stat["output_tokens"],
+            cached_input_tokens=stat["cached_input_tokens"],
             transaction_count=stat["transaction_count"],
         )
         for stat in base_qs.filter(llm__isnull=True)
@@ -169,6 +175,9 @@ def model_usage(
             "estimated_cost_decimal": estimated,
             "total_input_tokens": total_input_tokens,
             "total_output_tokens": total_output_tokens,
+            "total_cached_input_tokens": sum(
+                row["cached_input_tokens"] for row in models_billing_stats
+            ),
             "total_tokens": total_input_tokens + total_output_tokens,
             "total_transactions": sum(
                 row["transaction_count"] for row in models_billing_stats

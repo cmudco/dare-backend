@@ -200,7 +200,7 @@ class OpenAIService:
         except Exception as e:
             logger.exception("OpenAI streaming error")
             error_message = OpenAIErrorHandler.format_error(e)
-            yield LLMStreamEvent.text_delta(f"Error: {error_message}")
+            yield LLMStreamEvent.provider_failure(error_message)
 
     async def get_chat_completion(
         self,

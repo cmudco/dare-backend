@@ -685,6 +685,14 @@ class Conversation(BaseModel):
         blank=True,
         help_text="How much the AI may do on its own in this chat. Null uses the owner's default.",
     )
+    last_error = models.JSONField(
+        null=True,
+        blank=True,
+        help_text=(
+            "Why the latest attempt to answer in this chat failed: code, message "
+            "and time. Null when it went through."
+        ),
+    )
     approved_tools = models.JSONField(
         default=list,
         blank=True,

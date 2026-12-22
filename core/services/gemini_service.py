@@ -138,7 +138,7 @@ class GeminiService:
         except Exception as e:
             logger.exception("Error in Gemini stream_chat_completion")
             error_message = GeminiErrorHandler.format_error(e)
-            yield LLMStreamEvent.text_delta(f"Error: {error_message}")
+            yield LLMStreamEvent.provider_failure(error_message)
 
     async def get_chat_completion(
         self,

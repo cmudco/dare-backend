@@ -175,10 +175,28 @@ class MessageCoordinator:
         self, error_code: str, error_message: str, details: Optional[Dict] = None
     ):
         """Send error response through WebSocket."""
+        await self._record_error(error_code, error_message)
         error_payload = WebSocketResponseService.format_error(
             error_code, error_message, details
         )
         await self.send(error_payload)
+
+    async def _record_error(self, error_code: str, error_message: str) -> None:
+        """Keep why the latest attempt failed: the alert is gone once dismissed."""
+        await self._save_last_error(
+            {
+                "code": error_code,
+                "message": error_message,
+                "at": timezone.now().isoformat(),
+            }
+        )
+
+    @database_sync_to_async
+    def _save_last_error(self, last_error: Optional[Dict[str, str]]) -> None:
+        # A queryset update: concurrent tasks hold other copies of this row.
+        Conversation._base_manager.filter(pk=self.conversation.pk).update(
+            last_error=last_error
+        )
 
     async def _save_attached_images(self, images: List[Dict]) -> List[int]:
         """
@@ -709,6 +727,7 @@ class MessageCoordinator:
 
     async def _run_generation(self, message_obj: Message, **kwargs) -> None:
         """Run ``stream_ai_response`` as an owned task so it can be cancelled."""
+        await self._save_last_error(None)
         task = asyncio.create_task(
             self.stream_ai_response(message_obj=message_obj, **kwargs)
         )
@@ -897,6 +916,7 @@ class MessageCoordinator:
         if not updated:
             return
         reply.message = INTERRUPTED_REPLY
+        await self._record_error(ErrorCode.STREAM_ERROR, ErrorMessage.INTERRUPTED)
         logger.info("[journey] mid=%s marked interrupted", reply.id)
         await self.send(
             await WebSocketResponseService.format_message(
@@ -1064,6 +1084,10 @@ class MessageCoordinator:
                     token_usage=token_usage,
                     regenerate=regenerate,
                 )
+                if result.provider_failure:
+                    await self._record_error(
+                        ErrorCode.AI_RESPONSE_ERROR, result.provider_failure
+                    )
 
                 # Write only new, memory-enabled turns from authenticated users.
                 if (
@@ -1099,6 +1123,9 @@ class MessageCoordinator:
                     token_usage=token_usage,
                     regenerate=regenerate,
                 )
+                await self._record_error(
+                    ErrorCode.AI_RESPONSE_ERROR, ErrorMessage.EMPTY_RESPONSE
+                )
             else:
                 # Some provider streams can close cleanly without yielding a
                 # token or an exception. Treat that as a completed failure,
@@ -1119,6 +1146,9 @@ class MessageCoordinator:
                     ),
                     token_usage=token_usage,
                     regenerate=regenerate,
+                )
+                await self._record_error(
+                    ErrorCode.AI_RESPONSE_ERROR, ErrorMessage.EMPTY_RESPONSE
                 )
 
         except Exception as e:
@@ -1263,7 +1293,7 @@ class MessageCoordinator:
             token_usage=token_usage,
             regenerate=regenerate,
         )
-        await self.send_error(ErrorCode.STREAM_ERROR, ErrorMessage.STREAM_ERROR)
+        await self.send_error(ErrorCode.STREAM_ERROR, ErrorMessage.MODEL_STALLED)
 
     async def _finalize_cancelled_turn(
         self, message_obj: Message, result: ToolLoopResult, regenerate: bool

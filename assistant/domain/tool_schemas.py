@@ -109,7 +109,8 @@ def get_conversation_schema() -> Dict:
         "model and the model of the latest reply (with the full line-up when a "
         "panel or council answered), interaction mode, retrieval (RAG) mode, "
         "attached files, folders and knowledge graphs, enabled tools, connected "
-        "services and message count.",
+        "services, message count, and last_error: why the latest attempt to "
+        "answer failed, or null when it went through.",
         {
             "conversation_id": {
                 "type": "string",
@@ -253,7 +254,8 @@ def list_my_connections_schema() -> Dict:
 def get_usage_breakdown_schema() -> Dict:
     return _function(
         GET_USAGE_BREAKDOWN,
-        "The user's tokens and cost per model, and the estimated energy, carbon "
+        "The user's tokens (with how many input tokens came from the providers' "
+        "cheaper cache) and cost per model, and the estimated energy, carbon "
         "and water behind their replies, for a period. Costs marked as "
         "estimates were billed by a LiteLLM gateway, not DARE.",
         {

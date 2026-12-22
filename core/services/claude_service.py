@@ -148,7 +148,7 @@ class ClaudeService:
         except Exception as e:
             logger.exception(f"Error streaming chat completion: {str(e)}")
             error_message = ClaudeErrorHandler.format_error(e)
-            yield LLMStreamEvent.text_delta(f"Error: {error_message}")
+            yield LLMStreamEvent.provider_failure(error_message)
 
     async def get_chat_completion(
         self,

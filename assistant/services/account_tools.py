@@ -269,6 +269,7 @@ def _conversation(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
         "connected_services": [
             server.name for server in conversation.selected_mcp_servers.all()
         ],
+        "last_error": conversation.last_error,
         "message_count": Message.active_objects.filter(
             conversation=conversation
         ).count(),
