@@ -35,7 +35,7 @@ from mcp.models import MCPServer
 from projects.models import PersonalProject
 from projects.services.project_service import project_model_ref
 from prompts.api.serializers import PromptSerializer
-from prompts.models import Prompt
+from prompts.services import PromptService
 from users.constants import VectorDBChoice
 
 
@@ -87,6 +87,20 @@ class OwnedProjectField(serializers.PrimaryKeyRelatedField):
         return PersonalProject.active_objects.filter(user=user)
 
 
+class SelectablePromptField(serializers.PrimaryKeyRelatedField):
+    """A prompt id the requesting user may use; anything else is "does not exist"."""
+
+    def get_queryset(self):
+        return PromptService.selectable_by(self.context["request"].user)
+
+
+class ConversationPromptSerializer(PromptSerializer):
+    """A chat's prompt, without its author's address: a published chat is public."""
+
+    class Meta(PromptSerializer.Meta):
+        fields = [name for name in PromptSerializer.Meta.fields if name != "user"]
+
+
 class ApplyAgentSerializer(serializers.Serializer):
     agent = serializers.PrimaryKeyRelatedField(
         queryset=Agent.active_objects.none(),
@@ -105,9 +119,8 @@ class ApplyAgentSerializer(serializers.Serializer):
 
 class ConversationSerializer(serializers.ModelSerializer):
     user = serializers.SerializerMethodField()
-    prompt = PromptSerializer(read_only=True)
-    prompt_id = serializers.PrimaryKeyRelatedField(
-        queryset=Prompt.active_objects.all(),
+    prompt = ConversationPromptSerializer(read_only=True)
+    prompt_id = SelectablePromptField(
         source="prompt",
         required=False,
         allow_null=True,
@@ -173,12 +186,6 @@ class ConversationSerializer(serializers.ModelSerializer):
         many=True,
         required=False,
         help_text="DARE tools enabled for this conversation.",
-    )
-    selected_agent = serializers.PrimaryKeyRelatedField(
-        queryset=Agent.active_objects.all(),
-        required=False,
-        allow_null=True,
-        help_text="Selected agent template for this conversation.",
     )
     selected_agent_name = serializers.CharField(
         source="selected_agent.name",
@@ -305,6 +312,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "created_at",
             "user",
             "prompt",
+            "selected_agent",
             "selected_agent_name",
             "is_favorite",
             "assessment",
