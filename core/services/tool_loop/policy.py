@@ -32,11 +32,13 @@ STOPPED_WHILE_RUNNING = _(
 # What the model reads in place of the tool's result.
 REFUSAL_NOTES = {
     ToolRefusal.SKIPPED: (
-        "Not run: the user chose to skip this call. Do not call it again in this "
-        "turn. Carry on without it, or ask what they would like instead."
+        "Not run: DARE showed the user this call before sending it, and they "
+        "pressed Skip. That is their own choice, made on the card rather than in "
+        "a message. Do not call it again in this turn. Carry on without it, or "
+        "ask what they would like instead."
     ),
     ToolRefusal.EXPIRED: (
-        "Not run: this call needs the user's approval and nobody answered. Do not "
+        "Not run: DARE showed the user this call for approval and nobody answered. Do not "
         "call it again in this turn. Say it is still to be done and that they can "
         "ask for it again."
     ),

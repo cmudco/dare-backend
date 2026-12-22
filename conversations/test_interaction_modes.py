@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -184,6 +185,43 @@ class InteractionModeTests(TransactionTestCase):
         self.assertEqual(self.run_tool.await_count, 2)
         await self.chat.arefresh_from_db()
         self.assertEqual(self.chat.approved_tools, [TOOL])
+
+    async def test_calls_without_ids_in_one_step_are_asked_and_saved_apart(self):
+        class TwoAtOnce(_OneToolThenAnswer):
+            async def stream_round(self, prepared, messages, tools, **_):
+                self.seen.append(list(messages))
+                if len(self.seen) > 1:
+                    yield LLMStreamEvent.text_delta("Done.")
+                    return
+                for text in ("first", "second"):
+                    yield LLMStreamEvent.tool_call_start("", TOOL)
+                    yield LLMStreamEvent.tool_call_ready(
+                        ToolCallRequest(
+                            id="", name=TOOL, arguments=json.dumps({"text": text})
+                        )
+                    )
+
+        turn = await self.start(TwoAtOnce())
+        for decision in (ToolApprovalDecision.APPROVE, ToolApprovalDecision.SKIP):
+            await self.wait_for_card()
+            self.card_shown.clear()
+            row = await MessageToolCall.objects.alatest("id")
+            await sync_to_async(answer_tool_approval)(
+                self.chat, self.reply.id, row.tool_call_id, decision
+            )
+        await turn
+
+        self.assertEqual(
+            [
+                (row.arguments["text"], row.status)
+                async for row in MessageToolCall.objects.order_by("id")
+            ],
+            [
+                ("first", ToolCallStatus.COMPLETED),
+                ("second", ToolCallStatus.CANCELLED),
+            ],
+        )
+        self.run_tool.assert_awaited_once()
 
     async def test_unanswered_card_expires_without_running(self):
         with patch.object(interaction_policy, "TOOL_APPROVAL_TIMEOUT_SECONDS", 0):

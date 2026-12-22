@@ -207,7 +207,7 @@ def _history_result_text(row: Any, web_quotes: str = "") -> str:
     request (tool_use without a matching tool_result).
     """
     if row.status == ToolCallStatus.CANCELLED:
-        return f"Not run: {row.error}"
+        return f"Not run. DARE told the user: {row.error}"
     if row.status == "failed" or (not row.result and row.error):
         return f"Error: {row.error or 'tool execution failed'}"
     if _is_unstored_web_search(row):

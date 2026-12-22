@@ -33,6 +33,7 @@ import logging
 import os
 from collections import deque
 from dataclasses import dataclass, field
+from itertools import count
 from typing import Any, Dict, List, Optional
 
 from conversations.constants import MAX_TOOL_ROUNDS
@@ -226,6 +227,7 @@ class ToolLoopService:
             tools = prepared.tools
             pending_calls: List[ToolCallRequest] = []
             synthesized_ids: deque = deque()
+            positions = count()
             round_has_text = False
             round_text = ""
             round_has_thinking = False
@@ -284,7 +286,7 @@ class ToolLoopService:
                             # Providers without call ids (Gemini): synthesize one
                             # and hand it to the matching READY via FIFO order.
                             call_id = synthesize_tool_call_id(
-                                turn_key, round_index, len(synthesized_ids)
+                                turn_key, round_index, next(positions)
                             )
                             synthesized_ids.append(call_id)
                         origin, server_slug, _ = ToolExecutionService._classify(
@@ -315,7 +317,7 @@ class ToolLoopService:
                                 synthesized_ids.popleft()
                                 if synthesized_ids
                                 else synthesize_tool_call_id(
-                                    turn_key, round_index, len(pending_calls)
+                                    turn_key, round_index, next(positions)
                                 )
                             )
                         pending_calls.append(call)
