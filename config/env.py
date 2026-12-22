@@ -111,6 +111,12 @@ BACKGROUND_MODEL = os.getenv("BACKGROUND_MODEL", "gpt-5.6-luna")
 CLAUDE_API_KEY = env("CLAUDE_API_KEY", default="")
 GEMINI_API_KEY = env("GEMINI_API_KEY", default="")
 OLLAMA_HOST = env("OLLAMA_HOST", default="http://localhost:11434")
+# LiteLLM gateways on a private network that users' keys may point at, each as it
+# appears in the base URL: host, or host:port.
+LITELLM_PRIVATE_GATEWAYS = [
+    gateway.strip().lower()
+    for gateway in env.list("LITELLM_PRIVATE_GATEWAYS", default=[])
+]
 
 # Embeddings: an OpenAI-compatible /v1/embeddings endpoint ("openai") or Vertex AI
 # ("vertexai"). Documents and queries must share one model, so changing these
