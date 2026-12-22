@@ -265,8 +265,11 @@ DARE_MCP_GATEWAY_URL = os.getenv(
 # Database toggle for local development
 # Set to True to use PostgreSQL (same as staging/prod), False for SQLite
 USE_POSTGRES = os.getenv("USE_POSTGRES", "False").lower() in ("true", "1", "yes")
-# Internal API key for inter-service communication (SB backend -> DARE backend)
-DARE_INTERNAL_KEY = os.getenv("DARE_INTERNAL_KEY", "local-dev-internal-key")
+# Proves a call comes from Socratic Bots. The fallback is public, so it is for
+# debug mode only; internal endpoints refuse every call while the key is empty.
+DARE_INTERNAL_KEY = os.getenv(
+    "DARE_INTERNAL_KEY", "local-dev-internal-key" if DEBUG == "True" else ""
+)
 
 
 # SyftBox Configuration
