@@ -281,10 +281,11 @@ SOCIALACCOUNT_PROVIDERS = {
         ),
     }
 }
-# The redirect URI sent to the identity provider must match the registered one;
-# behind a TLS-terminating proxy the request itself looks like plain http.
+# Behind a TLS-terminating proxy the request itself looks like plain http, but the
+# redirect URI sent to the identity provider must match the registered one.
 if (env.DARE_BACKEND_URL or "").startswith("https://"):
     ACCOUNT_DEFAULT_HTTP_PROTOCOL = "https"
+    SESSION_COOKIE_SECURE = True
 
 # Signed with the key Research Tools also uses, and identified by email rather
 # than primary key, so its sign-in page can swap a token from here for its own.

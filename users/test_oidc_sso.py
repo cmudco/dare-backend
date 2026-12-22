@@ -1,6 +1,7 @@
 """Single sign-on: who gets in, which role they get, and how tokens reach the frontend."""
 
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 from allauth.core.exceptions import ImmediateHttpResponse
 from allauth.socialaccount.models import SocialAccount, SocialLogin
@@ -14,7 +15,6 @@ from users.adapter import SocialAccountAdapter
 from users.constants import RoleChoice
 from users.models import AccessCodeGroup
 from users.role_service import role_for_groups
-from users.services.oidc_service import issue_login_code
 
 User = get_user_model()
 
@@ -138,16 +138,28 @@ class FirstSignInTests(TestCase):
 
 
 class LoginCodeTests(TestCase):
-    def test_code_buys_tokens_exactly_once(self):
-        user = User.objects.create_user(email="staff@city.test")
-        code = issue_login_code(user)
-        client = APIClient()
+    def setUp(self):
+        self.user = User.objects.create_user(email="staff@city.test")
+        self.browser = APIClient()
+        self.browser.force_login(self.user)
+        landing = self.browser.get("/users/api/sso/complete/").url
+        self.code = parse_qs(urlparse(landing).query)["code"][0]
 
-        first = client.post("/users/api/sso/token/", {"code": code}, format="json")
+    def redeem(self, browser):
+        return browser.post("/users/api/sso/token/", {"code": self.code}, format="json")
+
+    def test_code_buys_tokens_exactly_once(self):
+        first = self.redeem(self.browser)
         self.assertEqual(first.status_code, 200)
-        self.assertEqual(first.json()["user"]["email"], user.email)
+        self.assertEqual(first.json()["user"]["email"], self.user.email)
         self.assertTrue(first.json()["access"])
         self.assertTrue(first.cookies["dare_refresh"]["httponly"])
 
-        second = client.post("/users/api/sso/token/", {"code": code}, format="json")
-        self.assertEqual(second.status_code, 400)
+        self.assertEqual(self.redeem(self.browser).status_code, 400)
+
+    def test_code_works_only_in_the_browser_that_signed_in(self):
+        other = self.redeem(APIClient())
+        self.assertEqual(other.status_code, 400)
+        self.assertNotIn("dare_refresh", other.cookies)
+
+        self.assertEqual(self.redeem(self.browser).status_code, 200)
