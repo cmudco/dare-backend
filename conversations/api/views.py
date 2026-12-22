@@ -165,9 +165,10 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         platform_source = detect_platform_from_request(self.request)
 
-        # Shared conversations: published by other users
+        # The shared library is a list to browse. A single published chat is opened
+        # by `retrieve`, so every other action only finds the requester's own chats.
         shared = self.request.query_params.get("shared", None)
-        if shared == "true":
+        if shared == "true" and self.action == "list":
             if (
                 hasattr(self.request, "user")
                 and self.request.user
