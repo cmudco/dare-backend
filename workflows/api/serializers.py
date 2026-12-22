@@ -5,6 +5,7 @@ from djangorestframework_camel_case.util import underscoreize
 from rest_framework import serializers
 
 from conversations.models import LLM
+from mcp.api.serializers import MCPServerSelectionField
 from prompts.services import PromptService
 from workflows.constants import WorkflowRunStepStatus
 from workflows.handlers.utils import MetadataKey
@@ -186,6 +187,7 @@ class StepNodeDataSerializer(serializers.ModelSerializer):
         required=False,
         allow_null=True,
     )
+    mcp_servers = MCPServerSelectionField(many=True, required=False)
 
     class Meta:
         model = StepNodeData

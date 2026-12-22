@@ -266,6 +266,7 @@ class MCPManager:
                     for key, value in remote_headers.items()
                     if value is not None
                 },
+                public_network_only=server.public_network_only,
             )
             return StreamableHTTPMCPClient(server.remote_url, config)
 

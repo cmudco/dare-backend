@@ -31,7 +31,7 @@ from core.services.dtos.llm_descriptor_dto import litellm_picker_id
 from core.services.energy_service import compute_relatable_stats
 from dare_tools.models import DareTool
 from files.api.serializers import AttachedFileSerializer, FileSerializer, TagSerializer
-from mcp.models import MCPServer
+from mcp.api.serializers import MCPServerSelectionField
 from projects.models import PersonalProject
 from projects.services.project_service import project_model_ref
 from prompts.api.serializers import PromptSerializer
@@ -172,8 +172,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "(GROUP_WALLET) bots without round-tripping back to Socratic Bots."
         ),
     )
-    selected_mcp_server_ids = serializers.PrimaryKeyRelatedField(
-        queryset=MCPServer.active_objects.all(),
+    selected_mcp_server_ids = MCPServerSelectionField(
         source="selected_mcp_servers",
         many=True,
         required=False,
