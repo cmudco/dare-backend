@@ -6,7 +6,6 @@ Handles all real-time chat functionality including:
 - Session-based authentication (public/anonymous users)
 - Conversation subscriptions (join/leave rooms)
 - Message sending and streaming
-- Artifact generation and control
 - Learning progress (Socratic platform)
 
 This namespace replaces the per-conversation ChatConsumer pattern
@@ -329,7 +328,7 @@ class ChatNamespace(socketio.AsyncNamespace):
                 return {'error': 'Not authenticated'}
             
             conv_id = data.get('conversationId')
-            if not conv_id:
+            if conv_id not in session['subscriptions']:
                 return {'success': True}  # Nothing to unsubscribe
             
             # Leave the room
@@ -561,43 +560,6 @@ class ChatNamespace(socketio.AsyncNamespace):
             logger.exception(f"Regenerate response error: {str(e)}")
             return {'error': str(e)}
     
-    # ==================== Artifact Events ====================
-    
-    async def on_continue_artifact(self, sid: str, data: dict) -> dict:
-        """
-        Continue a paused artifact generation.
-        
-        Args:
-            sid: Socket session ID
-            data: {'conversationId': 'uuid', 'artifactId': 'id'}
-        
-        Returns:
-            {'success': True} or {'error': 'message'}
-        """
-        try:
-            session = self.sessions.get(sid)
-            if not session:
-                return {'error': 'Not authenticated'}
-            
-            conv_id = data.get('conversationId')
-            if not conv_id or conv_id not in session['subscriptions']:
-                return {'error': 'Not subscribed to this conversation'}
-            
-            coordinator = self.coordinators.get(f"{sid}_{conv_id}")
-            if not coordinator:
-                return {'error': 'Conversation not initialized'}
-            
-            message_data = await self._parse_turn(
-                coordinator, data, "Continue generating"
-            )
-            
-            await coordinator.handle_continue_artifact(message_data=message_data)
-            return {'success': True}
-            
-        except Exception as e:
-            logger.exception(f"Continue artifact error: {str(e)}")
-            return {'error': str(e)}
-    
     async def on_stop_generation(self, sid: str, data: dict) -> dict:
         """
         Stop the in-flight AI response for a conversation.
@@ -643,41 +605,6 @@ class ChatNamespace(socketio.AsyncNamespace):
             logger.exception(f"Stop generation error: {str(e)}")
             return {'error': str(e)}
 
-    async def on_pause_artifact(self, sid: str, data: dict) -> dict:
-        """
-        Pause an in-progress artifact generation.
-        
-        Args:
-            sid: Socket session ID
-            data: {'conversationId': 'uuid', 'artifactId': 'id'}
-        
-        Returns:
-            {'success': True} or {'error': 'message'}
-        """
-        try:
-            session = self.sessions.get(sid)
-            if not session:
-                return {'error': 'Not authenticated'}
-            
-            conv_id = data.get('conversationId')
-            artifact_id = data.get('artifactId')
-            
-            if not artifact_id:
-                return {'error': 'Missing artifactId'}
-            
-            coordinator = self.coordinators.get(f"{sid}_{conv_id}")
-            if not coordinator:
-                # Still try to pause via direct query
-                await self._pause_artifact_by_id(artifact_id)
-                return {'success': True}
-            
-            await coordinator.handle_pause_artifact(artifact_id=artifact_id)
-            return {'success': True}
-            
-        except Exception as e:
-            logger.exception(f"Pause artifact error: {str(e)}")
-            return {'error': str(e)}
-    
     # ==================== Helper Methods ====================
     
     def _create_send_callback(self, sid: str, conv_id: str):
@@ -721,20 +648,6 @@ class ChatNamespace(socketio.AsyncNamespace):
                 logger.info(f"Paused {count} artifact(s) for conversation {conv_id}")
         except Exception as e:
             logger.exception(f"Error pausing artifacts: {str(e)}")
-    
-    async def _pause_artifact_by_id(self, artifact_id: str):
-        """Pause a specific artifact by ID."""
-        @sync_to_async
-        def pause_artifact():
-            return Artifact.active_objects.filter(
-                id=artifact_id,
-                status__in=[ArtifactStatus.PLANNING, ArtifactStatus.GENERATING]
-            ).update(status=ArtifactStatus.PAUSED)
-        
-        try:
-            await pause_artifact()
-        except Exception as e:
-            logger.exception(f"Error pausing artifact {artifact_id}: {str(e)}")
 
 
 # Register the namespace with the server

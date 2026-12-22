@@ -29,6 +29,8 @@ Subscribe to real-time updates for a conversation. Returns conversation history 
 
 **Callback response:** `{ success: boolean, error?: string, conversationId?: string }`
 
+While the user sits an assessment, only that assessment's chats can be subscribed to.
+
 After subscribing, the server emits a `message` event with `type: 'conversation_history'` containing full message history, then one `generation_active` event per AI turn still streaming in that conversation.
 
 #### `unsubscribe_conversation`
@@ -49,7 +51,6 @@ Send a chat message. Triggers LLM streaming response.
 |---|---|---|---|
 | `conversationId` | `string` | Yes | Conversation UUID |
 | `message` | `string` | Yes | User message text |
-| `active_artifact_id` | `number` | No | Currently open artifact (for intent detection) |
 | *(additional fields)* | `any` | No | Model config, file IDs, etc. |
 
 **Callback response:** `{ success: boolean, error?: string }`
@@ -89,28 +90,6 @@ Regenerate an AI response for a specific message.
 | `conversationId` | `string` | Yes | Conversation UUID |
 | `messageId` | `string` | Yes | Message ID to regenerate |
 | `message_id` | `string` | Yes | Same as messageId (legacy compat) |
-
-**Callback response:** `{ success: boolean, error?: string }`
-
-#### `continue_artifact`
-
-Resume generation of a paused artifact.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `conversationId` | `string` | Yes | Conversation UUID |
-| `artifactId` | `number` | Yes | Artifact ID to continue |
-
-**Callback response:** `{ success: boolean, error?: string }`
-
-#### `pause_artifact`
-
-Pause an in-progress artifact generation.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `conversationId` | `string` | Yes | Conversation UUID |
-| `artifactId` | `number` | Yes | Artifact ID to pause |
 
 **Callback response:** `{ success: boolean, error?: string }`
 

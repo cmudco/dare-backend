@@ -24,19 +24,19 @@ logger = logging.getLogger(__name__)
 
 
 @database_sync_to_async
-def get_prompt(prompt_id: str = None) -> str:
-    """Fetches the prompt if the prompt_id is provided.
+def get_prompt(prompt_id: Optional[str], conversation: Optional[Conversation]) -> str:
+    """The text of a turn's saved prompt, or an empty string.
 
-    Args:
-        prompt_id: UUID of the prompt to fetch
-
-    Returns:
-        Prompt content string or empty string
+    A chat turn's id comes from the browser, so it only counts when it is the
+    prompt attached to that chat. A workflow step's id comes from the step.
     """
-    if prompt_id:
-        prompt = Prompt.active_objects.filter(id=prompt_id).first()
-        return prompt.content if prompt else ""
-    return ""
+    if not prompt_id:
+        return ""
+    prompts = Prompt.active_objects.filter(id=prompt_id)
+    if conversation is not None:
+        prompts = prompts.filter(conversations=conversation)
+    prompt = prompts.first()
+    return prompt.content if prompt else ""
 
 
 def save_library_snippet(message_obj, chunk) -> None:

@@ -13,3 +13,4 @@ class MCPConnectionConfig:
     startup_delay: float = 10.0
     access_token: Optional[str] = None
     remote_headers: dict[str, str] = field(default_factory=dict)
+    public_network_only: bool = True

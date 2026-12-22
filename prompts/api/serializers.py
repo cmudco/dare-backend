@@ -24,7 +24,14 @@ class PromptSerializer(serializers.ModelSerializer):
             'isPublished',
             'canShare',
         ]
-        read_only_fields = ['id', 'user', 'isPublished', 'canShare']
+        read_only_fields = [
+            'id',
+            'user',
+            'version',
+            'parent',
+            'isPublished',
+            'canShare',
+        ]
 
     def get_isPublished(self, obj):
         """Check if this prompt has a published record."""

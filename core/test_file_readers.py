@@ -56,7 +56,7 @@ class PdfReaderTests(SimpleTestCase):
         )
         open_pdf.assert_called_once_with(stream=b"pdf", filetype="pdf")
 
-    @patch("core.services.file_readers.PyPDF2.PdfReader")
+    @patch("core.services.file_readers.pypdf.PdfReader")
     @patch("core.services.file_readers.fitz.open", side_effect=RuntimeError("bad pdf"))
     def test_native_reader_failure_uses_pypdf2(self, _open_pdf, pdf_reader):
         pdf_reader.return_value.pages = [

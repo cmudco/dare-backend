@@ -208,7 +208,9 @@ async def build_standard_messages(
     with trace.stage("prompt") as stage:
         prompt = request.generation.system_prompt
         if prompt is None:
-            prompt = await get_prompt(request.generation.prompt_id)
+            prompt = await get_prompt(
+                request.generation.prompt_id, request.conversation
+            )
         prompt_chars = append_saved_system_prompt(messages, prompt)
         if prompt_chars:
             stage["chars"] = prompt_chars
