@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
 import os
+import sys
 from datetime import timedelta
 from importlib.util import find_spec
 
@@ -197,6 +198,11 @@ if TRUSTED_PROXY_COUNT < 0:
 
 REST_FRAMEWORK = {
     "NUM_PROXIES": TRUSTED_PROXY_COUNT,
+    "DEFAULT_THROTTLE_CLASSES": ["rest_framework.throttling.UserRateThrottle"],
+    "DEFAULT_THROTTLE_RATES": {
+        "user": env.API_THROTTLE_RATE,
+        "email": env.SIGN_IN_THROTTLE_RATE,
+    },
     "DEFAULT_RENDERER_CLASSES": (
         "djangorestframework_camel_case.render.CamelCaseJSONRenderer",
         "djangorestframework_camel_case.render.CamelCaseBrowsableAPIRenderer",
@@ -227,6 +233,9 @@ REST_FRAMEWORK = {
         "ignore_fields": ("nodeStates",),
     },
 }
+# Tests set their own rates: these would make each one need Redis, and share a count.
+if "test" in sys.argv[1:2]:
+    REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"] = {"user": None, "email": None}
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "DARE Platform API",
@@ -286,7 +295,11 @@ SOCIALACCOUNT_PROVIDERS = {
 # redirect URI sent to the identity provider must match the registered one.
 if (env.DARE_BACKEND_URL or "").startswith("https://"):
     ACCOUNT_DEFAULT_HTTP_PROTOCOL = "https"
+    SECURE_HSTS_SECONDS = env.SECURE_HSTS_SECONDS
     SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+if TRUSTED_PROXY_COUNT:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 # Signed with the key Research Tools also uses, and identified by email rather
 # than primary key, so its sign-in page can swap a token from here for its own.

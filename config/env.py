@@ -76,6 +76,12 @@ ACCESS_REQUEST_THROTTLE_RATE = os.getenv("ACCESS_REQUEST_THROTTLE_RATE") or "300
 
 TRUSTED_PROXY_COUNT = int(os.getenv("TRUSTED_PROXY_COUNT") or 0)
 
+# Per signed-in user, or per address when signed out. Socratic Bots calls from one.
+API_THROTTLE_RATE = os.getenv("API_THROTTLE_RATE") or "1200/min"
+# Sign-ins, password resets and verification emails for one account, from one address.
+SIGN_IN_THROTTLE_RATE = os.getenv("SIGN_IN_THROTTLE_RATE") or "20/hour"
+SECURE_HSTS_SECONDS = env.int("SECURE_HSTS_SECONDS", default=31536000)
+
 # sentry
 SENTRY_DSN = os.getenv("SENTRY_DSN")
 # Tags every event so dev and production are separable in the Sentry UI.

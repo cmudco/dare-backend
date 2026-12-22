@@ -3,13 +3,18 @@ from django.db import connection
 from django.utils import timezone
 from redis import Redis
 from rest_framework import status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import (
+    api_view,
+    permission_classes,
+    throttle_classes,
+)
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 
 @api_view(["GET"])
 @permission_classes([AllowAny])
+@throttle_classes([])  # counting needs Redis, whose state is what these report
 def health_check(request):
     return Response(
         {
@@ -24,6 +29,7 @@ def health_check(request):
 
 @api_view(["GET"])
 @permission_classes([AllowAny])
+@throttle_classes([])
 def readiness_check(request):
     checks = {}
 

@@ -1,3 +1,4 @@
+from dj_rest_auth.views import PasswordResetView
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 from users.api.views import (
@@ -20,6 +21,7 @@ from users.api.oidc_views import (
     sso_complete,
     sso_login,
 )
+from common.throttling import SIGN_IN_THROTTLES
 from users.constants import APP_NAME
 from users.api.access_requests import AccessRequestView, SignupOptionsView
 from users.api.registration import CustomRegisterView
@@ -42,10 +44,15 @@ urlpatterns = [
     path("dj-rest-auth/registration/verify-email/", CustomVerifyEmailView.as_view(), name="rest_verify_email"),
     path(
         "dj-rest-auth/registration/resend-email/",
-        CustomResendEmailVerificationView.as_view(),
+        CustomResendEmailVerificationView.as_view(throttle_classes=SIGN_IN_THROTTLES),
         name="rest_resend_email",
     ),
     path("dj-rest-auth/login/", SessionLoginView.as_view(), name="rest_login"),
+    path(
+        "dj-rest-auth/password/reset/",
+        PasswordResetView.as_view(throttle_classes=SIGN_IN_THROTTLES),
+        name="rest_password_reset",
+    ),
     path(
         "dj-rest-auth/token/refresh/",
         SessionRefreshView.as_view(),
