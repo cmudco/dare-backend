@@ -5,7 +5,8 @@ from djangorestframework_camel_case.util import underscoreize
 from rest_framework import serializers
 
 from conversations.models import LLM
-from prompts.models import Prompt
+from mcp.api.serializers import MCPServerSelectionField
+from prompts.services import PromptService
 from workflows.constants import WorkflowRunStepStatus
 from workflows.handlers.utils import MetadataKey
 from workflows.handlers.utils.constants import NodeType
@@ -171,16 +172,22 @@ class WorkflowSerializer(serializers.ModelSerializer):
 # ==========================================
 
 
+class SelectablePromptField(serializers.PrimaryKeyRelatedField):
+    """A prompt the workflow's owner, passed as ``context["owner"]``, may use."""
+
+    def get_queryset(self):
+        return PromptService.selectable_by(self.context["owner"])
+
+
 class StepNodeDataSerializer(serializers.ModelSerializer):
     # Make fields explicitly optional for save operations
-    prompt = serializers.PrimaryKeyRelatedField(
-        queryset=Prompt.active_objects.all(), required=False, allow_null=True
-    )
+    prompt = SelectablePromptField(required=False, allow_null=True)
     llm = serializers.PrimaryKeyRelatedField(
         queryset=LLM.objects.all(),
         required=False,
         allow_null=True,
     )
+    mcp_servers = MCPServerSelectionField(many=True, required=False)
 
     class Meta:
         model = StepNodeData
@@ -223,9 +230,7 @@ class ChatOutputNodeDataSerializer(serializers.ModelSerializer):
 
 class StructuredOutputNodeDataSerializer(serializers.ModelSerializer):
     routes = serializers.JSONField(required=False, allow_null=True)
-    prompt = serializers.PrimaryKeyRelatedField(
-        queryset=Prompt.active_objects.all(), required=False, allow_null=True
-    )
+    prompt = SelectablePromptField(required=False, allow_null=True)
     llm = serializers.PrimaryKeyRelatedField(
         queryset=LLM.objects.all(),
         required=False,
@@ -537,7 +542,10 @@ class WorkflowNodeSerializer(serializers.ModelSerializer):
                 k: v for k, v in snake_case_data.items() if k in allowed_fields
             }
 
-            data_serializer = serializer_class(data=filtered_data)
+            data_serializer = serializer_class(
+                data=filtered_data,
+                context={"owner": validated_data["workflow"].user},
+            )
             if data_serializer.is_valid(raise_exception=True):
                 data_object = data_serializer.save()
 
@@ -577,7 +585,10 @@ class WorkflowNodeSerializer(serializers.ModelSerializer):
 
                 # Update the existing data object
                 data_serializer = serializer_class(
-                    instance.data_object, data=filtered_data, partial=True
+                    instance.data_object,
+                    data=filtered_data,
+                    partial=True,
+                    context={"owner": instance.workflow.user},
                 )
                 if data_serializer.is_valid(raise_exception=True):
                     data_serializer.save()

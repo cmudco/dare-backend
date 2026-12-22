@@ -4,7 +4,7 @@ import secrets
 
 import jwt
 from django.contrib.auth import get_user_model
-from django.core.cache import cache
+from django.utils.crypto import constant_time_compare
 
 from config import env
 from users.models import AccessCodeGroup
@@ -20,7 +20,7 @@ ID_TOKEN_ALGORITHMS = [
 ]  # fmt: skip
 
 LOGIN_CODE_TTL_SECONDS = 60
-LOGIN_CODE_CACHE_PREFIX = "oidc-login-code:"
+LOGIN_SESSION_KEY = "sso_login"
 
 
 def oidc_enabled() -> bool:
@@ -76,29 +76,26 @@ def sync_platform_role(user, claims: dict) -> None:
 def onboard_sso_user(user, claims: dict) -> None:
     """A first sign-in joins the configured access-code group, then takes its role."""
     code_group = (
-        AccessCodeGroup.objects.filter(access_code=env.OIDC_ACCESS_CODE).first()
+        AccessCodeGroup.objects.get(access_code=env.OIDC_ACCESS_CODE)
         if env.OIDC_ACCESS_CODE
         else None
     )
-    if code_group:
-        code_group.use_code()
     onboard_user(user, code_group)
     sync_platform_role(user, claims)
 
 
-def issue_login_code(user) -> str:
-    """A short-lived, single-use code the frontend trades for the user's tokens."""
+def issue_login_code(session, user) -> str:
+    """A short-lived code the browser holding ``session`` trades for the user's tokens."""
     code = secrets.token_urlsafe(32)
-    cache.set(LOGIN_CODE_CACHE_PREFIX + code, user.pk, LOGIN_CODE_TTL_SECONDS)
+    session[LOGIN_SESSION_KEY] = {"code": code, "user_id": user.pk}
+    session.set_expiry(LOGIN_CODE_TTL_SECONDS)
     return code
 
 
-def redeem_login_code(code: str):
-    """The user a code was issued for, or None. A code works once."""
-    key = LOGIN_CODE_CACHE_PREFIX + code
-    user_id = cache.get(key)
-    # delete() reports whether this caller removed the key, so of two
-    # concurrent redemptions only one gets the user.
-    if user_id is None or not cache.delete(key):
+def redeem_login_code(session, code: str):
+    """The user who finished signing in with ``session``, or None. A code works once."""
+    login = session.get(LOGIN_SESSION_KEY)
+    if login is None or not constant_time_compare(login["code"], code):
         return None
-    return get_user_model().objects.filter(pk=user_id, is_active=True).first()
+    session.flush()
+    return get_user_model().objects.filter(pk=login["user_id"], is_active=True).first()

@@ -222,6 +222,7 @@ class WorkflowRunRepository:
         """
         partial_run = WorkflowRun.active_objects.filter(
             workflow_id=workflow_id,
+            workflow__user=user,
             user=user,
             is_partial=True,
             ended_at__isnull=True

@@ -11,6 +11,7 @@ from assessments.services.lock import catalog_group
 from common.managers import ActiveObjectsManager
 from common.models import BaseModel, TimeStampMixin
 from core.fields import EncryptedCharField
+from mcp.services.server_access import visible_servers
 
 from .constants import (
     DEFAULT_MAX_INPUT_TOKENS,
@@ -835,10 +836,12 @@ class Conversation(BaseModel):
             )
             cloned_conversation.save()
 
-            # Clone MCP server selections
+            # Clone the MCP server selections the copy's owner may use
             if self.selected_mcp_servers.exists():
                 cloned_conversation.selected_mcp_servers.set(
-                    self.selected_mcp_servers.all()
+                    self.selected_mcp_servers.filter(
+                        pk__in=visible_servers(cloned_conversation.user)
+                    )
                 )
 
             # Clone DARE tool selections

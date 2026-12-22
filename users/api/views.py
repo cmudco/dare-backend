@@ -19,7 +19,7 @@ from django.utils import timezone
 from django_rq import enqueue, get_queue
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -467,7 +467,8 @@ class InternalSetRoleView(APIView):
     - If is_professor=False and user has no DARE access → SB_USER
     """
 
-    permission_classes = [AllowAny]
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
 
     # Roles that have DARE access
     DARE_ACCESS_ROLES = {
@@ -478,12 +479,6 @@ class InternalSetRoleView(APIView):
     }
 
     def post(self, request, *args, **kwargs):
-        # Verify internal key
-        internal_key = request.headers.get("X-Internal-Key", "")
-        expected_key = getattr(settings, "DARE_INTERNAL_KEY", "")
-        if not internal_key or internal_key != expected_key:
-            return Response({"error": "Unauthorized"}, status=status.HTTP_403_FORBIDDEN)
-
         user_id = request.data.get("user_id")
         platform_role = request.data.get("platform_role")
         is_professor = request.data.get(
@@ -664,14 +659,10 @@ class InternalVoiceAccessCodeView(APIView):
     }
     """
 
-    permission_classes = [AllowAny]
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
 
     def post(self, request, *args, **kwargs):
-        internal_key = request.headers.get("X-Internal-Key", "")
-        expected_key = getattr(settings, "DARE_INTERNAL_KEY", "")
-        if not expected_key or internal_key != expected_key:
-            return Response({"error": "Unauthorized"}, status=status.HTTP_403_FORBIDDEN)
-
         access_code = str(request.data.get("access_code", "")).strip()
         action_name = request.data.get("action", "ensure")
         if not access_code:

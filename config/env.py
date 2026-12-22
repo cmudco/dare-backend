@@ -11,6 +11,8 @@ env = environ.Env()
 environ.Env.read_env(os.path.join(BASE_DIR, ".env"))
 
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
+# The first encrypts saved secrets; the others only open older ones.
+ENCRYPTION_KEYS = env.list("ENCRYPTION_KEYS", default=[])
 # Signs the JWTs this project shares with Research Tools and Socratic Bots. With
 # an empty key anyone can sign a token for any email, so a short one is refused.
 SSO_JWT_KEY = os.getenv("SSO_JWT_KEY", "")
@@ -74,6 +76,12 @@ ACCESS_REQUEST_THROTTLE_RATE = os.getenv("ACCESS_REQUEST_THROTTLE_RATE") or "300
 
 TRUSTED_PROXY_COUNT = int(os.getenv("TRUSTED_PROXY_COUNT") or 0)
 
+# Per signed-in user, or per address when signed out. Socratic Bots calls from one.
+API_THROTTLE_RATE = os.getenv("API_THROTTLE_RATE") or "1200/min"
+# Sign-ins, password resets and verification emails for one account, from one address.
+SIGN_IN_THROTTLE_RATE = os.getenv("SIGN_IN_THROTTLE_RATE") or "20/hour"
+SECURE_HSTS_SECONDS = env.int("SECURE_HSTS_SECONDS", default=31536000)
+
 # sentry
 SENTRY_DSN = os.getenv("SENTRY_DSN")
 # Tags every event so dev and production are separable in the Sentry UI.
@@ -111,6 +119,12 @@ BACKGROUND_MODEL = os.getenv("BACKGROUND_MODEL", "gpt-5.6-luna")
 CLAUDE_API_KEY = env("CLAUDE_API_KEY", default="")
 GEMINI_API_KEY = env("GEMINI_API_KEY", default="")
 OLLAMA_HOST = env("OLLAMA_HOST", default="http://localhost:11434")
+# LiteLLM gateways on a private network that users' keys may point at, each as it
+# appears in the base URL: host, or host:port.
+LITELLM_PRIVATE_GATEWAYS = [
+    gateway.strip().lower()
+    for gateway in env.list("LITELLM_PRIVATE_GATEWAYS", default=[])
+]
 
 # Embeddings: an OpenAI-compatible /v1/embeddings endpoint ("openai") or Vertex AI
 # ("vertexai"). Documents and queries must share one model, so changing these

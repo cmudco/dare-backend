@@ -32,8 +32,7 @@ FROM python:3.13-slim
 # Install RUNTIME system libraries (shared .so files that Python packages link to):
 #   libpq5              = PostgreSQL client lib — psycopg2 needs this to talk to Postgres
 #   ffmpeg              = Video/audio processing — used by ffmpeg-python for frame extraction
-#   libglib2.0-0        = GLib library — required by OpenCV (opencv-python) at runtime
-#   libgl1              = OpenGL — linked by the regular OpenCV wheel, even without a display
+#   libglib2.0-0        = GLib library — required by OpenCV (opencv-python-headless) at runtime
 #   libpango-1.0-0      = Text layout engine — required by WeasyPrint for PDF generation
 #   libpangocairo-1.0-0 = Pango + Cairo bridge — WeasyPrint renders PDFs through Cairo
 #   libharfbuzz0b       = Text shaping — WeasyPrint uses this for font rendering
@@ -44,7 +43,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
     ffmpeg \
     libglib2.0-0 \
-    libgl1 \
     libpango-1.0-0 \
     libpangocairo-1.0-0 \
     libharfbuzz0b \
