@@ -16,6 +16,7 @@ from core.services.background_model_service import (
 )
 from core.services.billing_service import BillingService
 from core.services.dtos import LLMDescriptor
+from core.services.llm_utils.stream_processors import OUT_OF_TOKENS_NOTE
 from files.models import File, Tag
 from users.models import User
 
@@ -189,6 +190,10 @@ class ConversationService:
         if not raw:
             return "New Chat"
         first_line = raw.strip().splitlines()[0]
+        # A length stop can emit the chat warning as the only text delta.
+        if first_line == OUT_OF_TOKENS_NOTE:
+            logger.info("Conversation title skipped: output token limit reached")
+            return "New Chat"
         title = first_line.strip().lstrip("#*- ").strip().strip("\"'`").strip()
         # Provider failures surface as error text in the aggregated stream
         # rather than exceptions; never let that become a title.
