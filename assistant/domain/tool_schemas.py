@@ -21,6 +21,7 @@ from assistant.constants import (
     LIST_MY_PROJECTS,
     LIST_MY_RESEARCH,
     LIST_MY_WORKFLOWS,
+    LIST_SUGGESTIONS,
     PLAN_MAX_ACTIONS,
     PROPOSE_CHANGES,
     SEARCH_MY_PROMPTS,
@@ -353,6 +354,8 @@ def propose_changes_schema() -> Dict:
         "- add_graph_to_chats / remove_graph_from_chats: name=graph name from "
         "list_my_graphs, conversation_ids. Projects cannot hold a graph; add it "
         "to the project's chats.\n"
+        "- search_files_in_chats: conversation_ids. Their documents read in full are "
+        "searched instead, which sends far fewer tokens.\n"
         "- create_agent: name=agent name, agent={options (1-3 models, each "
         "with why), enable_web_search, web_search_why, optional prompt "
         "{prompt_id, why}, description}. The user picks the model on the card.",
@@ -392,6 +395,18 @@ def propose_changes_schema() -> Dict:
             },
         },
         required=("summary", "actions"),
+    )
+
+
+def list_suggestions_schema() -> Dict:
+    return _function(
+        LIST_SUGGESTIONS,
+        "What DARE noticed across the user's account that needs attention or "
+        "could work better: failures, things waiting for them, sources they keep "
+        "picking again, a low balance. Use it when they ask what to do next, "
+        "what needs attention or how to get more out of DARE. An empty list "
+        "means nothing stands out.",
+        {},
     )
 
 

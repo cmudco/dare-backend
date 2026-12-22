@@ -5,6 +5,7 @@ graph later are used from the next message on. Groups resolve only for the user
 who owns them.
 """
 
+from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from django.db.models import Q
@@ -24,6 +25,22 @@ SOURCE_KEYS = (
     "library_ids",
     "graph_ids",
 )
+
+_PICKED_SOURCES = (
+    "selected_file_ids",
+    "selected_embedding_ids",
+    "selected_folder_ids",
+    "selected_read_folder_ids",
+)
+
+
+@dataclass(frozen=True)
+class SwitchedSources:
+    """What one chat searches now and read in full before."""
+
+    chat_pk: int
+    file_ids: List[int]
+    folder_ids: List[int]
 
 
 def folder_file_ids(user, folder_ids: Iterable[int]) -> List[int]:
@@ -47,6 +64,11 @@ def _document_ids(user, group: Q, **filters) -> List[int]:
 
 def _merged(ids: Iterable[int], more: Iterable[int]) -> List[int]:
     return list(dict.fromkeys([*ids, *more]))
+
+
+def _without(ids: Iterable[int], dropped: Iterable[int]) -> List[int]:
+    dropped = set(dropped)
+    return [pk for pk in ids if pk not in dropped]
 
 
 def add_group_files(user, message_data: Dict[str, Any]) -> None:
@@ -89,6 +111,71 @@ def freeze_groups_into_fork(original: Conversation, fork: Conversation) -> None:
             "selected_graph_ids",
         ]
     )
+
+
+def searchable_instead(chat: Conversation) -> SwitchedSources:
+    """What this chat reads in full and could search. A file that is not indexed
+    cannot be searched, so it stays, and so does a folder that holds one."""
+    unindexed = File.active_objects.filter(user=chat.user, is_media=False).exclude(
+        status=FileStatus.PROCESSED
+    )
+    indexed = set(
+        _document_ids(
+            chat.user, Q(id__in=chat.selected_file_ids), status=FileStatus.PROCESSED
+        )
+    )
+    incomplete = set(
+        unindexed.filter(folders__id__in=chat.selected_read_folder_ids).values_list(
+            "folders__id", flat=True
+        )
+    )
+    return SwitchedSources(
+        chat_pk=chat.pk,
+        file_ids=[pk for pk in chat.selected_file_ids if pk in indexed],
+        folder_ids=_without(chat.selected_read_folder_ids, incomplete),
+    )
+
+
+def search_instead_of_reading(user, chat_pks: Iterable[int]) -> List[SwitchedSources]:
+    """Search what these chats read in full; returns only the chats that changed."""
+    chats = list(
+        Conversation._base_manager.select_for_update(of=("self",))
+        .filter(user=user, pk__in=chat_pks)
+        .select_related("user")
+    )
+    switched = []
+    for chat in chats:
+        change = searchable_instead(chat)
+        if not (change.file_ids or change.folder_ids):
+            continue
+        chat.selected_file_ids = _without(chat.selected_file_ids, change.file_ids)
+        chat.selected_embedding_ids = _merged(
+            chat.selected_embedding_ids, change.file_ids
+        )
+        chat.selected_read_folder_ids = _without(
+            chat.selected_read_folder_ids, change.folder_ids
+        )
+        chat.selected_folder_ids = _merged(chat.selected_folder_ids, change.folder_ids)
+        switched.append(change)
+    Conversation._base_manager.bulk_update(chats, _PICKED_SOURCES)
+    return switched
+
+
+def read_in_full_again(user, switched: Iterable[SwitchedSources]) -> None:
+    """Undo search_instead_of_reading; sources removed since stay removed."""
+    changes = {change.chat_pk: change for change in switched}
+    chats = list(
+        Conversation._base_manager.select_for_update().filter(user=user, pk__in=changes)
+    )
+    for chat in chats:
+        change = changes[chat.pk]
+        files = [pk for pk in change.file_ids if pk in chat.selected_embedding_ids]
+        folders = [pk for pk in change.folder_ids if pk in chat.selected_folder_ids]
+        chat.selected_embedding_ids = _without(chat.selected_embedding_ids, files)
+        chat.selected_file_ids = _merged(chat.selected_file_ids, files)
+        chat.selected_folder_ids = _without(chat.selected_folder_ids, folders)
+        chat.selected_read_folder_ids = _merged(chat.selected_read_folder_ids, folders)
+    Conversation._base_manager.bulk_update(chats, _PICKED_SOURCES)
 
 
 def add_graph_to_chats(

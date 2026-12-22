@@ -27,6 +27,7 @@ from assistant.constants import (
     LIST_MY_PROJECTS,
     LIST_MY_RESEARCH,
     LIST_MY_WORKFLOWS,
+    LIST_SUGGESTIONS,
     PROPOSE_CHANGES,
     SEARCH_MY_PROMPTS,
     START_PAGE_TOUR,
@@ -40,7 +41,8 @@ from assistant.services.feature_tools import (
     list_my_research,
     list_my_workflows,
 )
-from assistant.services.proposal_service import apply_actions, propose_changes
+from assistant.services.proposal_service import propose_in_mode
+from assistant.services.suggestion_service import account_suggestions
 from billing.constants import UserWalletPreferenceTypeChoice
 from billing.models import UserWalletPreference, Wallet
 from conversations.constants import ConversationSource, SenderType
@@ -53,11 +55,6 @@ from knowledge_graph.models import KnowledgeGraph
 from projects.services.project_service import owned_projects
 from users.constants import InteractionMode
 from users.services.stats_service import get_user_stats
-
-MANUAL_CHANGES_ERROR = (
-    "The user works in Manual mode, so you cannot prepare changes. Tell them how "
-    "to do it themselves, one step at a time."
-)
 
 _FILE_STATUS_BY_NAME = {
     "processing": FileStatus.PROCESSING,
@@ -85,18 +82,10 @@ def execute_account_tool(
     user,
     mode: str,
 ) -> Dict[str, Any]:
-    """``mode`` decides what a plan of changes becomes: refused in Manual, a
-    card to review in Augmented, applied (with Undo) in Automated."""
     if tool_name in _READERS:
         return _READERS[tool_name](user, arguments)
     if tool_name == PROPOSE_CHANGES:
-        if mode == InteractionMode.MANUAL:
-            return {"success": False, "error": MANUAL_CHANGES_ERROR}
-        result = propose_changes(user, arguments)
-        if mode == InteractionMode.AUTOMATED and result["success"]:
-            apply_actions(user, result["proposal_id"])
-            result["applied"] = True
-        return result
+        return propose_in_mode(user, arguments, mode)
     if tool_name == START_PAGE_TOUR:
         return _start_page_tour(arguments)
     return {"success": False, "error": f"Unknown assistant tool: {tool_name}"}
@@ -339,4 +328,5 @@ _READERS: Dict[str, Callable[[Any, Dict[str, Any]], Dict[str, Any]]] = {
     LIST_MY_RESEARCH: lambda user, _: list_my_research(user),
     LIST_MY_CONNECTIONS: lambda user, _: list_my_connections(user),
     GET_USAGE_BREAKDOWN: get_usage_breakdown,
+    LIST_SUGGESTIONS: lambda user, _: account_suggestions(user),
 }

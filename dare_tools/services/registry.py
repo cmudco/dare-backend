@@ -21,6 +21,7 @@ from assistant.domain.tool_schemas import (
     list_my_projects_schema,
     list_my_research_schema,
     list_my_workflows_schema,
+    list_suggestions_schema,
     propose_changes_schema,
     search_my_prompts_schema,
     search_platform_docs_schema,
@@ -865,8 +866,8 @@ def _claude_schema(openai_schema: Callable[[], Dict]) -> Callable[[], Dict]:
 
 
 def _assistant_tool(slug: str, name: str, openai_schema: Callable[[], Dict]) -> Dict:
-    # Assistant-only: no DareTool row, so it never appears in the chat tool
-    # drawer; routed by ToolExecutionService (needs the requesting user).
+    # No DareTool row, so it never appears in the chat tool drawer; routed by
+    # ToolExecutionService (needs the requesting user).
     return {
         "name": name,
         "slug": slug,
@@ -1021,6 +1022,9 @@ class DareToolRegistry:
         ),
         "get_usage_breakdown": _assistant_tool(
             "get_usage_breakdown", "Usage Breakdown", get_usage_breakdown_schema
+        ),
+        "list_suggestions": _assistant_tool(
+            "list_suggestions", "List Suggestions", list_suggestions_schema
         ),
         "propose_changes": _assistant_tool(
             "propose_changes", "Propose Changes", propose_changes_schema

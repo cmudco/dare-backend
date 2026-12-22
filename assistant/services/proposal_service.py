@@ -39,6 +39,12 @@ from feature_flags.constants import ENABLE_RAG
 from feature_flags.services import is_flag_enabled_for_user
 from files.models import Tag
 from knowledge_graph.models import KnowledgeGraph
+from users.constants import InteractionMode
+
+MANUAL_CHANGES_ERROR = (
+    "The user works in Manual mode, so you cannot prepare changes. Tell them how "
+    "to do it themselves, one step at a time."
+)
 
 
 class ProposalNotFound(Exception):
@@ -94,6 +100,18 @@ def propose_changes(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
         "actions": len(actions),
         "deletes": sum(action["type"].startswith("delete") for action in actions),
     }
+
+
+def propose_in_mode(user, arguments: Dict[str, Any], mode: str) -> Dict[str, Any]:
+    """``mode`` decides what a plan of changes becomes: refused in Manual, a
+    card to review in Augmented, applied (with Undo) in Automated."""
+    if mode == InteractionMode.MANUAL:
+        return {"success": False, "error": MANUAL_CHANGES_ERROR}
+    result = propose_changes(user, arguments)
+    if mode == InteractionMode.AUTOMATED and result["success"]:
+        apply_actions(user, result["proposal_id"])
+        result["applied"] = True
+    return result
 
 
 def _reference_errors(user, actions, file_names, chat_titles, roster) -> List[str]:
