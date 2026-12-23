@@ -15,7 +15,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
 from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -260,6 +260,8 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
             and self.request.user.is_authenticated
         ):
             user = self.request.user
+        if user is None and serializer.validated_data.get("bot_id") is None:
+            raise NotAuthenticated()
         extra = {}
         if platform_source == AuthSourceChoice.SOCRATIC_BOTS:
             extra["history_limit"] = SOCRATIC_HISTORY_LIMIT
