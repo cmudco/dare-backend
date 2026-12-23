@@ -26,6 +26,13 @@ def conversation_files(conversation) -> QuerySet[File]:
     return File.active_objects.filter(allowed)
 
 
+def files_from_others(conversation, viewer) -> QuerySet[File]:
+    """Files the chat shows its viewer besides the viewer's own."""
+    if conversation.user_id == viewer.id:
+        return File.active_objects.filter(shared_with_conversations=conversation)
+    return conversation.files_in_use()
+
+
 def hold_to_readable_files(message_data: Dict[str, Any], conversation) -> None:
     """Cut the turn's files down in place to those its chat may read."""
     for key in FILE_KEYS:
