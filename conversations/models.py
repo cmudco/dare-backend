@@ -760,7 +760,7 @@ class Conversation(BaseModel):
     def __str__(self):
         return f"Conversation {self.conversation_id}"
 
-    def _files_in_use(self):
+    def files_in_use(self):
         """The owner's files this conversation has selected or attached."""
         selected = [
             *(self.selected_file_ids or ()),
@@ -854,7 +854,7 @@ class Conversation(BaseModel):
             )
             cloned_conversation.save()
             cloned_conversation.shared_files.set(
-                self._files_in_use() if is_fork else self.shared_files.all()
+                self.files_in_use() if is_fork else self.shared_files.all()
             )
 
             # Clone the MCP server selections the copy's owner may use
