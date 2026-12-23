@@ -77,6 +77,10 @@ class LLMDeletionOptionsSerializer(serializers.Serializer):
     )
 
 
+class IdListField(serializers.ListField):
+    child = serializers.IntegerField(min_value=1)
+
+
 class OwnedProjectField(serializers.PrimaryKeyRelatedField):
     """A project id the requesting user owns; anything else is "does not exist"."""
 
@@ -172,6 +176,11 @@ class ConversationSerializer(serializers.ModelSerializer):
             "(GROUP_WALLET) bots without round-tripping back to Socratic Bots."
         ),
     )
+    selected_media_ids = IdListField(required=False)
+    selected_embedding_ids = IdListField(required=False)
+    selected_file_ids = IdListField(required=False)
+    selected_library_ids = IdListField(required=False)
+    selected_graph_ids = IdListField(required=False)
     selected_mcp_server_ids = MCPServerSelectionField(
         source="selected_mcp_servers",
         many=True,

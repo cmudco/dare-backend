@@ -8,14 +8,14 @@ from urllib.parse import quote
 import markdown
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, OuterRef, Q, Subquery
+from django.db.models import Count, OuterRef, Prefetch, Q, Subquery
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.template.loader import render_to_string
 from django.utils import timezone
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -24,6 +24,7 @@ from agents.services.agent_service import apply_agent
 from assessments.services.lock import scope_to_running_assessment
 from assessments.services.participation import running_assessment_for
 from conversations.api.content_negotiation import ArtifactDownloadContentNegotiation
+from conversations.api.internal_views import HasInternalKey
 from conversations.api.mixins import ConversationSharingMixin
 from conversations.constants import (
     SOCRATIC_HISTORY_LIMIT,
@@ -72,6 +73,7 @@ from conversations.services.sharing_service import (
     ConversationSharingService,
     SharingValidationError,
 )
+from conversations.services.turn_files import conversation_files
 from core.services.pdf_renderer import render_pdf
 from core.services.sb_client import SocraticBooksClient
 from dare_tools.services.artifact_pdf_generator import (
@@ -106,6 +108,8 @@ from .serializers import (
 # fmt: on
 
 logger = logging.getLogger(__name__)
+
+BOT_LINK_FIELDS = frozenset({"bot_id", "access_code"})
 
 
 class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
@@ -233,7 +237,20 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
         else:
             instance.delete()
 
+    def _check_bot_link(self, serializer):
+        """Socratic Bots knows who may use a bot, so only it links a chat to one."""
+        if (
+            serializer.validated_data.keys() & BOT_LINK_FIELDS
+            and not HasInternalKey().has_permission(self.request, self)
+        ):
+            raise PermissionDenied("Open this bot in Socratic Bots to chat with it.")
+
+    def perform_update(self, serializer):
+        self._check_bot_link(serializer)
+        serializer.save()
+
     def perform_create(self, serializer):
+        self._check_bot_link(serializer)
         platform_source = detect_platform_from_request(self.request)
         # For public bots, user can be null
         user = None
@@ -742,7 +759,15 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
                 conversation.messages.filter(is_active=True, is_deleted=False)
                 .select_related("llm")
                 .prefetch_related(
-                    "files__tags", "tags", "snippets__file", "web_search_sources"
+                    Prefetch(
+                        "files",
+                        queryset=conversation_files(conversation).prefetch_related(
+                            "tags"
+                        ),
+                    ),
+                    "tags",
+                    "snippets__file",
+                    "web_search_sources",
                 )
                 .order_by("created_at")
             )

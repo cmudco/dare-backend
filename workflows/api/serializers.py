@@ -5,6 +5,7 @@ from djangorestframework_camel_case.util import underscoreize
 from rest_framework import serializers
 
 from conversations.models import LLM
+from files.models import File
 from mcp.api.serializers import MCPServerSelectionField
 from prompts.services import PromptService
 from workflows.constants import WorkflowRunStepStatus
@@ -172,6 +173,19 @@ class WorkflowSerializer(serializers.ModelSerializer):
 # ==========================================
 
 
+class OwnedFilesMixin:
+    """Accepts only files of the workflow's owner, passed as ``context["owner"]``."""
+
+    owned_file_fields = ()
+
+    def get_fields(self):
+        fields = super().get_fields()
+        files = File.active_objects.filter(user=self.context["owner"])
+        for name in self.owned_file_fields:
+            fields[name].child_relation.queryset = files
+        return fields
+
+
 class SelectablePromptField(serializers.PrimaryKeyRelatedField):
     """A prompt the workflow's owner, passed as ``context["owner"]``, may use."""
 
@@ -179,7 +193,9 @@ class SelectablePromptField(serializers.PrimaryKeyRelatedField):
         return PromptService.selectable_by(self.context["owner"])
 
 
-class StepNodeDataSerializer(serializers.ModelSerializer):
+class StepNodeDataSerializer(OwnedFilesMixin, serializers.ModelSerializer):
+    owned_file_fields = ("content_files", "embedding_files")
+
     # Make fields explicitly optional for save operations
     prompt = SelectablePromptField(required=False, allow_null=True)
     llm = serializers.PrimaryKeyRelatedField(
@@ -264,8 +280,10 @@ class NotesNodeDataSerializer(serializers.ModelSerializer):
         fields = ["content"]
 
 
-class FileNodeDataSerializer(serializers.ModelSerializer):
+class FileNodeDataSerializer(OwnedFilesMixin, serializers.ModelSerializer):
     """Serializer for file node data — dedicated file retrieval."""
+
+    owned_file_fields = ("files",)
 
     class Meta:
         model = FileNodeData
@@ -578,7 +596,7 @@ class WorkflowNodeSerializer(serializers.ModelSerializer):
                 snake_case_data = underscoreize(data_dict)
 
                 # Filter incoming data to only allowed fields for the target serializer
-                allowed_fields = set(serializer_class().get_fields().keys())
+                allowed_fields = set(serializer_class.Meta.fields)
                 filtered_data = {
                     k: v for k, v in snake_case_data.items() if k in allowed_fields
                 }

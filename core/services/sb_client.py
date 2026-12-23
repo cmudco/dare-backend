@@ -41,6 +41,8 @@ class BotBillingConfig:
     # the owner's LiteLLM key may be spent on inside its conversations.
     chat_model_ref: Optional[str] = None
     tracking_model_ref: Optional[str] = None
+    # DARE files the bot answers from.
+    file_ids: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -320,6 +322,7 @@ class SocraticBooksClient:
                 is_active=bool(body.get("isActive", True)),
                 chat_model_ref=body.get("chatModelDareId"),
                 tracking_model_ref=body.get("trackingModelDareId"),
+                file_ids=tuple(int(pk) for pk in body.get("dareFileIds") or ()),
             )
         except (KeyError, TypeError, ValueError) as exc:
             logger.error("billing-config payload malformed for bot %s: %s", bot_id, exc)
@@ -327,6 +330,17 @@ class SocraticBooksClient:
 
         cache.set(cache_key, config, cls.BILLING_CONFIG_TTL)
         return config
+
+    @classmethod
+    def reread_bot_billing_config(cls, bot_id: int) -> Optional[BotBillingConfig]:
+        """Fetch the config again when the cached one may be out of date.
+
+        At most once per bot per window, so requests naming something the bot
+        does not have can't turn every turn into a call to SB.
+        """
+        if cache.add(f"sb:bot:billing-config-reread:{bot_id}", True, 10):
+            cls.invalidate_bot_billing_config(bot_id)
+        return cls.get_bot_billing_config(bot_id)
 
     @classmethod
     def invalidate_bot_billing_config(cls, bot_id: int) -> None:

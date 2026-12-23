@@ -83,6 +83,12 @@ class LLMQueryRequest:
         return self.conversation.bot_id if self.conversation is not None else None
 
     @property
+    def file_owner_ids(self) -> list[int]:
+        """Whose files the turn may read: its user's and its fork's or bot's owner's."""
+        owner_ids = (self.user.id if self.user else None, self.context.file_owner_id)
+        return [owner_id for owner_id in owner_ids if owner_id]
+
+    @property
     def litellm_model_ref(self) -> Optional[str]:
         """Picker id of the LiteLLM model the reply is recorded against.
 

@@ -61,9 +61,6 @@ class MessageValidationService:
             "model_id": data.get("model_id"),
             # Panel/council turns: several responder models plus a chairman.
             "ensemble": EnsembleRequest.parse(data.get("ensemble")),
-            "file_owner_id": data.get(
-                "file_owner_id"
-            ),  # Bot creator's ID for shared access
             "prompt_id": data.get("prompt_id"),
             "temperature": data.get("temperature", cls.DEFAULT_TEMPERATURE),
             "effort": data.get("effort"),
