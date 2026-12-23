@@ -548,10 +548,9 @@ Configure Site domain and Site name for
 public URLs and email branding; retain backend routes while the frontend proxy
 serves verification and password-reset SPA pages.
 
-The new code-free approval gate applies to DARE registration. Socratic Bots retains
-its existing registration and response behavior; it is not enrolled into the DARE
-approval policy. Supplied invitation codes still receive validation and atomic
-consumption on either platform.
+The approval gate applies to every registration without an access code, whichever
+platform the request says it comes from. Socratic Bots signups always carry a code, so
+they are not reviewed. Codes are validated and consumed atomically on either platform.
 
 Approval is opt-in. With the policy absent or disabled, DARE retains normal
 code-free registration. `GET /users/api/signup-options/` advertises

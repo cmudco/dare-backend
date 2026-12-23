@@ -159,8 +159,8 @@ class ChatNamespace(socketio.AsyncNamespace):
             logger.warning(f"Session mismatch for conversation {conversation_id}")
             raise socketio.exceptions.ConnectionRefusedError('Invalid session for this conversation')
 
-        # Verify conversation has no user (is public)
-        if conversation.user is not None:
+        # Only a bot's visitor chat is public
+        if conversation.user is not None or conversation.bot_id is None:
             logger.warning(f"Conversation {conversation_id} is not a public conversation")
             raise socketio.exceptions.ConnectionRefusedError('Not a public conversation')
 
