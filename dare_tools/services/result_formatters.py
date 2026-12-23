@@ -38,7 +38,9 @@ def format_dare_result_for_llm(tool_name: str, result: Dict[str, Any]) -> str:
         return (
             f"PowerPoint created successfully. Artifact ID: {result.get('artifact_id')}. "
             f"Title: {ppt_config.get('title')}, "
-            f"Slides: {len(ppt_config.get('slides', []))}"
+            f"Slides: {len(ppt_config.get('slides', []))}. "
+            "The presentation is available in the artifact panel. "
+            "Briefly confirm it is ready. Do not output file data or links."
         )
     elif tool_name == "search_documents":
         blocks = result.get("blocks") or []
