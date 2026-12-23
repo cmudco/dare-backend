@@ -19,7 +19,7 @@ from django.utils import timezone
 from django_rq import enqueue, get_queue
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -42,6 +42,7 @@ from users.services.account_deletion_service import (
     AccountDeletionService,
 )
 from users.services.stats_service import get_user_stats
+from users.utils import get_platform_access_permission
 
 User = get_user_model()
 
@@ -126,7 +127,11 @@ class CustomVerifyEmailView(VerifyEmailView):
 
         # Only generate JWT tokens for DARE users (auto-login)
         # Socratic Bots users will be redirected to their frontend where these tokens wouldn't be accessible
-        if user.auth_source == AuthSourceChoice.DARE and user.is_active:
+        if (
+            user.auth_source == AuthSourceChoice.DARE
+            and user.is_active
+            and get_platform_access_permission(user, AuthSourceChoice.DARE)
+        ):
             refresh, access = tokens_for(user)
             update_last_login(None, user)
             response_data["access"] = str(access)
@@ -322,7 +327,8 @@ class AccessCodeCheckView(APIView):
     Checks if a user exists in DARE and can access both platforms.
     """
 
-    permission_classes = [AllowAny]
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
 
     def post(self, request, *args, **kwargs):
         """
