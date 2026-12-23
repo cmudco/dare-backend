@@ -18,6 +18,7 @@ from projects.constants import ProjectSourceMode
 from projects.models import PersonalProject
 from prompts.models import Prompt
 from users.models import AccessCodeGroup
+from workflows.models import Workflow
 
 PROJECTS_URL = "/api/projects/"
 SHARING_URL = "/api/sharing/"
@@ -219,6 +220,24 @@ class ProjectCloneTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertIn("is_published", response.data)
+
+    def test_duplicating_a_received_copy_keeps_who_it_came_from(self):
+        workflow = Workflow.objects.create(user=self.faculty)
+        self.project.workflows.add(workflow)
+        self.share(individual=True)
+        copy_id = self.clone().data["id"]
+        for _ in range(2):
+            copy_id = self.client.post(f"{PROJECTS_URL}{copy_id}/clone/").data["id"]
+
+        copy = PersonalProject.objects.get(pk=copy_id)
+        self.assertEqual(copy.user, self.student)
+        self.assertEqual(copy.forked_from_user, self.faculty)
+        self.assertEqual(copy.prompt.forked_from_user, self.faculty)
+        self.assertEqual(copy.workflows.get().forked_from_user, self.faculty)
+        response = self.client.patch(
+            f"{PROJECTS_URL}{copy_id}/", {"is_published": True}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_owner_duplicate_keeps_their_own_sources(self):
         document = self.make_document()

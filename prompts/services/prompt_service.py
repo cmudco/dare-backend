@@ -105,6 +105,12 @@ class PromptService:
     @staticmethod
     def publish_prompt(prompt: Prompt, description: str) -> PublishedPrompt:
         """Publish a prompt to the public library."""
+        if prompt.forked_from_user_id is not None:
+            raise PromptServiceError(
+                "A copy of someone else's prompt cannot be published.",
+                HTTPStatus.BAD_REQUEST,
+            )
+
         try:
             published_prompt = prompt.published
         except PublishedPrompt.DoesNotExist:
