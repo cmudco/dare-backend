@@ -113,18 +113,21 @@ class SharingService:
         return getattr(entity, "title", None) or str(entity)
 
     @staticmethod
-    def _is_forwarded_copy(entity_type: str, entity, owner: User) -> bool:
+    def origin_of_copy(source, new_owner: User) -> Optional[User]:
+        """Who a copy came from, for its ``forked_from_user``.
+
+        A duplicate of something received keeps the origin it already had.
+        """
+        if source.user_id == new_owner.id:
+            return source.forked_from_user
+        return source.user
+
+    @staticmethod
+    def _is_forwarded_copy(entity_type: str, entity) -> bool:
         """Return True when an item originated from another user."""
         if entity_type == "conversation":
             return entity.file_owner_id is not None
-
-        if entity_type == "workflow":
-            return entity.parent is not None and entity.parent.user_id != owner.id
-
-        if entity_type in ("prompt", "project"):
-            return entity.forked_from_user_id is not None
-
-        return False
+        return entity.forked_from_user_id is not None
 
     @staticmethod
     def share_item(
@@ -161,7 +164,7 @@ class SharingService:
                 SharingErrorCode.PERMISSION_DENIED,
             )
 
-        if SharingService._is_forwarded_copy(entity_type, entity, shared_by):
+        if SharingService._is_forwarded_copy(entity_type, entity):
             raise SharingValidationError(
                 SharingErrorMessage.FORWARDED_SHARE_NOT_ALLOWED,
                 SharingErrorCode.FORWARDED_SHARE_NOT_ALLOWED,
@@ -269,7 +272,7 @@ class SharingService:
                 SharingErrorCode.PERMISSION_DENIED,
             )
 
-        if SharingService._is_forwarded_copy(entity_type, entity, shared_by):
+        if SharingService._is_forwarded_copy(entity_type, entity):
             raise SharingValidationError(
                 SharingErrorMessage.FORWARDED_SHARE_NOT_ALLOWED,
                 SharingErrorCode.FORWARDED_SHARE_NOT_ALLOWED,

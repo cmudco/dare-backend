@@ -99,6 +99,8 @@ class WorkflowSerializer(serializers.ModelSerializer):
             "description",
             "mode",
             "viewport",
+            "parent",
+            "is_published",
             "published_at",
             "is_forked",
             "can_share",
@@ -112,12 +114,12 @@ class WorkflowSerializer(serializers.ModelSerializer):
         return ""
 
     def get_is_forked(self, obj: Workflow) -> bool:
-        """Return True if this workflow was forked from another workflow."""
-        return obj.parent is not None
+        """Return True if this workflow is a copy of another user's workflow."""
+        return obj.forked_from_user_id is not None
 
     def get_can_share(self, obj: Workflow) -> bool:
         """Return True when the workflow is not a cross-user fork."""
-        return not (obj.parent is not None and obj.parent.user_id != obj.user_id)
+        return obj.forked_from_user_id is None
 
     def get_latest_run(self, obj):
         """Get the latest workflow run with nodeStates for O(1) node access.
