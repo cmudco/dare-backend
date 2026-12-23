@@ -13,11 +13,12 @@ import logging
 import os
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 import requests
 from django.conf import settings
 from django.core.cache import cache
+from djangorestframework_camel_case.util import underscoreize
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,8 @@ class BotBillingConfig:
     tracking_model_ref: Optional[str] = None
     # DARE files the bot answers from.
     file_ids: tuple[int, ...] = ()
+    # The bot's saved model, prompts and limits, in the chat socket's own keys.
+    chat_settings: Optional[Dict[str, Any]] = None
 
 
 @dataclass(frozen=True)
@@ -323,6 +326,7 @@ class SocraticBooksClient:
                 chat_model_ref=body.get("chatModelDareId"),
                 tracking_model_ref=body.get("trackingModelDareId"),
                 file_ids=tuple(int(pk) for pk in body.get("dareFileIds") or ()),
+                chat_settings=underscoreize(body.get("chatSettings") or {}),
             )
         except (KeyError, TypeError, ValueError) as exc:
             logger.error("billing-config payload malformed for bot %s: %s", bot_id, exc)
