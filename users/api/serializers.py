@@ -22,7 +22,7 @@ from users.services.access_request_service import (
     request_registration_approval,
 )
 from users.services.onboarding_service import AccessCodeUnavailable, onboard_user
-from users.utils import detect_platform_from_request, get_platform_access_permission
+from users.utils import get_platform_access_permission, sign_in_platform
 
 logger = logging.getLogger(__name__)
 
@@ -166,11 +166,7 @@ class CustomRegisterSerializer(RegisterSerializer):
         attrs = super().validate(attrs)
         self.approval_required = False
         if not attrs.get("access_code"):
-            if (
-                detect_platform_from_request(self.context["request"])
-                == AuthSourceChoice.SOCRATIC_BOTS
-                or not registration_approval_enabled()
-            ):
+            if not registration_approval_enabled():
                 return attrs
             self.approval_required = True
             try:
@@ -297,9 +293,7 @@ class CustomRegisterSerializer(RegisterSerializer):
         user.first_name = name_parts[0]
         user.last_name = name_parts[1] if len(name_parts) > 1 else ""
 
-        # Set auth_source based on platform detection
-        platform = detect_platform_from_request(request)
-        user.auth_source = platform
+        user.auth_source = sign_in_platform(request)
 
         review_required = self.approval_required
         if review_required:
@@ -398,7 +392,7 @@ class CustomLoginSerializer(LoginSerializer):
 
                 request = self.context.get("request")
                 if request:
-                    platform = detect_platform_from_request(request)
+                    platform = sign_in_platform(request)
                     if not get_platform_access_permission(user, platform):
                         platform_name = (
                             "DARE"
