@@ -121,6 +121,35 @@ class TurnFilesTests(TestCase):
         self.assertCountEqual(copied.files.all(), [self.theirs])
         self.assertCountEqual(sent.files.all(), [self.theirs, self.mine])
 
+    def test_existing_copies_keep_selected_files_their_owner_published(self):
+        """A selection may have been edited, so it alone does not prove sharing."""
+        private = make_file(self.other, "private.txt")
+        for selection in (
+            "selected_file_ids",
+            "selected_embedding_ids",
+            "selected_media_ids",
+        ):
+            with self.subTest(selection=selection):
+                source = self._chat(
+                    user=self.other, is_published=True, **{selection: [self.theirs.pk]}
+                )
+                picked = [self.mine.pk, self.theirs.pk, private.pk]
+                fork = self._chat(file_owner_id=self.other.pk, **{selection: picked})
+                copy = self._chat(**{selection: picked})
+
+                self.migration.record_files_of_existing_forks(apps, None)
+
+                for chat in (fork, copy):
+                    chat.refresh_from_db()
+                    self.assertCountEqual(chat.shared_files.all(), [self.theirs])
+                    self.assertEqual(chat.file_owner_id, self.other.pk)
+                    self.assertEqual(
+                        getattr(chat, selection), [self.mine.pk, self.theirs.pk]
+                    )
+                source.refresh_from_db()
+                self.assertEqual(getattr(source, selection), [self.theirs.pk])
+                Conversation.active_objects.all().delete()
+
     def test_an_existing_copy_of_a_fork_keeps_what_the_fork_came_with(self):
         added_later = make_file(self.other, "added-later.txt")
         fork = self._chat(file_owner_id=self.other.pk)
@@ -169,6 +198,48 @@ class TurnFilesTests(TestCase):
                 chat.refresh_from_db()
                 self.assertEqual(chat.selected_file_ids, kept)
                 self.assertEqual(chat.selected_graph_ids, [9])
+
+
+class OwnerFilesApiTests(TestCase):
+    """The picker offers the files of others that the open chat may read."""
+
+    def setUp(self):
+        self.reader, self.owner = make_user("reader"), make_user("owner")
+        self.shared = make_file(self.owner, "shared.txt")
+        self.elsewhere = make_file(self.owner, "elsewhere.txt")
+        self.source = self._publish(self.shared)
+        self._publish(self.elsewhere)
+
+    def _publish(self, file):
+        return Conversation.active_objects.create(
+            user=self.owner, is_published=True, selected_embedding_ids=[file.pk]
+        )
+
+    def _names(self, user, chat):
+        client = APIClient()
+        client.force_authenticate(user)
+        response = client.get(
+            f"/api/files/by-owner/{self.owner.pk}/",
+            {"conversation": chat.conversation_id},
+        )
+        if response.status_code != 200:
+            return response.status_code
+        return [file["name"] for file in response.json()["results"]]
+
+    def test_a_copy_offers_only_the_files_it_came_with(self):
+        fork = ConversationSharingService.fork(self.source.conversation_id, self.reader)
+
+        self.assertEqual(self._names(self.reader, fork), ["shared.txt"])
+
+    def test_a_published_chat_shows_the_files_it_uses(self):
+        self.assertEqual(self._names(self.reader, self.source), ["shared.txt"])
+
+    def test_a_private_chat_shows_nothing_to_others(self):
+        private = Conversation.active_objects.create(
+            user=self.owner, selected_embedding_ids=[self.shared.pk]
+        )
+
+        self.assertEqual(self._names(self.reader, private), 404)
 
 
 class ConversationApiTests(TestCase):
