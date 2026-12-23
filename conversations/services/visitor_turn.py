@@ -2,6 +2,7 @@
 
 from typing import Any, Dict
 
+from billing.exceptions import BotModelUnavailable
 from conversations.constants import ErrorMessage
 from core.services.sb_client import SocraticBooksClient
 
@@ -21,5 +22,7 @@ def visitor_turn(data: Dict[str, Any], bot_id: int) -> Dict[str, Any]:
     config = SocraticBooksClient.get_bot_billing_config(bot_id)
     if config is None or not config.chat_settings:
         raise BotSettingsUnavailable(ErrorMessage.BOT_SETTINGS_UNAVAILABLE)
+    if not config.chat_settings.get("model_id"):
+        raise BotModelUnavailable()
     written = {field: data[field] for field in VISITOR_FIELDS if field in data}
     return {**config.chat_settings, **written}

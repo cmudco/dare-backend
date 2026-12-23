@@ -4,6 +4,7 @@ from asgiref.sync import async_to_sync
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 
+from billing.exceptions import BotModelUnavailable
 from conversations.constants import ErrorMessage
 from conversations.namespaces.chat import ChatNamespace
 
@@ -81,6 +82,13 @@ class VisitorTurnTests(SimpleTestCase):
 
             self.assertEqual(answer, {"error": ErrorMessage.BOT_SETTINGS_UNAVAILABLE})
             handled.assert_not_awaited()
+
+    def test_a_visitor_is_told_when_the_bot_has_no_model(self):
+        no_model = self._config(chatSettings={**SAVED, "modelId": None})
+        answer, handled = self._send(None, no_model)
+
+        self.assertEqual(answer, {"error": str(BotModelUnavailable())})
+        handled.assert_not_awaited()
 
     def test_a_visitors_chat_belongs_to_socratic_bots_whatever_the_browser_says(self):
         chat = Mock(user=None, anonymous_session_id="park-visit", bot_id=7)
