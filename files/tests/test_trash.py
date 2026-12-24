@@ -58,6 +58,16 @@ class RecentlyDeletedTests(TestCase):
             )
         self.assertFalse(File._base_manager.filter(pk=gone.pk).exists())
 
+    def test_preview_of_trashed_file_returns_not_found(self):
+        gone = self.make_file(self.user, "gone.pdf")
+        response = self.client.get(f"/api/files/{gone.pk}/view/")
+        self.assertEqual(response.status_code, 404)
+
+    def test_preview_of_private_file_stays_unavailable_to_other_users(self):
+        private = self.make_file(self.other, "private.pdf", deleted=False)
+        response = self.client.get(f"/api/files/{private.pk}/view/")
+        self.assertEqual(response.status_code, 404)
+
     def test_restore_brings_a_file_back(self):
         gone = self.make_file(self.user, "gone.pdf")
         response = self.client.post(
