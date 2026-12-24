@@ -65,17 +65,14 @@ def add_group_files(user, message_data: Dict[str, Any]) -> None:
 def freeze_groups_into_fork(original: Conversation, fork: Conversation) -> None:
     """Give another user's fork the files as they stand: its groups aren't theirs."""
     owner = original.user
-    fork.selected_file_ids = _merged(
-        original.selected_file_ids,
-        folder_file_ids(owner, original.selected_read_folder_ids),
-    )
-    fork.selected_embedding_ids = _merged(
-        original.selected_embedding_ids,
-        [
-            *folder_file_ids(owner, original.selected_folder_ids),
-            *graph_file_ids(owner, original.selected_graph_ids),
-        ],
-    )
+    read = folder_file_ids(owner, original.selected_read_folder_ids)
+    searched = [
+        *folder_file_ids(owner, original.selected_folder_ids),
+        *graph_file_ids(owner, original.selected_graph_ids),
+    ]
+    fork.shared_files.add(*read, *searched)
+    fork.selected_file_ids = _merged(original.selected_file_ids, read)
+    fork.selected_embedding_ids = _merged(original.selected_embedding_ids, searched)
     fork.selected_folder_ids = []
     fork.selected_read_folder_ids = []
     fork.selected_graph_ids = []

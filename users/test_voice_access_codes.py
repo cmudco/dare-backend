@@ -143,10 +143,11 @@ class VoiceAccessCodeRegistrationTests(TestCase):
         )
 
     def test_check_exposes_provisioner(self):
-        response = self.client.post(
-            CHECK_URL, {"access_code": "VOICE-1"}, format="json"
-        )
+        body = {"access_code": "VOICE-1"}
+        without_key = self.client.post(CHECK_URL, body, format="json")
+        response = self.client.post(CHECK_URL, body, format="json", **KEY_HEADERS)
 
+        self.assertEqual(without_key.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertTrue(response.data["exists"])
         self.assertEqual(response.data["default_role"], RoleChoice.RESEARCHER)

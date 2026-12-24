@@ -16,12 +16,15 @@ from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from common.permissions import IsOwner
+from assessments.services.lock import scope_to_running_assessment
+from common.permissions import HasInternalKey, IsOwner
 from conversations.models import Conversation
+from conversations.services.sharing_service import ConversationSharingService
+from conversations.services.turn_files import files_from_others
 from core.models import DareConfig
 from core.services.document_crop_service import (
     CROP_CONTENT_TYPE,
@@ -362,39 +365,23 @@ class FileViewSet(viewsets.ModelViewSet):
                 {"status": "Files removed from all folders"}, status=status.HTTP_200_OK
             )
 
-    @action(detail=False, methods=["get"], url_path="by-owner/(?P<owner_id>[^/.]+)")
+    @action(detail=False, methods=["get"], url_path=r"by-owner/(?P<owner_id>\d+)")
     def get_files_by_owner(self, request, owner_id=None):
+        """The owner's files that ``?conversation=`` may read.
+
+        For the user's own copy, those it came with. For a chat shared with them,
+        those it uses.
         """
-        Get files owned by a specific user (for forked conversations).
-
-        Returns files that are associated with published conversations.
-        This ensures users can only access files from shared conversations.
-        """
-        try:
-            owner_id = int(owner_id)
-        except (ValueError, TypeError):
-            return Response(
-                {"error": "Invalid owner ID"}, status=status.HTTP_400_BAD_REQUEST
-            )
-
-        all_file_ids = set()
-
-        # Get files from published conversations
-        published_conversations = Conversation.active_objects.filter(
-            user_id=owner_id, is_published=True
-        ).values_list("selected_file_ids", "selected_embedding_ids")
-
-        for selected_file_ids, selected_embedding_ids in published_conversations:
-            if selected_file_ids:
-                all_file_ids.update(selected_file_ids)
-            if selected_embedding_ids:
-                all_file_ids.update(selected_embedding_ids)
-
-        if not all_file_ids:
-            return Response({"results": []}, status=status.HTTP_200_OK)
+        conversation = get_object_or_404(
+            scope_to_running_assessment(Conversation.active_objects, request.user),
+            conversation_id=request.query_params.get("conversation"),
+        )
+        if not ConversationSharingService.can_view_messages(conversation, request.user):
+            raise Http404
 
         files = (
-            File.active_objects.filter(id__in=all_file_ids, user_id=owner_id)
+            files_from_others(conversation, request.user)
+            .filter(user_id=owner_id)
             .annotate(
                 is_shared_by_me=Exists(FileShare.objects.filter(file=OuterRef("pk"))),
                 is_shared_publicly=Exists(
@@ -1376,7 +1363,8 @@ class InternalFileUploadView(APIView):
     Authenticated via X-Internal-Key header (shared secret).
     """
 
-    permission_classes = [AllowAny]
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
     parser_classes = (MultiPartParser, FormParser)
 
     def post(self, request) -> Response:
@@ -1393,14 +1381,6 @@ class InternalFileUploadView(APIView):
         Returns:
             List of created file objects
         """
-        # Verify internal key
-        internal_key = request.headers.get("X-Internal-Key", "")
-        expected_key = getattr(settings, "DARE_INTERNAL_KEY", "")
-
-        if not internal_key or internal_key != expected_key:
-            logger.warning("Internal file upload: Invalid or missing internal key")
-            return Response({"error": "Unauthorized"}, status=status.HTTP_403_FORBIDDEN)
-
         # Get target user
         user_id = request.data.get("user_id")
         if not user_id:

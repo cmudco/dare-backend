@@ -5,21 +5,62 @@ These views use X-Internal-Key authentication for trusted backend-to-backend cal
 where JWT authentication is not appropriate (e.g., viewing student data on behalf of professors).
 """
 
-import hmac
 import logging
 
-from django.conf import settings
 from django.db.models import Count
 from rest_framework import serializers, status
-from rest_framework.permissions import AllowAny, BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from common.permissions import HasInternalKey
+from conversations.constants import ConversationSource
 from conversations.models import Conversation, Message
 from conversations.services.llm_filter_service import bot_model_problem
 from users.models import User
 
 logger = logging.getLogger(__name__)
+
+
+class BotQuerySerializer(serializers.Serializer):
+    bot_id = serializers.IntegerField()
+
+
+class AnonymousConversationsView(APIView):
+    """The visitor chats of a public bot, for the people who manage it.
+
+    Socratic Bots checks who is asking. The visitor's session id opens the chat,
+    so it is never part of the answer.
+    """
+
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
+
+    def get(self, request):
+        query = BotQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        chats = (
+            Conversation.active_objects.filter(
+                bot_id=query.validated_data["bot_id"],
+                source=ConversationSource.SOCRATIC_BOTS,
+                user__isnull=True,
+                anonymous_session_id__isnull=False,
+            )
+            .annotate(message_count=Count("messages"))
+            .order_by("-created_at")
+        )
+        conversations = [
+            {
+                "conversation_id": chat.conversation_id,
+                "title": chat.title or f"Visitor chat {chat.conversation_id[:8]}",
+                "created_at": chat.created_at.isoformat(),
+                "message_count": chat.message_count,
+                "bot_id": chat.bot_id,
+            }
+            for chat in chats
+        ]
+        return Response(
+            {"conversations": conversations, "total_count": len(conversations)}
+        )
 
 
 class InternalUserConversationsView(APIView):
@@ -36,18 +77,10 @@ class InternalUserConversationsView(APIView):
     Returns:
         List of conversations with id, title, createdAt, messageCount, botId
     """
-    permission_classes = [AllowAny]
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
 
     def get(self, request):
-        # Verify internal key
-        internal_key = request.headers.get('X-Internal-Key', '')
-        expected_key = getattr(settings, 'DARE_INTERNAL_KEY', '')
-        if not internal_key or internal_key != expected_key:
-            return Response(
-                {'error': 'Unauthorized'},
-                status=status.HTTP_403_FORBIDDEN
-            )
-
         # Get required user_id param
         user_id = request.query_params.get('user_id')
         if not user_id:
@@ -101,7 +134,7 @@ class InternalUserConversationsView(APIView):
 
 class InternalConversationMessagesView(APIView):
     """
-    Internal API endpoint to fetch messages for a specific conversation.
+    Internal API endpoint to fetch messages for one of a bot's conversations.
     Used by SocraticBots backend for professor read-only view of student conversations.
 
     Authentication: X-Internal-Key header (service-to-service)
@@ -109,24 +142,26 @@ class InternalConversationMessagesView(APIView):
     Args:
         conversation_id: DARE conversation ID (path parameter)
 
+    Query params:
+        bot_id (required): Bot the professor manages; other bots' chats are 404
+
     Returns:
         List of messages with role, content, createdAt
     """
-    permission_classes = [AllowAny]
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
 
     def get(self, request, conversation_id):
-        # Verify internal key
-        internal_key = request.headers.get('X-Internal-Key', '')
-        expected_key = getattr(settings, 'DARE_INTERNAL_KEY', '')
-        if not internal_key or internal_key != expected_key:
-            return Response(
-                {'error': 'Unauthorized'},
-                status=status.HTTP_403_FORBIDDEN
-            )
+        query = BotQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
 
         # Get conversation
         try:
-            conversation = Conversation.active_objects.get(conversation_id=conversation_id)
+            conversation = Conversation.active_objects.get(
+                conversation_id=conversation_id,
+                source=ConversationSource.SOCRATIC_BOTS,
+                bot_id=query.validated_data["bot_id"],
+            )
         except Conversation.DoesNotExist:
             return Response(
                 {'error': 'Conversation not found'},
@@ -155,15 +190,6 @@ class InternalConversationMessagesView(APIView):
             'messages': message_list,
             'total_count': len(message_list),
         })
-
-
-class HasInternalKey(BasePermission):
-    """Trusted service-to-service caller presenting ``DARE_INTERNAL_KEY``."""
-
-    def has_permission(self, request, view):
-        expected = getattr(settings, "DARE_INTERNAL_KEY", "")
-        provided = request.headers.get("X-Internal-Key", "")
-        return bool(expected) and hmac.compare_digest(provided, expected)
 
 
 class BotModelCheckRequestSerializer(serializers.Serializer):

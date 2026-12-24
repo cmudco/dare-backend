@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("conversations", "0120_conversation_assessment"),
+        ("conversations", "0121_conversation_shared_files"),
     ]
 
     operations = [

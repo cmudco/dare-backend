@@ -67,7 +67,7 @@ def clone_project(source: PersonalProject, user) -> PersonalProject:
     is_own = source.user_id == user.id
     clone = PersonalProject.objects.create(
         user=user,
-        forked_from_user=None if is_own else source.user,
+        forked_from_user=SharingService.origin_of_copy(source, user),
         name=_duplicate_name(source.name) if is_own else source.name,
         icon=source.icon,
         description=source.description,

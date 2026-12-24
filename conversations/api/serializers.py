@@ -31,11 +31,11 @@ from core.services.dtos.llm_descriptor_dto import litellm_picker_id
 from core.services.energy_service import compute_relatable_stats
 from dare_tools.models import DareTool
 from files.api.serializers import AttachedFileSerializer, FileSerializer, TagSerializer
-from mcp.models import MCPServer
+from mcp.api.serializers import MCPServerSelectionField
 from projects.models import PersonalProject
 from projects.services.project_service import project_model_ref
 from prompts.api.serializers import PromptSerializer
-from prompts.models import Prompt
+from prompts.services import PromptService
 from users.constants import VectorDBChoice
 
 
@@ -77,6 +77,10 @@ class LLMDeletionOptionsSerializer(serializers.Serializer):
     )
 
 
+class IdListField(serializers.ListField):
+    child = serializers.IntegerField(min_value=1)
+
+
 class OwnedProjectField(serializers.PrimaryKeyRelatedField):
     """A project id the requesting user owns; anything else is "does not exist"."""
 
@@ -85,6 +89,20 @@ class OwnedProjectField(serializers.PrimaryKeyRelatedField):
         if not user.is_authenticated:
             return PersonalProject.objects.none()
         return PersonalProject.active_objects.filter(user=user)
+
+
+class SelectablePromptField(serializers.PrimaryKeyRelatedField):
+    """A prompt id the requesting user may use; anything else is "does not exist"."""
+
+    def get_queryset(self):
+        return PromptService.selectable_by(self.context["request"].user)
+
+
+class ConversationPromptSerializer(PromptSerializer):
+    """A chat's prompt, without its author's address: a published chat is public."""
+
+    class Meta(PromptSerializer.Meta):
+        fields = [name for name in PromptSerializer.Meta.fields if name != "user"]
 
 
 class ApplyAgentSerializer(serializers.Serializer):
@@ -105,9 +123,8 @@ class ApplyAgentSerializer(serializers.Serializer):
 
 class ConversationSerializer(serializers.ModelSerializer):
     user = serializers.SerializerMethodField()
-    prompt = PromptSerializer(read_only=True)
-    prompt_id = serializers.PrimaryKeyRelatedField(
-        queryset=Prompt.active_objects.all(),
+    prompt = ConversationPromptSerializer(read_only=True)
+    prompt_id = SelectablePromptField(
         source="prompt",
         required=False,
         allow_null=True,
@@ -159,8 +176,14 @@ class ConversationSerializer(serializers.ModelSerializer):
             "(GROUP_WALLET) bots without round-tripping back to Socratic Bots."
         ),
     )
-    selected_mcp_server_ids = serializers.PrimaryKeyRelatedField(
-        queryset=MCPServer.active_objects.all(),
+    selected_media_ids = IdListField(required=False)
+    selected_embedding_ids = IdListField(required=False)
+    selected_file_ids = IdListField(required=False)
+    selected_folder_ids = IdListField(required=False)
+    selected_read_folder_ids = IdListField(required=False)
+    selected_library_ids = IdListField(required=False)
+    selected_graph_ids = IdListField(required=False)
+    selected_mcp_server_ids = MCPServerSelectionField(
         source="selected_mcp_servers",
         many=True,
         required=False,
@@ -173,12 +196,6 @@ class ConversationSerializer(serializers.ModelSerializer):
         many=True,
         required=False,
         help_text="DARE tools enabled for this conversation.",
-    )
-    selected_agent = serializers.PrimaryKeyRelatedField(
-        queryset=Agent.active_objects.all(),
-        required=False,
-        allow_null=True,
-        help_text="Selected agent template for this conversation.",
     )
     selected_agent_name = serializers.CharField(
         source="selected_agent.name",
@@ -307,6 +324,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "created_at",
             "user",
             "prompt",
+            "selected_agent",
             "selected_agent_name",
             "is_favorite",
             "assessment",
@@ -316,6 +334,8 @@ class ConversationSerializer(serializers.ModelSerializer):
             "owner_email",
             "owner_user_id",
             "file_owner_id",
+            "is_published",
+            "published_at",
         ]
 
     def to_representation(self, instance):
@@ -508,13 +528,13 @@ class MessageToolCallSerializer(serializers.ModelSerializer):
             return result
 
 
+MESSAGE_REACTION_FIELDS = ("feedback_type", "feedback_text", "feedback_source")
+
+
 class MessageSerializer(serializers.ModelSerializer):
     sender_name = serializers.ReadOnlyField(read_only=True)
     files = AttachedFileSerializer(many=True, read_only=True)
     tags = TagSerializer(many=True, read_only=True)
-    file_ids = serializers.ListField(
-        child=serializers.IntegerField(), write_only=True, required=False
-    )
     snippets = SnippetSerializer(many=True, read_only=True)
     web_search_sources = WebSearchSourceSerializer(many=True, read_only=True)
     llm = serializers.PrimaryKeyRelatedField(read_only=True, allow_null=True)
@@ -539,7 +559,6 @@ class MessageSerializer(serializers.ModelSerializer):
             "message",
             "sender_name",
             "files",
-            "file_ids",
             "tags",
             "snippets",
             "web_search_sources",
@@ -572,33 +591,9 @@ class MessageSerializer(serializers.ModelSerializer):
             "deliberation",
             "workflow_run_id",
         ]
+        # Only the chat writes messages; a request may change its reaction.
         read_only_fields = [
-            "id",
-            "created_at",
-            "sender_name",
-            "files",
-            "tags",
-            "snippets",
-            "web_search_sources",
-            "input_tokens",
-            "output_tokens",
-            "usage_details",
-            "cost",
-            "energy_wh",
-            "carbon_g",
-            "water_ml",
-            "energy_stats",
-            "artifactId",
-            "artifactIds",
-            "tool_calls",
-            "content_type",
-            "content_metadata",
-            "memory_context_data",
-            "memory_write_data",
-            "retrieval_trace",
-            "context_trace",
-            "deliberation",
-            "workflow_run_id",
+            name for name in fields if name not in MESSAGE_REACTION_FIELDS
         ]
 
     def get_artifactId(self, obj):

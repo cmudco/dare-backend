@@ -21,8 +21,8 @@ from users.services.access_request_service import (
     registration_approval_enabled,
     request_registration_approval,
 )
-from users.services.onboarding_service import onboard_user
-from users.utils import detect_platform_from_request, get_platform_access_permission
+from users.services.onboarding_service import AccessCodeUnavailable, onboard_user
+from users.utils import get_platform_access_permission, sign_in_platform
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +71,8 @@ class CustomUserDetailsSerializer(UserDetailsSerializer):
         ]
         read_only_fields = [
             "id",
+            "email",
+            "is_active",
             "auth_source",
             "platform_role",
             "billing_mode",
@@ -154,6 +156,7 @@ class CustomUserDetailsSerializer(UserDetailsSerializer):
 
 
 class CustomRegisterSerializer(RegisterSerializer):
+    username = None  # accounts have an email only
     name = serializers.CharField(max_length=255, required=True)
     access_code = serializers.CharField(
         max_length=255, required=False, allow_blank=True, default=""
@@ -163,11 +166,7 @@ class CustomRegisterSerializer(RegisterSerializer):
         attrs = super().validate(attrs)
         self.approval_required = False
         if not attrs.get("access_code"):
-            if (
-                detect_platform_from_request(self.context["request"])
-                == AuthSourceChoice.SOCRATIC_BOTS
-                or not registration_approval_enabled()
-            ):
+            if not registration_approval_enabled():
                 return attrs
             self.approval_required = True
             try:
@@ -264,6 +263,7 @@ class CustomRegisterSerializer(RegisterSerializer):
     @transaction.atomic
     def save(self, request):
         code_group = None
+        invitation = None
         code = self.validated_data.get("access_code")
         if code:
             try:
@@ -277,15 +277,6 @@ class CustomRegisterSerializer(RegisterSerializer):
             invitation = self.validate_invitation(
                 code_group, self.validated_data["email"]
             )
-            if not code_group.use_code():
-                raise serializers.ValidationError(
-                    {"access_code": _("This access code is no longer available.")}
-                )
-            if invitation:
-                # Generated invitations expire before redemption, not the account
-                # they activate. Legacy groups retain their existing expiry policy.
-                code_group.expires_at = None
-                code_group.save(update_fields=["expires_at"])
         try:
             # Validation can race another signup for the same address. A savepoint
             # keeps a uniqueness failure from breaking the surrounding transaction.
@@ -302,14 +293,22 @@ class CustomRegisterSerializer(RegisterSerializer):
         user.first_name = name_parts[0]
         user.last_name = name_parts[1] if len(name_parts) > 1 else ""
 
-        # Set auth_source based on platform detection
-        platform = detect_platform_from_request(request)
-        user.auth_source = platform
+        user.auth_source = sign_in_platform(request)
 
         review_required = self.approval_required
         if review_required:
             user.is_active = False
-        onboard_user(user, code_group)
+        try:
+            onboard_user(user, code_group)
+        except AccessCodeUnavailable:
+            raise serializers.ValidationError(
+                {"access_code": _("This access code is no longer available.")}
+            )
+        if invitation:
+            # Generated invitations expire before redemption, not the account
+            # they activate. Legacy groups retain their existing expiry policy.
+            code_group.expires_at = None
+            code_group.save(update_fields=["expires_at"])
         if review_required:
             try:
                 request_registration_approval(user, full_name)
@@ -393,7 +392,7 @@ class CustomLoginSerializer(LoginSerializer):
 
                 request = self.context.get("request")
                 if request:
-                    platform = detect_platform_from_request(request)
+                    platform = sign_in_platform(request)
                     if not get_platform_access_permission(user, platform):
                         platform_name = (
                             "DARE"

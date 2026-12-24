@@ -88,6 +88,7 @@ class SourceGroupTests(TestCase):
         self.assertEqual(fork.selected_embedding_ids, [self.indexed.id])
         self.assertEqual(fork.selected_read_folder_ids, [])
         self.assertEqual(fork.selected_graph_ids, [])
+        self.assertCountEqual(fork.shared_files.all(), [self.indexed, self.stored])
 
         own_copy = ConversationSharingService.fork(chat.conversation_id, self.owner)
         self.assertEqual(own_copy.selected_read_folder_ids, [self.folder.id])
