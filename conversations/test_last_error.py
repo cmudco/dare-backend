@@ -100,7 +100,11 @@ class LastErrorTests(TransactionTestCase):
         class Refusing:
             async def prepare_chat(self, request, messages=None):
                 return SimpleNamespace(
-                    messages=[], tools=None, memory_context=[], context_trace=None
+                    held_tools={},
+                    messages=[],
+                    tools=None,
+                    memory_context=[],
+                    context_trace=None,
                 )
 
             async def stream_round(self, *_, **__):

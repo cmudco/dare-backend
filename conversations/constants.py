@@ -114,6 +114,14 @@ class ToolCallStatus(models.TextChoices):
     CANCELLED = "cancelled", "Cancelled"
 
 
+# A call in one of these has no result yet.
+OPEN_TOOL_CALLS = (
+    ToolCallStatus.AWAITING_CONFIRMATION,
+    ToolCallStatus.PENDING,
+    ToolCallStatus.EXECUTING,
+)
+
+
 class ToolApprovalDecision(models.TextChoices):
     """The user's answer to a tool call that waits for them."""
 
@@ -138,8 +146,9 @@ class ToolCallOrigin(models.TextChoices):
 
 
 class ProviderTool(models.TextChoices):
-    """What a model's provider runs by itself. It cannot stop to ask first, so
-    in Manual mode each one stays off until the user turns it on for the chat."""
+    """What a model's provider runs by itself, where DARE cannot stop it to ask. In
+    Manual mode the model must ask for one before it gets it, unless the user turned
+    it on for the chat."""
 
     WEB_SEARCH = "web_search", "Web Search"
     WEB_FETCH = "web_fetch", "Web Fetch"
@@ -150,6 +159,16 @@ class ProviderTool(models.TextChoices):
         """The turn payload's switch for this tool."""
         return f"{self.value}_enabled"
 
+
+class NextActionKind(models.TextChoices):
+    """What a reply leaves for the user to do with one click."""
+
+    NEXT_STEP = "next_step", "Take the next step"
+    CARRY_ON = "carry_on", "Carry on after the tool limit"
+
+
+# Longest next step shown on a reply; the model is asked for 15 words.
+MAX_NEXT_STEP_CHARS = 300
 
 # Default message sender names
 DEFAULT_AI_SENDER_NAME = "AI Assistant"
@@ -203,6 +222,7 @@ class ErrorCode:
     INVALID_CONVERSATION = "invalid_conversation"
     INVALID_MESSAGE = "invalid_message"
     INVALID_EDIT = "invalid_edit"
+    REPLY_RUNNING = "reply_running"
     NO_USER_MESSAGE = "no_user_message"
 
     # Billing/Credit errors
@@ -238,6 +258,7 @@ class ErrorMessage:
     # Conversation/Message errors
     INVALID_CONVERSATION = "Invalid conversation_id"
     INVALID_MESSAGE = "AI message not found"
+    REPLY_RUNNING = "This answer is still being written. Stop it first."
     INVALID_EDIT = "Only your latest message can be edited. Reload the chat to see it."
     NO_USER_MESSAGE = "No preceding user message found"
 

@@ -5,7 +5,7 @@ limit holds whatever the prompt said or the model chose to do.
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol, Tuple, Union
 
 from django.db import models
 from django.utils.translation import gettext_lazy as _
@@ -18,7 +18,7 @@ class ToolRefusal(models.TextChoices):
 
     SKIPPED = "skipped", _("You skipped this step.")
     EXPIRED = "expired", _("Nobody approved this step in time.")
-    STOPPED = "stopped", _("The answer was stopped before this step was approved.")
+    STOPPED = "stopped", _("The answer was stopped before this step ran.")
     NEXT_STEP = "next_step", _(
         "Manual mode does one action per reply. Ask for this next."
     )
@@ -38,8 +38,8 @@ REFUSAL_NOTES = {
     ToolRefusal.SKIPPED: (
         "Not run: DARE showed the user this call before sending it, and they "
         "pressed Skip. That is their own choice, made on the card rather than in "
-        "a message. Do not call it again in this turn. Carry on without it, or "
-        "ask what they would like instead."
+        "a message. Do not call it again in this turn. Carry on without it, saying so "
+        "if your answer then rests on memory, or ask what they would like instead."
     ),
     ToolRefusal.EXPIRED: (
         "Not run: DARE showed the user this call for approval and nobody answered. Do not "
@@ -47,10 +47,8 @@ REFUSAL_NOTES = {
         "ask for it again."
     ),
     ToolRefusal.NEXT_STEP: (
-        "Not run: the user guides this chat one action at a time, and the web "
-        "search, page read or code run above was this reply's action. Answer from "
-        "what it returned, then say what the next step would be and let the user "
-        "decide."
+        "Not run: the user guides this chat one action at a time, and this reply's "
+        "action has already run. Answer from what it returned."
     ),
     ToolRefusal.NEEDS_SINGLE_MODEL: (
         "Not run: several models are answering together and each would do this "
@@ -74,32 +72,46 @@ class ProposedCall:
     round_index: int
     # The provider ran a tool of its own (web search, code) earlier in the turn.
     after_hosted_tool: bool = False
+    # Names of the calls made in the turn's earlier rounds.
+    earlier_calls: Tuple[str, ...] = ()
+    # The held-back provider tool this call asks the user for, if it is such a call.
+    asks_for: Optional[str] = None
+    # The user changed the arguments before approving.
+    edited: bool = False
+
+
+# Put before the result of a call the user changed, so the model trusts it.
+EDITED_CALL_NOTE = (
+    "[The user changed this call before approving it. It ran with these arguments "
+    "instead of yours: {arguments}]\n\n"
+)
 
 
 class ToolLoopPolicy(Protocol):
-    async def opening_note(self, has_tools: bool) -> Optional[str]:
+    async def opening_note(self, tools: List[Dict[str, Any]]) -> Optional[str]:
         """Standing guidance for the turn, added to the system prompt."""
 
-    async def stop_note(self) -> Optional[str]:
-        """Asked after each tool round: a note for the model ends its tool use
-        and makes it answer; None lets it carry on."""
+    async def stop_note(
+        self, called: List[str], hosted_tool_ran: bool
+    ) -> Optional[str]:
+        """Asked after each tool round, with the names of the turn's calls so far: a
+        note for the model ends its tool use and makes it answer; None lets it
+        carry on."""
 
-    async def review(
-        self, call: ProposedCall, emitter: ToolEventEmitter
-    ) -> Optional[ToolRefusal]:
-        """None lets the call run. May wait for the user to answer."""
+    async def limit_note(self) -> Optional[str]:
+        """Added to the note that the turn's tool calls are used up."""
+
+    async def ask(self, calls: List[ProposedCall], emitter: ToolEventEmitter) -> None:
+        """Puts every call of a round that needs the user's answer in front of
+        them at once, before the first one is reviewed."""
+
+    async def review(self, call: ProposedCall) -> Union[ProposedCall, ToolRefusal]:
+        """The call to run, as the user may have changed it, or why it may not
+        run. Waits for the user when the call needs their answer."""
 
 
-class RunFreely:
+class RunFreely(ToolLoopPolicy):
     """Hosts whose tools were chosen up front and that have nobody to ask."""
 
-    async def opening_note(self, has_tools: bool) -> Optional[str]:
-        return None
-
-    async def stop_note(self) -> Optional[str]:
-        return None
-
-    async def review(
-        self, call: ProposedCall, emitter: ToolEventEmitter
-    ) -> Optional[ToolRefusal]:
-        return None
+    async def review(self, call: ProposedCall) -> Union[ProposedCall, ToolRefusal]:
+        return call

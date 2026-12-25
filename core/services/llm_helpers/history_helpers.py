@@ -23,6 +23,7 @@ from conversations.constants import (
     SenderType,
 )
 from conversations.models import Artifact, Conversation, Message, MessageToolCall
+from core.services.provider_tool_requests import REQUESTED_TOOLS
 
 from .db_helpers import convert_file_to_base64_dict
 from .tool_turn_helpers import (
@@ -195,7 +196,12 @@ def get_conversation_history(
             continue
 
         content = msg.message
-        tool_calls = list(msg.mcp_tool_calls.all())
+        # Whether the user allowed a tool back then says nothing about this turn.
+        tool_calls = [
+            call
+            for call in msg.mcp_tool_calls.all()
+            if call.tool_name not in REQUESTED_TOOLS
+        ]
         replayed = (
             bool(tool_calls)
             and assistant_recency.get(msg.id, 0) < TOOL_HISTORY_MESSAGE_WINDOW

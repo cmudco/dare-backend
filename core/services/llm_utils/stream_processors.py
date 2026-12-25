@@ -14,7 +14,7 @@ import base64
 import json
 import logging
 from copy import deepcopy
-from typing import AsyncGenerator, Dict, List, Optional
+from typing import AsyncGenerator, Dict, List, Optional, Sequence
 
 from core.services.code_sandbox import (
     ANTHROPIC_CODE_EXECUTION_SUBTOOLS,
@@ -492,16 +492,15 @@ def _sandbox_file_citations(response) -> List[Dict]:
     return citations
 
 
-_CLAUDE_SANDBOX_RESULT_TYPES = (
-    "bash_code_execution_tool_result",
-    "text_editor_code_execution_tool_result",
+_CLAUDE_SANDBOX_RESULT_TYPES = tuple(
+    f"{name}_tool_result" for name in ANTHROPIC_CODE_EXECUTION_SUBTOOLS
 )
 
 
 def _claude_sandbox_call(call: Dict, result: Optional[Dict]) -> Dict:
     """A Claude code execution step as a provider-executed sandbox call.
 
-    Bash steps show the command and what it printed; file steps show the
+    Python and Bash steps show what ran and what it printed; file steps show the
     file Claude wrote (usually the script it then runs).
     """
     try:
@@ -509,8 +508,8 @@ def _claude_sandbox_call(call: Dict, result: Optional[Dict]) -> Dict:
     except (TypeError, ValueError):
         arguments = {}
     result = result or {}
-    if call["name"] == "bash_code_execution":
-        code = arguments.get("command") or ""
+    if call["name"] in ("code_execution", "bash_code_execution"):
+        code = arguments.get("code") or arguments.get("command") or ""
         logs = "\n".join(
             part for part in (result.get("stdout"), result.get("stderr")) if part
         )
@@ -541,7 +540,8 @@ def _claude_sandbox_output_file_ids(sandbox_results: Dict[str, Dict]) -> List[st
         for result in sandbox_results.values()
         for output in result.get("content") or []
         if isinstance(output, dict)
-        and output.get("type") == "bash_code_execution_output"
+        and output.get("type")
+        in ("code_execution_output", "bash_code_execution_output")
         and output.get("file_id")
     ]
 
@@ -550,7 +550,9 @@ class ClaudeStreamProcessor:
     """Claude-specific stream processing."""
 
     @staticmethod
-    async def process_stream(response) -> AsyncGenerator[LLMStreamEvent, None]:
+    async def process_stream(
+        response, waiting_calls: Sequence[Dict] = ()
+    ) -> AsyncGenerator[LLMStreamEvent, None]:
         """
         Process Claude message stream.
 
@@ -562,13 +564,15 @@ class ClaudeStreamProcessor:
 
         Args:
             response: Claude message stream
+            waiting_calls: Claude's own calls from the last response, whose
+                results open this one.
 
         Yields:
             LLMStreamEvent
         """
         usage_extractor = ClaudeUsageExtractor()
         web_search_extractor = ClaudeWebSearchExtractor()
-        provider_tool_calls = []
+        provider_tool_calls = list(waiting_calls)
         provider_tool_results = []
         current_tool_call = None
         current_provider_tool_call = None
@@ -763,6 +767,22 @@ class ClaudeStreamProcessor:
                 if stop_reason == "max_tokens":
                     yield _out_of_tokens_event(wrote_text)
 
+                if stop_reason == "tool_use":
+                    # Claude called its own tool together with one of ours. It runs
+                    # once our results are back, if nothing else is sent with them.
+                    answered = {
+                        *sandbox_results,
+                        *(result["tool_call_id"] for result in provider_tool_results),
+                    }
+                    if waiting := [
+                        call
+                        for call in provider_tool_calls
+                        if call["id"] not in answered
+                    ]:
+                        usage["waiting_server_calls"] = waiting
+                        provider_tool_calls = [
+                            call for call in provider_tool_calls if call not in waiting
+                        ]
                 if provider_tool_calls:
                     usage["provider_tool_calls"] = merged_provider_tool_calls()
                     provider_tool_calls_yielded = True

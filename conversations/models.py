@@ -1158,6 +1158,11 @@ class Message(BaseModel):
         blank=True,
         help_text="Panel/council behind this answer: every responder's draft, peer reviews, and the chairman, for the deliberation UI.",
     )
+    next_action = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="The button under this reply: {kind: NextActionKind, step}. Cleared when the user dismisses it.",
+    )
     workflow_run = models.ForeignKey(
         "workflows.WorkflowRun",
         on_delete=models.SET_NULL,
@@ -1233,9 +1238,11 @@ class MessageToolCall(BaseModel):
     )
 
     # From LLM response
-    tool_call_id = models.CharField(
-        max_length=100,
-        help_text="Unique ID from LLM (e.g., 'call_abc123' or 'toolu_abc123').",
+    tool_call_id = models.TextField(
+        help_text=(
+            "Unique ID from LLM (e.g., 'call_abc123' or 'toolu_abc123'). A gateway "
+            "may pack Gemini's thought signature into it, so it has no length limit."
+        ),
     )
     server_slug = models.CharField(
         max_length=100,
@@ -1307,7 +1314,6 @@ class MessageToolCall(BaseModel):
         ordering = ["created_at"]
         indexes = [
             models.Index(fields=["message", "status"], name="mtc_msg_status_idx"),
-            models.Index(fields=["tool_call_id"], name="mtc_call_id_idx"),
         ]
 
     def __str__(self):

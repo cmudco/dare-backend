@@ -69,7 +69,7 @@ class LlamaService:
             }
 
             # Prepare messages with images if vision model
-            prepared_messages = self._prepare_messages_with_images(messages, images)
+            prepared_messages = self.attach_images(messages, images)
 
             logger.info(f"[LlamaService] Sending non-streaming request to Ollama at {env.OLLAMA_HOST}...")
             
@@ -130,7 +130,7 @@ class LlamaService:
             }
 
             # Prepare messages with images if vision model
-            prepared_messages = self._prepare_messages_with_images(messages, images)
+            prepared_messages = self.attach_images(messages, images)
             
             # Log first message for debugging
             if prepared_messages:
@@ -188,7 +188,7 @@ class LlamaService:
             logger.error(f"[LlamaService] Error in stream_chat_completion after {elapsed:.2f}s: {type(e).__name__}: {e}", exc_info=True)
             yield LLMStreamEvent.provider_failure(str(e))
 
-    def _prepare_messages_with_images(
+    def attach_images(
         self,
         messages: List[Dict[str, str]],
         images: List[Dict] = None

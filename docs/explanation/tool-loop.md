@@ -77,19 +77,25 @@ Failure semantics: `ToolExecutionService` **never raises**. A failed call become
 
 ## 3. Interaction modes
 
-The loop asks its host's **policy** (`core/services/tool_loop/policy.py`) two things: may this call run (`review`), and must tool use end after this round (`stop_note`). In a DARE chat the answer comes from the user's interaction mode: the chat's `interaction_mode`, else the owner's default.
+The loop asks its host's **policy** (`core/services/tool_loop/policy.py`) five things: what to tell the model up front (`opening_note`), which calls of this round need the user's answer (`ask`), may this call run (`review`), must tool use end after this round (`stop_note`), and what to add when the round cap ends it (`limit_note`). In a DARE chat the answer comes from the user's interaction mode: the chat's `interaction_mode`, else the owner's default.
 
 | Mode | Web Search, Web Fetch, Code sandbox | Steps per reply | A connected service (MCP) |
 |---|---|---|---|
-| Manual | Off until the user turns each one on for the chat | One action, then the model answers and the user decides. Calls made together are one action, and so is a web search or code run by the provider: calls that follow it in the same reply are refused. Inside that one search or run the provider may work several times, which DARE cannot pause. A search of saved tool results does not count | Asks first |
+| Manual | Asks first, unless the user turned it on for the chat | One action, then the model answers and the user decides. Calls made together are one action, and so is a web search or code run by the provider: calls that follow it in the same reply are refused. Inside that one search or run the provider may work several times, which DARE cannot pause. Preparing does not count: a search of saved tool results, asking to use a tool, or a service's setup tools. A skipped call does count | Asks first |
 | Augmented (default for new accounts) | As set in the chat | Up to the round cap | Asks first |
 | Automated | As set in the chat | Up to the round cap | Runs |
 
-- **What asks.** Only MCP tools. DARE's own tools read the user's sources or add an artifact to the chat. The mode alone decides, whatever the tool does; only a tool the user approved for the chat (`Conversation.approved_tools`) stops asking. Provider-run tools cannot be paused to ask.
-- **What starts off in Manual.** Because provider-run tools cannot ask, Manual keeps its own list of the ones the user turned on (`Conversation.manual_tools`). `turn_off_manual_tools` switches off the rest before the request is built, so an agent or a project never turns one on, and leaving Manual brings back the chat's own settings. The opening note names what is off, so the model can say so instead of guessing.
-- **Waiting.** `ChatToolPolicy` saves the call as a `MessageToolCall` with status `awaiting_confirmation` and polls that row. The card therefore survives a reload, and any worker can take the answer. An unanswered call is refused after 30 minutes; Stop refuses it at once.
+- **What asks.** MCP tools, and in Manual a request for a provider tool. DARE's own tools read the user's sources or add an artifact to the chat. The mode alone decides, whatever the tool does; only a tool the user approved for the chat (`Conversation.approved_tools`) stops asking. Provider-run tools cannot be paused to ask.
+- **Setup tools.** Some services need calls that only find or describe a tool before the one that does the work, such as Monid's `monid_discover` and `monid_inspect`. Name them in the server's **Setup tools** field in the Django admin (`MCPServer.setup_tools`), and Manual does not count them as the reply's action. They still ask first. The field is a name list because no MCP label tells setup from work: a search is read-only too.
+- **Asking for a provider tool.** The provider runs web search, page reads and code inside its own request, where DARE cannot pause it. So in Manual `hold_manual_tools` switches off the ones the user has not turned on (`Conversation.manual_tools`) and names them as `held_tools`. The model gets a function for each (`use_web_search`, `use_web_fetch`, `use_code_sandbox`) that goes through the same approval card as an MCP call. An approval adds a `tool_release` turn after the tool results, and the same reply carries on with the real tool. "Always approve" adds the tool to `manual_tools` instead of `approved_tools`.
+- **How a released tool reaches the provider.** Until the user allows it, the provider never hears of the tool: `defer_loading` only hides one, and Fable and Opus called it anyway. Claude ties its earlier thinking to the tool list, so there the release is a [`tool_addition` system message](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages) that brings the definition. OpenAI, Gemini, LiteLLM gateways, Claude on Vertex and older Claude models get the tool added to their list. `LLMService._offer_released_tools` decides which.
+- **Claude's own call beside ours.** When Claude calls one of its tools and one of ours together, its own [waits for our results](https://platform.claude.com/docs/en/agents-and-tools/tool-use/server-tools) and runs at the start of the next round, but only if nothing else is sent with them. So the loop holds back any note of its own for that round.
+- **Images** are attached once, in `prepare_chat`, to the question they came with. Claude's thinking is bound to everything before it, so nothing already sent may change during a turn.
+- **Waiting.** `ChatToolPolicy` saves every call of the round that must ask as a `MessageToolCall` with status `awaiting_confirmation`, so one card shows them together, and polls those rows. The card therefore survives a reload, and any worker can take the answer. An approved call is `pending` until its turn to run, so a Stop in between marks it as never run. Unanswered calls are refused after 30 minutes; Stop refuses them at once.
+- **Changed calls.** The user can change a call's arguments on the card. The call runs with the changed ones, the row keeps them, and a note before the result tells the model. Argument names are never re-cased (`ignore_fields` in `JSON_UNDERSCOREIZE`), because they belong to the service.
+- **What comes next.** The policy asks the model to end its reply with one marked line, `<dare-next-step>...</dare-next-step>`. `next_step.py` takes that line out of the text, also while it streams, and `next_action` saves it as `Message.next_action`, the card under the reply: `next_step` in Manual, `carry_on` after the round cap in any mode. The button sends the step as an ordinary user message. The round that ends a turn may not call tools, and in tests with a tool instead, GPT and Gemini often ended their reply without calling it. Panels and councils say the next step in their text.
 - **Refused calls** become `cancelled` results the model can read. They never reach the server.
-- **Switching** takes effect at the next step, because the mode is read at each decision. A card already on screen still needs its answer.
+- **Switching** takes effect at the next call, because the mode is read before each one, also within a round. A card already on screen still needs its answer.
 - **Panel and council** run only tools known to change nothing, in every mode: the server declares the tool `readOnlyHint: true`, or an admin marked the server **Read only**. Each model runs its own tools, so a change would happen once per model. Other calls are refused with a pointer to use a single model.
 - **No card, no asking.** Workflows, Socratic Bots and public chats use `RunFreely`.
 - **Ask DARE** follows the open chat's mode, else the default: Manual only explains, Augmented proposes changes to apply, Automated applies them and leaves an Undo.
@@ -159,6 +165,7 @@ Emitted by `conversations/services/tool_event_service.py` (`ToolEventEmitter`), 
 | `tool_call_pending` | messageId, toolCallId, toolName, serverSlug, origin, round | "Writing search_documents…" — the model is authoring the call |
 | `tool_call_args_progress` | messageId, toolCallId, argsChars | live char counter (throttled ≥400ms; big artifact payloads get visible progress) |
 | `tool_call_awaiting_approval` | pending fields + `arguments` (parsed dict) | show the approval card; answer with `respond_tool_approval` |
+| `tool_approvals_answered` | messageId, calls (id, status, arguments), approvedTools, manualTools | the user answered waiting calls, in this tab or another |
 | `tool_call_executing` | pending fields + `arguments` (parsed dict) | tool is running |
 | `tool_call_result` | pending fields + status `completed`\|`failed`\|`cancelled`, error?, exactly one of `dareResult`/`mcpResult`/`providerResult` | done — typed result matches the persisted-history shape |
 | `tool_rounds_capped` | messageId, round | loop hit the cap; final answer is being forced |
@@ -187,6 +194,8 @@ Every round is billed: a 3-call turn bills all 3 calls, not only the last one, a
 |---|---|
 | The round loop | `conversations/services/tool_loop_service.py` |
 | Interaction modes: what may run, what must ask | `conversations/services/interaction_policy.py`, `tool_approval_service.py` |
+| The next step at the end of a reply | `conversations/services/next_step.py` |
+| Asking for and releasing a provider tool | `core/services/provider_tool_requests.py` |
 | Tool execution + persistence (routes DARE retrieval / artifact / registry, MCP) | `conversations/services/tool_execution_service.py` |
 | FE event vocabulary + throttling | `conversations/services/tool_event_service.py` |
 | Cross-round usage accumulation | `conversations/services/message_helpers/usage_helpers.py` |

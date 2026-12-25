@@ -219,15 +219,8 @@ def _conversation(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     if conversation is None:
         return {"success": False, "error": "Conversation not found."}
     rules = rules_for(conversation.pk)
-    manual = rules.mode == InteractionMode.MANUAL
     enabled_tools = [
-        tool.label.lower()
-        for tool in ProviderTool
-        if (
-            tool in rules.manual_tools
-            if manual
-            else getattr(conversation, tool.turn_key)
-        )
+        tool.label.lower() for tool in ProviderTool if tool in rules.provider_tools
     ] + [
         label
         for label, enabled in (

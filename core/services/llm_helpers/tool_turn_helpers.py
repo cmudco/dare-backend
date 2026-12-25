@@ -15,6 +15,7 @@ from copy import deepcopy
 from typing import Any, Dict, List, Sequence
 
 from conversations.constants import (
+    OPEN_TOOL_CALLS,
     SEARCH_TOOL_RESULTS,
     TOOL_RESULT_HISTORY_MAX_CHARS,
     ToolCallStatus,
@@ -34,10 +35,13 @@ WEB_SEARCH_HISTORY_NOTE = (
 # Sent when a turn runs out of tool calls, and replayed with that turn in
 # history: a model stopped mid-task otherwise ends its turn silently, and a
 # later turn that cannot see the limit disowns the answer that mentioned it.
+# It says when the limit ends, or a later turn takes it as still in force.
 TOOL_BUDGET_SPENT_NOTE = (
-    "[Automatic note, not from the user] The tool limit for this turn has been "
-    "reached, so no further tool calls will run. Answer the user now from the "
-    "results above, and say plainly if any part of the request is not done."
+    "[Automatic note, not from the user] The tool limit for this reply has been "
+    "reached, so no more tool calls will run before the user's next message. "
+    "Answer the user now from the results above, and say plainly if any part of "
+    "the request is not done. Their next message starts a fresh limit: if they "
+    "ask you to carry on, call the tools you still need."
 )
 
 
@@ -209,6 +213,8 @@ def _history_result_text(row: Any, call_id: str, web_quotes: str = "") -> str:
     """
     if row.status == ToolCallStatus.CANCELLED:
         return f"Not run. DARE told the user: {row.error}"
+    if row.status in OPEN_TOOL_CALLS:
+        return "(No result yet: this call has not finished.)"
     if row.status == "failed" or (not row.result and row.error):
         return f"Error: {row.error or 'tool execution failed'}"
     if _is_unstored_web_search(row):

@@ -25,8 +25,8 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
 
 from asgiref.sync import sync_to_async
 from channels.db import database_sync_to_async
@@ -44,9 +44,15 @@ from conversations.services.artifact_tool_executor import \
     artifact_tool_executor
 from conversations.services.tool_result_search import search_tool_results
 from core.services.dtos import ToolCallRequest, ToolCallResult
+from core.services.provider_tool_requests import (
+    NOTHING_TO_ASK_NOTE,
+    REQUESTED_TOOLS,
+    HeldTool,
+)
 from core.services.tool_loop.binding import AccountHost, ArtifactHost, ToolLoopStore
 from core.services.tool_loop.events import ToolEventEmitter
 from core.services.tool_loop.policy import (
+    EDITED_CALL_NOTE,
     REFUSAL_NOTES,
     STOPPED_WHILE_RUNNING,
     ProposedCall,
@@ -112,6 +118,8 @@ class ToolExecutionContext:
     artifact_host: Optional[ArtifactHost] = None
     account_host: Optional[AccountHost] = None
     after_hosted_tool: bool = False
+    earlier_calls: Tuple[str, ...] = ()
+    held_tools: Mapping[str, HeldTool] = field(default_factory=dict)
 
 
 def _search_sessions(ctx: ToolExecutionContext, arguments: Dict) -> Dict:
@@ -160,42 +168,44 @@ class ToolExecutionService:
         Returns:
             One ToolCallResult per call — errors included, never raises.
         """
-        results: List[ToolCallResult] = []
-        for call in tool_calls:
-            results.append(await self._execute_one(call, ctx, round_index))
-        return results
+        proposed = [self._propose(call, ctx, round_index) for call in tool_calls]
+        await ctx.policy.ask(proposed, ctx.emitter)
+        return [await self._execute_one(call, ctx) for call in proposed]
 
-    async def _execute_one(
-        self,
-        call: ToolCallRequest,
-        ctx: ToolExecutionContext,
-        round_index: int,
-    ) -> ToolCallResult:
+    def _propose(
+        self, call: ToolCallRequest, ctx: ToolExecutionContext, round_index: int
+    ) -> ProposedCall:
         origin, server_slug, bare_tool_name = self._classify(call.name)
-        arguments = self._parse_arguments(call.arguments)
-        proposed = ProposedCall(
+        requested = REQUESTED_TOOLS.get(call.name)
+        return ProposedCall(
             id=call.id,
             name=call.name,
             origin=origin,
             server_slug=server_slug,
             bare_name=bare_tool_name,
-            arguments=arguments,
+            arguments=self._parse_arguments(call.arguments),
             round_index=round_index,
             after_hosted_tool=ctx.after_hosted_tool,
+            earlier_calls=ctx.earlier_calls,
+            asks_for=requested if requested in ctx.held_tools else None,
         )
-        refusal = await ctx.policy.review(proposed, ctx.emitter)
-        if refusal is not None:
-            return await self._refuse(call, proposed, refusal, ctx)
+
+    async def _execute_one(
+        self, call: ProposedCall, ctx: ToolExecutionContext
+    ) -> ToolCallResult:
+        reviewed = await ctx.policy.review(call)
+        if isinstance(reviewed, ToolRefusal):
+            return await self._refuse(call, reviewed, ctx)
         if call.name in ACCOUNT_TOOLS:
-            return await _uninterrupted(self._run(call, proposed, ctx))
-        return await self._run(call, proposed, ctx)
+            return await _uninterrupted(self._run(reviewed, ctx))
+        return await self._run(reviewed, ctx)
 
     async def _run(
-        self, call: ToolCallRequest, proposed: ProposedCall, ctx: ToolExecutionContext
+        self, call: ProposedCall, ctx: ToolExecutionContext
     ) -> ToolCallResult:
         """Run a call the policy let through, then save and announce its result."""
-        origin, server_slug = proposed.origin, proposed.server_slug
-        arguments, round_index = proposed.arguments, proposed.round_index
+        origin, server_slug = call.origin, call.server_slug
+        arguments, round_index = call.arguments, call.round_index
 
         await ctx.emitter.tool_call_executing(
             call.id, call.name, server_slug, origin, round_index, arguments
@@ -209,7 +219,7 @@ class ToolExecutionService:
                 )
             elif origin == ToolCallOrigin.MCP:
                 raw_result, content, is_error = await self._execute_mcp(
-                    server_slug, proposed.bare_name, arguments, ctx
+                    server_slug, call.bare_name, arguments, ctx
                 )
             else:
                 raw_result = {"success": False, "error": f"Unknown tool: {call.name}"}
@@ -217,7 +227,7 @@ class ToolExecutionService:
                 is_error = True
         except asyncio.CancelledError:
             await self._record_unfinished(
-                call, proposed, ctx, ToolCallStatus.FAILED, str(STOPPED_WHILE_RUNNING)
+                call, ctx, ToolCallStatus.FAILED, str(STOPPED_WHILE_RUNNING)
             )
             raise
         except MCPToolExecutorError as exc:
@@ -239,6 +249,13 @@ class ToolExecutionService:
             if is_error
             else ""
         )
+        if call.edited:
+            content = (
+                EDITED_CALL_NOTE.format(
+                    arguments=json.dumps(arguments, ensure_ascii=False)
+                )
+                + content
+            )
         status = ToolCallStatus.FAILED if is_error else ToolCallStatus.COMPLETED
         logger.info(
             "[journey] mid=%s round %d tool %s (%s/%s) -> %s in %dms",
@@ -251,11 +268,10 @@ class ToolExecutionService:
             execution_time_ms,
         )
 
-        if origin == ToolCallOrigin.DARE:
+        if origin == ToolCallOrigin.DARE and call.name not in REQUESTED_TOOLS:
             await self._save_dare_execution(
                 ctx,
                 call,
-                arguments,
                 raw_result,
                 is_error,
                 error_message,
@@ -297,59 +313,51 @@ class ToolExecutionService:
         )
 
     async def _refuse(
-        self,
-        call: ToolCallRequest,
-        proposed: ProposedCall,
-        refusal: ToolRefusal,
-        ctx: ToolExecutionContext,
+        self, call: ProposedCall, refusal: ToolRefusal, ctx: ToolExecutionContext
     ) -> ToolCallResult:
         """Record a call the policy turned down and tell the model why."""
         logger.info(
             "[journey] mid=%s round %d tool %s not run (%s)",
             ctx.store.turn_key,
-            proposed.round_index,
+            call.round_index,
             call.name,
             refusal,
         )
         await self._record_unfinished(
-            call, proposed, ctx, ToolCallStatus.CANCELLED, str(refusal.label)
+            call, ctx, ToolCallStatus.CANCELLED, str(refusal.label)
         )
         return ToolCallResult(
             tool_call_id=call.id,
             tool_name=call.name,
-            origin=proposed.origin,
-            server_slug=proposed.server_slug,
+            origin=call.origin,
+            server_slug=call.server_slug,
             content=REFUSAL_NOTES[refusal],
             is_error=True,
         )
 
     @staticmethod
     async def _record_unfinished(
-        call: ToolCallRequest,
-        proposed: ProposedCall,
-        ctx: ToolExecutionContext,
-        status: str,
-        error: str,
+        call: ProposedCall, ctx: ToolExecutionContext, status: str, error: str
     ) -> None:
         """Save and announce a call that ended without a result."""
         await ctx.store.save_tool_call(
             call=call,
-            server_slug=proposed.server_slug,
-            origin=proposed.origin,
-            arguments=proposed.arguments,
+            server_slug=call.server_slug,
+            origin=call.origin,
+            arguments=call.arguments,
             raw_result={},
             model_text="",
             status=status,
             error=error,
-            round_index=proposed.round_index,
+            round_index=call.round_index,
             execution_time_ms=0,
         )
         await ctx.emitter.tool_call_result(
             call.id,
             call.name,
-            proposed.server_slug,
-            proposed.origin,
-            proposed.round_index,
+            call.server_slug,
+            call.origin,
+            call.round_index,
             status=status,
             error=error,
         )
@@ -359,7 +367,7 @@ class ToolExecutionService:
     @staticmethod
     def _classify(tool_name: str) -> Tuple[str, str, str]:
         """Resolve (origin, server_slug, bare_tool_name) for a call name."""
-        if DareToolRegistry.is_dare_tool(tool_name):
+        if DareToolRegistry.is_dare_tool(tool_name) or tool_name in REQUESTED_TOOLS:
             return ToolCallOrigin.DARE, DARE_SERVER_SLUG, tool_name
         if "__" in tool_name:
             server_slug, bare = tool_name.split("__", 1)
@@ -369,6 +377,12 @@ class ToolExecutionService:
     async def _execute_dare(
         self, tool_name: str, arguments: Dict, ctx: ToolExecutionContext
     ) -> Tuple[Dict, str, bool]:
+        if tool_name in REQUESTED_TOOLS:
+            # The user's answer is all there is to run; the loop releases the tool.
+            tool = REQUESTED_TOOLS[tool_name]
+            held = ctx.held_tools.get(tool)
+            note = held.release_note(tool) if held else NOTHING_TO_ASK_NOTE
+            return {"success": True}, note, False
         if tool_name in RETRIEVAL_TOOLS:
             raw_result = await retrieval_tool_executor.execute(
                 arguments=arguments,
@@ -524,8 +538,7 @@ class ToolExecutionService:
     def _save_dare_execution(
         self,
         ctx: ToolExecutionContext,
-        call: ToolCallRequest,
-        arguments: Dict,
+        call: ProposedCall,
         raw_result: Dict,
         is_error: bool,
         error_message: str,
@@ -545,7 +558,7 @@ class ToolExecutionService:
                 message=ctx.message,
                 conversation=ctx.conversation,
                 tool_call_id=call.id,
-                arguments=arguments,
+                arguments=call.arguments,
                 status=(
                     ExecutionStatus.FAILED if is_error else ExecutionStatus.COMPLETED
                 ),

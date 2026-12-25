@@ -121,7 +121,7 @@ class SecondaryFailureReportingTests(SimpleTestCase):
 
     async def test_gemini_stream_failure_includes_traceback_and_recovery_text(self):
         service = GeminiService.__new__(GeminiService)
-        service._prepare_messages = Mock(return_value=[])
+        service.attach_images = Mock(return_value=[])
         service._create_stream = AsyncMock(side_effect=RuntimeError("Provider failure"))
         chunks = [chunk async for chunk in service.stream_chat_completion([])]
         self.assertEqual(len(chunks), 1)

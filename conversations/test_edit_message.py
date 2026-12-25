@@ -6,7 +6,7 @@ from django.test import TransactionTestCase, override_settings
 
 from conversations.constants import ErrorCode, SenderType
 from conversations.models import LLM, Conversation, Message
-from conversations.services import message_coordinator
+from conversations.services import generation_registry, message_coordinator
 from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.message_validation_service import MessageValidationService
 from users.models import User
@@ -118,6 +118,15 @@ class EditMessageTests(TransactionTestCase):
         self._edit(self.question, "Capital of Utah?")
 
         self.assertEqual(self._sent()[0]["errorCode"], ErrorCode.INVALID_EDIT)
+        self._assert_unchanged()
+
+    def test_a_reply_still_being_written_is_left_alone(self):
+        with patch.object(
+            generation_registry, "live_ids", AsyncMock(return_value={self.reply.id})
+        ):
+            self._edit(self.question, "Capital of Utah?")
+
+        self.assertEqual(self._sent()[0]["errorCode"], ErrorCode.REPLY_RUNNING)
         self._assert_unchanged()
 
     def test_a_turn_that_cannot_be_paid_for_leaves_the_message_alone(self):

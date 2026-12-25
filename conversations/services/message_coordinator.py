@@ -22,12 +22,12 @@ from channels.db import database_sync_to_async
 from django.db.models import Exists, OuterRef
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
-from djangorestframework_camel_case.util import camelize
 from redis.exceptions import RedisError
 
 from assessments.services.lock import gate_turn
 from billing.constants import LITELLM_SPEND_LIMIT_REACHED
 from billing.exceptions import BotModelUnavailable, PaymentRequiredError
+from common.casing import camelize_payload
 from conversations.api.serializers import ArtifactListSerializer
 from conversations.constants import (
     DEFAULT_AI_SENDER_NAME,
@@ -58,8 +58,8 @@ from conversations.services.image_generation_service import ImageGenerationServi
 from conversations.services.interaction_policy import (
     ChatToolPolicy,
     can_ask,
+    hold_manual_tools,
     settle_open_calls,
-    turn_off_manual_tools,
 )
 from conversations.services.message_helpers import (  # Database helpers; Learning progress helpers; Billing helpers; Finalization helpers; Regeneration helpers
     build_generated_image_data,
@@ -76,6 +76,11 @@ from conversations.services.message_helpers import (  # Database helpers; Learni
     should_generate_title,
 )
 from conversations.services.message_validation_service import MessageValidationService
+from conversations.services.next_step import (
+    next_action,
+    shown_while_streaming,
+    take_next_step,
+)
 from conversations.services.source_groups import SOURCE_KEYS, add_group_files
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
@@ -124,6 +129,7 @@ _DISPATCH_ERROR_CODES = {
 
 # Regenerating an older reply is rare; a reconnect checks only the recent ones.
 RECENT_REPLIES_CHECKED = 20
+ONLY_A_NEXT_STEP = _("The next step is below.")
 INTERRUPTED_REPLY = (
     "*This answer was interrupted before it finished. "
     "Your request is saved, so you can regenerate it.*"
@@ -173,7 +179,7 @@ class MessageCoordinator:
         """Send data through WebSocket if callback is available."""
         if self.send_callback:
             try:
-                await self.send_callback(json.dumps(camelize(data)))
+                await self.send_callback(json.dumps(camelize_payload(data)))
             except ConnectionError:
                 logger.debug("Client disconnected while sending WebSocket message")
             except Exception:
@@ -603,6 +609,14 @@ class MessageCoordinator:
         ``new_text`` replaces the user message's text. It is saved only once
         nothing can refuse the turn, so a refused edit changes nothing.
         """
+        # Two turns on one reply would take each other's calls and text. It can be
+        # open for long: a call may wait half an hour for the user.
+        if reply and await generation_registry.live_ids(
+            self.conversation.id, [reply.id]
+        ):
+            await self.send_error(ErrorCode.REPLY_RUNNING, ErrorMessage.REPLY_RUNNING)
+            return None
+
         # Without an explicit override the reply's recorded model answers. For
         # LITELLM messages the previous dispatch is reconstructed from
         # `litellm_key` + `litellm_model_name`.
@@ -715,6 +729,7 @@ class MessageCoordinator:
         ai_message.memory_context_data = []
         ai_message.usage_details = None
         ai_message.deliberation = None
+        ai_message.next_action = None
         ai_message.workflow_run = None
         ai_message.llm_name = None
         for field, value in descriptor.message_fields.items():
@@ -729,6 +744,7 @@ class MessageCoordinator:
                 "memory_context_data",
                 "usage_details",
                 "deliberation",
+                "next_action",
                 "workflow_run",
             ]
         )
@@ -955,9 +971,10 @@ class MessageCoordinator:
             regenerate: Whether this is a regeneration request
         """
         try:
+            held_tools = ()
             if can_ask(self.user, self.platform):
-                await database_sync_to_async(turn_off_manual_tools)(
-                    self.conversation.pk, message_data
+                held_tools = await database_sync_to_async(hold_manual_tools)(
+                    self.conversation, message_data
                 )
             logger.info(
                 "[journey] mid=%s turn start: conv=%s regenerate=%s rag=%s "
@@ -987,6 +1004,7 @@ class MessageCoordinator:
                 llm=llm,
                 message_obj=message_obj,
                 platform=self.platform,
+                held_tools=held_tools,
             )
             if self.platform == AuthSourceChoice.SOCRATIC_BOTS:
                 await self._record_history_limit(request.context.history_limit)
@@ -1061,6 +1079,13 @@ class MessageCoordinator:
                 self._cancellable_message_ids.discard(message_obj.id)
                 await self._settle_open_calls([message_obj.id])
 
+            if result.cancelled or result.timed_out or result.interrupted:
+                result.text, next_step = shown_while_streaming(result.text), None
+            else:
+                result.text, next_step = take_next_step(result.text)
+            if next_step and not result.text:
+                result.text = str(ONLY_A_NEXT_STEP)
+
             if result.cancelled:
                 # The loop swallowed the CancelledError; clear the task's
                 # pending-cancel state so finalization awaits run normally.
@@ -1104,6 +1129,10 @@ class MessageCoordinator:
                 if result.provider_failure:
                     await self._record_error(
                         ErrorCode.AI_RESPONSE_ERROR, result.provider_failure
+                    )
+                if next_step:
+                    message_obj.next_action = next_action(
+                        next_step, result.rounds_capped
                     )
                 await self._finalize_message(
                     message_obj=message_obj,
@@ -1657,7 +1686,7 @@ class MessageCoordinator:
 
         artifacts_data = await database_sync_to_async(_get_artifacts)()
         # Camelize the artifact data to match frontend expectations
-        return camelize(artifacts_data)
+        return camelize_payload(artifacts_data)
 
     async def send_latest_learning_progress(self):
         """Send latest learning progress assessment to client (Socratic only)."""

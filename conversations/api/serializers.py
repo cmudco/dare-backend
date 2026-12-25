@@ -362,6 +362,10 @@ class ConversationSerializer(serializers.ModelSerializer):
         fallback_llm_id = getattr(instance, "_fallback_llm_id", None)
         if fallback_llm_id:
             data["selected_model"] = fallback_llm_id
+        # What the owner lets the AI do is not for a shared chat's readers.
+        if not data.get("is_owner"):
+            for field in ("interaction_mode", "approved_tools", "manual_tools"):
+                data.pop(field, None)
         return data
 
     def get_selected_model_ref(self, obj):
@@ -602,6 +606,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "retrieval_trace",
             "context_trace",
             "deliberation",
+            "next_action",
             "workflow_run_id",
         ]
         # Only the chat writes messages; a request may change its reaction.

@@ -31,6 +31,7 @@ class StreamFailureReportingTests(SimpleTestCase):
                         tools=None,
                         memory_context=[],
                         context_trace=None,
+                        held_tools={},
                         llm=SimpleNamespace(
                             identifier="gemini-3.8-flash", provider="gemini"
                         ),

@@ -36,7 +36,7 @@ from conversations.services.message_validation_service import MessageValidationS
 from conversations.api.socket_serializers import ToolApprovalSerializer
 from conversations.services.tool_approval_service import (
     ToolApprovalClosed,
-    answer_tool_approval,
+    answer_tool_approvals,
 )
 from conversations.services.audio_transcription_service import AudioTranscriptionService
 from conversations.services.visitor_turn import visitor_turn
@@ -613,15 +613,17 @@ class ChatNamespace(socketio.AsyncNamespace):
 
     async def on_respond_tool_approval(self, sid: str, data: dict) -> dict:
         """
-        Answer a tool call that is waiting for the user.
+        Answer the tool calls that are waiting for the user.
 
-        The waiting turn may run on another worker, so the answer goes on the
+        The waiting turn may run on another worker, so each answer goes on its
         call's row, which the turn is reading.
 
         Args:
             sid: Socket session ID
             data: {'conversationId': 'uuid', 'messageId': int,
-                'toolCallId': str, 'decision': ToolApprovalDecision value}
+                'answers': [{'toolCallId': str,
+                    'decision': ToolApprovalDecision value,
+                    'arguments': dict the user changed (optional)}]}
 
         Returns:
             {'success': True} or {'error': 'message'}
@@ -643,14 +645,29 @@ class ChatNamespace(socketio.AsyncNamespace):
             return {'error': 'Conversation not found'}
 
         try:
-            await sync_to_async(answer_tool_approval)(
+            calls = await sync_to_async(answer_tool_approvals)(
                 conversation,
                 answer['messageId'],
-                answer['toolCallId'],
-                answer['decision'],
+                {each['toolCallId']: each for each in answer['answers']},
             )
         except ToolApprovalClosed:
             return {'error': _('This step is no longer waiting for your answer.')}
+        await self._create_send_callback(sid, conversation.conversation_id)(
+            {
+                'type': 'tool_approvals_answered',
+                'messageId': answer['messageId'],
+                'calls': [
+                    {
+                        'id': call.tool_call_id,
+                        'status': call.status,
+                        'arguments': call.arguments,
+                    }
+                    for call in calls
+                ],
+                'approvedTools': conversation.approved_tools,
+                'manualTools': conversation.manual_tools,
+            }
+        )
         return {'success': True}
 
     # ==================== Helper Methods ====================

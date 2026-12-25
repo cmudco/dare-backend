@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from itertools import count
 from typing import Any, Dict, List, Optional
 
-from conversations.constants import MAX_TOOL_ROUNDS, SEARCH_TOOL_RESULTS
+from conversations.constants import MAX_TOOL_ROUNDS, ProviderTool
 from conversations.services.message_helpers.usage_helpers import (
     UsageAccumulator,
     estimate_usage,
@@ -58,6 +58,11 @@ from core.services.llm_helpers.tool_turn_helpers import (
     build_tool_budget_spent_turn,
     build_tool_result_turn,
     synthesize_tool_call_id,
+)
+from core.services.provider_tool_requests import (
+    REQUESTED_TOOLS,
+    build_tool_release_turn,
+    released_tools,
 )
 from core.services.tool_loop.binding import ToolLoopBinding
 from core.services.tool_loop.events import ToolEventEmitter
@@ -96,6 +101,13 @@ class ToolLoopResult:
     error_response: Optional[Dict[str, Any]] = None
     # What the provider said when it failed; ``text`` ends with it too.
     provider_failure: Optional[str] = None
+    rounds_capped: bool = False
+
+
+EMPTY_REPLY_NOTE = (
+    "Important: return a substantive answer. Do not end the turn with empty content. "
+    "If the request is ambiguous, state your interpretation and answer it directly."
+)
 
 
 def _with_system_note(
@@ -141,7 +153,8 @@ class ToolLoopService:
         ).__aiter__()
         idle_timeout = (
             self.sandbox_idle_timeout_seconds
-            if any(tool.get("type") == SANDBOX_TOOL_TYPE for tool in tools or [])
+            if ProviderTool.CODE_SANDBOX in released_tools(messages)
+            or any(tool.get("type") == SANDBOX_TOOL_TYPE for tool in tools or [])
             else self.stream_idle_timeout_seconds
         )
         while True:
@@ -193,7 +206,7 @@ class ToolLoopService:
             logger.info("[journey] mid=%s cancelled during prepare", turn_key)
             return ToolLoopResult(cancelled=True)
         messages = list(prepared.messages)
-        if note := await binding.policy.opening_note(bool(prepared.tools)):
+        if note := await binding.policy.opening_note(prepared.tools or []):
             messages = _with_system_note(messages, note)
         logger.info(
             "[journey] mid=%s prepared: %d prompt turns, %d tools, regenerate=%s",
@@ -237,6 +250,9 @@ class ToolLoopService:
         # provider anomaly cannot consume the user's bounded tool budget.
         tools_open = True
         hosted_tool_ran = False
+        called: List[str] = []
+        notes_due: List[Dict[str, Any]] = []
+        held_tools = dict(prepared.held_tools)
         for stream_index in range(1, self.config.max_rounds + 3):
             round_index = stream_index - int(empty_stream_retried)
             if round_index > self.config.max_rounds + 1:
@@ -253,6 +269,7 @@ class ToolLoopService:
             round_thinking_blocks: List[Dict[str, str]] = []
             round_provider_content: Dict[int, Dict[str, Any]] = {}
             round_stop_reason = None
+            server_call_waits = False
             logger.info(
                 "[journey] mid=%s round %d start (tools=%s)",
                 turn_key,
@@ -353,6 +370,9 @@ class ToolLoopService:
                             observed_usage["thinking_summary"] = round_thinking
                         round_stop_reason = (
                             observed_usage.get("stop_reason") or round_stop_reason
+                        )
+                        server_call_waits = bool(
+                            observed_usage.pop("waiting_server_calls", None)
                         )
                         usage.observe(round_index, observed_usage)
                         hosted_tool_ran = hosted_tool_ran or any(
@@ -473,14 +493,11 @@ class ToolLoopService:
                     messages = [dict(message) for message in messages]
                     if messages and messages[-1].get("role") == "user":
                         prior_content = messages[-1].get("content") or ""
-                        if isinstance(prior_content, str):
-                            messages[-1]["content"] = (
-                                f"{prior_content}\n\n"
-                                "Important: return a substantive answer. Do not "
-                                "end the turn with empty content. If the request "
-                                "is ambiguous, state your interpretation and "
-                                "answer it directly."
-                            )
+                        messages[-1]["content"] = (
+                            [*prior_content, {"type": "text", "text": EMPTY_REPLY_NOTE}]
+                            if isinstance(prior_content, list)
+                            else f"{prior_content}\n\n{EMPTY_REPLY_NOTE}"
+                        )
                     continue
                 break  # The model answered in text — the turn is done.
 
@@ -495,10 +512,18 @@ class ToolLoopService:
                     ],
                 )
             )
+            # After the last round there is no other in which to use a released tool.
+            if round_index == self.config.max_rounds:
+                held_tools = {}
             try:
                 tool_results = await self.execution_service.execute_round(
                     pending_calls,
-                    replace(ctx, after_hosted_tool=hosted_tool_ran),
+                    replace(
+                        ctx,
+                        after_hosted_tool=hosted_tool_ran,
+                        earlier_calls=tuple(called),
+                        held_tools=held_tools,
+                    ),
                     round_index,
                 )
             except asyncio.CancelledError:
@@ -512,7 +537,18 @@ class ToolLoopService:
             messages.extend(
                 build_tool_result_turn(tool_result) for tool_result in tool_results
             )
-            result.tool_calls_made += len(pending_calls)
+            called += [call.name for call in pending_calls]
+            result.tool_calls_made = len(called)
+            allowed = {
+                REQUESTED_TOOLS.get(tool_result.tool_name)
+                for tool_result in tool_results
+                if not tool_result.is_error
+            }
+            released = {
+                tool: held.definition
+                for tool, held in held_tools.items()
+                if tool in allowed
+            }
 
             budget_spent = (
                 self.config.max_tool_calls is not None
@@ -520,7 +556,11 @@ class ToolLoopService:
             )
             if round_index == self.config.max_rounds or budget_spent:
                 tools_open = False
-                messages.append(build_tool_budget_spent_turn())
+                result.rounds_capped = True
+                spent_turn = build_tool_budget_spent_turn()
+                if limit_note := await binding.policy.limit_note():
+                    spent_turn["content"] += f"\n\n{limit_note}"
+                notes_due.append(spent_turn)
                 logger.info(
                     "[journey] mid=%s tool cap hit (round %d, %d calls) — next "
                     "round forces a text answer",
@@ -529,13 +569,21 @@ class ToolLoopService:
                     result.tool_calls_made,
                 )
                 await emitter.rounds_capped(round_index)
-            # Looking something up in saved results is not a step for the user to guide.
-            elif (
-                hosted_tool_ran
-                or any(call.name != SEARCH_TOOL_RESULTS for call in pending_calls)
-            ) and (stop_note := await binding.policy.stop_note()):
+            elif released:
+                notes_due.append(build_tool_release_turn(released))
+                held_tools = {
+                    tool: held
+                    for tool, held in held_tools.items()
+                    if tool not in released
+                }
+            elif stop_note := await binding.policy.stop_note(called, hosted_tool_ran):
                 tools_open = False
-                messages.append({"role": "user", "content": stop_note})
+                notes_due.append({"role": "user", "content": stop_note})
+            # Claude runs a call to its own tool that it made beside ours only when
+            # it gets the results and nothing else; any note waits a round.
+            if not server_call_waits:
+                messages.extend(notes_due)
+                notes_due = []
 
         token_usage = usage.totals() if usage.has_usage() else {}
         if web_search_sources:

@@ -20,6 +20,7 @@ def _run_step(step_id=11, run_id=5):
         workflow_run_id=run_id,
         retrieval_trace=None,
         context_trace=None,
+        held_tools={},
     )
 
 
@@ -44,6 +45,7 @@ class _TextOnlyLLMService:
             tools=None,
             memory_context=[],
             context_trace=None,
+            held_tools={},
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
@@ -62,6 +64,7 @@ class _AgenticLLMService:
             tools=[{"name": "search_documents"}],
             memory_context=[],
             context_trace=None,
+            held_tools={},
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):

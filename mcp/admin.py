@@ -61,6 +61,7 @@ class MCPServerAdmin(admin.ModelAdmin):
             },
         ),
         ("Panels and councils", {"fields": ("read_only",)}),
+        ("Manual mode", {"fields": ("setup_tools",)}),
         (
             "Review and network",
             {

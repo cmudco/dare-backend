@@ -21,6 +21,7 @@ from conversations.constants import (
     ToolCallStatus,
 )
 from conversations.models import MessageToolCall
+from conversations.services.next_step import shown_while_streaming
 from conversations.services.websocket_response_service import WebSocketResponseService
 from core.services.llm_helpers.retrieval_targets import ChatRetrievalTarget
 from core.services.tool_loop.binding import ArtifactHost
@@ -117,7 +118,7 @@ class ChatStreamSink:
         await self._send(
             WebSocketResponseService.format_streaming_chunk(
                 message_id=self._message.id,
-                chunk=accumulated_text,
+                chunk=shown_while_streaming(accumulated_text),
                 is_complete=False,
                 metadata=self._metadata(),
             )
@@ -127,7 +128,7 @@ class ChatStreamSink:
         await self._send(
             WebSocketResponseService.format_streaming_chunk(
                 message_id=self._message.id,
-                chunk=accumulated_text,
+                chunk=shown_while_streaming(accumulated_text),
                 is_complete=False,
                 metadata={
                     **self._metadata(),
