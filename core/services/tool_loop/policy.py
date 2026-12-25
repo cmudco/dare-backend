@@ -89,7 +89,7 @@ EDITED_CALL_NOTE = (
 
 
 class ToolLoopPolicy(Protocol):
-    async def opening_note(self, has_tools: bool) -> Optional[str]:
+    async def opening_note(self, tools: List[Dict[str, Any]]) -> Optional[str]:
         """Standing guidance for the turn, added to the system prompt."""
 
     async def stop_note(
@@ -114,7 +114,7 @@ class ToolLoopPolicy(Protocol):
 class RunFreely:
     """Hosts whose tools were chosen up front and that have nobody to ask."""
 
-    async def opening_note(self, has_tools: bool) -> Optional[str]:
+    async def opening_note(self, tools: List[Dict[str, Any]]) -> Optional[str]:
         return None
 
     async def stop_note(

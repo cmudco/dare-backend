@@ -44,6 +44,7 @@ from core.services.provider_tool_requests import (
     released_tools,
 )
 from core.services.tool_loop.policy import REFUSAL_NOTES, RunFreely, ToolRefusal
+from mcp.models import MCPServer
 from users.constants import AuthSourceChoice, InteractionMode
 from users.models import User
 from workflows.handlers.step_handler import StepNodeHandler
@@ -470,6 +471,53 @@ class InteractionModeTests(TransactionTestCase):
         self.run_tool.assert_awaited_once()
         refused = await MessageToolCall.objects.aget(tool_call_id="c20")
         self.assertEqual(refused.error, str(ToolRefusal.NEXT_STEP.label))
+
+    async def test_manual_does_not_count_a_services_setup_tools(self):
+        class FindThenPost(_OneToolThenAnswer):
+            async def prepare_chat(self, request, messages=None):
+                prepared = await super().prepare_chat(request, messages)
+                prepared.tools = [
+                    {"type": "function", "function": {"name": name}}
+                    for name in ("slack__find_tools", TOOL)
+                ]
+                return prepared
+
+            async def stream_round(self, prepared, messages, tools, **options):
+                self.seen.append(list(messages))
+                self.tools_open = options.get("allow_tool_calls", True)
+                calls = ["slack__find_tools", TOOL]
+                if len(self.seen) <= len(calls):
+                    yield LLMStreamEvent.tool_call_ready(
+                        ToolCallRequest(
+                            id=f"c{len(self.seen)}",
+                            name=calls[len(self.seen) - 1],
+                            arguments="{}",
+                        )
+                    )
+                else:
+                    yield LLMStreamEvent.text_delta("Done.")
+
+        await MCPServer.all_objects.acreate(
+            name="Slack", slug="slack", command="", setup_tools=["find_tools"]
+        )
+        await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
+        turn = await self.start(FindThenPost())
+        for call in ("c1", "c2"):
+            # Setup still asks: only the count of actions leaves it out.
+            await self.wait_for_card()
+            self.card_shown.clear()
+            await sync_to_async(answer_tool_approvals)(
+                self.chat,
+                self.reply.id,
+                {call: {"decision": ToolApprovalDecision.APPROVE}},
+            )
+        await turn
+        self.assertEqual(self.run_tool.await_count, 2)
+        self.assertEqual(len(self.llm.seen), 3)
+        self.assertIn(
+            "only prepare: slack__find_tools.", str(self.llm.seen[0][0]["content"])
+        )
+        self.assertFalse(self.llm.tools_open)
 
     async def finished_turn(self, **outcome):
         """What the user gets when the model's reply ends with ``outcome``."""

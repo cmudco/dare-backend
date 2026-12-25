@@ -1,10 +1,11 @@
 """Interaction modes, enforced where tools run.
 
 - Manual: one action per reply, so nothing the AI finds decides what it does next.
-  Calls made together are one action; a web search or code run by the provider is
-  one too, and a look at saved tool results is none. Every call to a connected
-  service asks first. The provider's own tools cannot ask, so they stay off until
-  the user turns them on for the chat, whatever its agent or project set.
+  Calls made together are one action, and so is a web search or code run by the
+  provider. Preparing is none: a look at saved tool results, or a service's setup
+  tools. Every call to a connected service asks first. The provider's own tools
+  cannot ask, so they are held back until the user allows them, whatever the
+  chat's agent or project set.
 - Augmented: as many steps as the loop allows; the same calls ask first.
 - Automated: nothing asks. It grants no tool, data or spending permission.
 
@@ -18,7 +19,7 @@ answer is running takes effect on the next step.
 
 import asyncio
 from dataclasses import dataclass, replace
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple, Union
 
 from channels.db import database_sync_to_async
 
@@ -40,6 +41,7 @@ from core.services.tool_loop.policy import (
     ProposedCall,
     ToolRefusal,
 )
+from mcp.models import MCPServer
 from mcp.services.mcp_tool_executor import mcp_tool_executor
 from users.constants import AuthSourceChoice, InteractionMode
 from users.models import User
@@ -50,13 +52,20 @@ MANUAL_OPENING_NOTE = (
     "# One action per reply\n"
     "The user guides this chat one action at a time. In this reply take only the "
     "first action the request needs: a web search, a page read, a code run, or a "
-    "set of tool calls that do not depend on each other's results. Never let one "
+    "set of tool calls that do not depend on each other's results. When it covers "
+    "several items, call the tool for all of them at once. Never let one "
     "action's result lead to another action in the same reply. Then answer from "
     "that result and say plainly what is not done yet. This overrides any "
-    "instruction to work through several steps. A call that only asks the user to "
-    "allow a tool is not an action yet. When the request needs something looked up or "
+    "instruction to work through several steps. Preparing is not an action: looking "
+    "in saved results, finding which tool to use, reading how to call it, or asking "
+    "the user to allow it. Never end the reply on preparation: go on to the action "
+    "itself while tools are open to you. When the request needs something looked up or "
     "run, call for that now: do not answer from memory first and leave it as the next "
     "step. If it needs no tool, just answer."
+)
+MANUAL_SETUP_NOTE = (
+    "These tools only prepare: {tools}. After one of them, go on in this same reply "
+    "to the call that does the work, unless its result is what the user asked for."
 )
 NEXT_STEP_IN_TEXT_NOTE = (
     "If more is needed, end by saying what the next step would be and let the user "
@@ -66,7 +75,8 @@ NEXT_STEP_BUTTON_NOTE = (
     "When part of the request is still to be done, end the reply with the next step "
     "in this tag, on its own last line: <dare-next-step>Get the top posts from "
     "r/books and r/history</dare-next-step>. Write it as an instruction to you of "
-    "at most 15 words that names what it works on and makes sense on its own. DARE "
+    "at most 15 words that names what it works on and makes sense on its own. Name "
+    "the action, never the preparation for it. DARE "
     "hides the tag and shows the step on a button right under the reply. So the reply "
     "itself must not describe what comes next, offer it, or ask whether to go on. "
     "When the request is answered, leave the tag out: never offer extra work."
@@ -78,7 +88,8 @@ MANUAL_STEP_NOTE = (
 )
 
 
-# Neither a look at saved tool results nor a question to the user is an action.
+# Neither a look at saved tool results nor a question to the user is an action, and
+# nor are the setup tools of a connected service.
 NO_ACTION_TOOLS = frozenset({SEARCH_TOOL_RESULTS, *REQUESTED_TOOLS})
 
 
@@ -88,6 +99,18 @@ class InteractionRules:
     approved_tools: List[str]
     # The provider tools that are on in this mode.
     provider_tools: List[str]
+    # Tools of connected services that only prepare for another call; Manual only.
+    setup_tools: FrozenSet[str]
+
+
+def _setup_tools() -> FrozenSet[str]:
+    return frozenset(
+        f"{slug}__{tool}"
+        for slug, tools in MCPServer.active_objects.exclude(setup_tools=[]).values_list(
+            "slug", "setup_tools"
+        )
+        for tool in tools
+    )
 
 
 def rules_for(conversation_pk: Any) -> InteractionRules:
@@ -110,6 +133,7 @@ def rules_for(conversation_pk: Any) -> InteractionRules:
             if mode == InteractionMode.MANUAL
             else [tool for tool, on in zip(ProviderTool, switches) if on]
         ),
+        setup_tools=(_setup_tools() if mode == InteractionMode.MANUAL else frozenset()),
     )
 
 
@@ -172,11 +196,15 @@ class _ModePolicy:
     async def _rules(self) -> InteractionRules:
         return await database_sync_to_async(rules_for)(self._conversation.pk)
 
-    async def opening_note(self, has_tools: bool) -> Optional[str]:
+    async def opening_note(self, tools: List[Dict[str, Any]]) -> Optional[str]:
         rules = await self._rules()
-        if rules.mode != InteractionMode.MANUAL or not has_tools:
+        if rules.mode != InteractionMode.MANUAL or not tools:
             return None
-        return f"{MANUAL_OPENING_NOTE}\n\n{self.next_step_note}"
+        notes = [MANUAL_OPENING_NOTE, self.next_step_note]
+        names = {tool.get("function", {}).get("name") for tool in tools}
+        if setup := sorted(names & rules.setup_tools):
+            notes.insert(1, MANUAL_SETUP_NOTE.format(tools=", ".join(setup)))
+        return "\n\n".join(notes)
 
     async def stop_note(
         self, called: List[str], hosted_tool_ran: bool
@@ -184,7 +212,7 @@ class _ModePolicy:
         rules = await self._rules()
         if rules.mode != InteractionMode.MANUAL:
             return None
-        if not _took_action(called, hosted_tool_ran):
+        if not _took_action(called, hosted_tool_ran, rules):
             return None
         return f"{MANUAL_STEP_NOTE}\n\n{self.next_step_note}"
 
@@ -195,14 +223,17 @@ class _ModePolicy:
         return None
 
 
-def _took_action(called: Iterable[str], hosted_tool_ran: bool) -> bool:
-    return hosted_tool_ran or any(name not in NO_ACTION_TOOLS for name in called)
+def _took_action(
+    called: Iterable[str], hosted_tool_ran: bool, rules: InteractionRules
+) -> bool:
+    no_action = NO_ACTION_TOOLS | rules.setup_tools
+    return hosted_tool_ran or any(name not in no_action for name in called)
 
 
 def _is_next_step(call: ProposedCall, rules: InteractionRules) -> bool:
     return (
         rules.mode == InteractionMode.MANUAL
-        and _took_action(call.earlier_calls, call.after_hosted_tool)
+        and _took_action(call.earlier_calls, call.after_hosted_tool, rules)
         and call.name != SEARCH_TOOL_RESULTS
     )
 
