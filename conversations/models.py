@@ -748,7 +748,7 @@ class Conversation(BaseModel):
         "files.File",
         blank=True,
         related_name="shared_with_conversations",
-        help_text="The original owner's files a forked conversation came with, and the only ones of theirs it may read.",
+        help_text="The owner's files that copies may read: on a shared conversation, what its folders and graphs held when it was shared; on a copy, everything it came with.",
     )
 
     active_objects = ActiveObjectsManager()

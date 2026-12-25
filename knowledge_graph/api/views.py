@@ -1,4 +1,3 @@
-from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_rq import enqueue, get_connection
@@ -10,7 +9,7 @@ from rest_framework.response import Response
 from rq.exceptions import NoSuchJobError
 from rq.job import Job, JobStatus
 
-from conversations.services.source_groups import drop_graph_from_chats
+from conversations.services.source_groups import delete_graph
 from core.services.rag import build_pipeline
 from core.services.rag.dtos import RetrievalRequest
 from feature_flags.permissions import IsRagEnabled
@@ -130,10 +129,7 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
         return Response(GraphViewService.summary(graph))
 
     def destroy(self, request, pk=None):
-        graph = self._graph(pk)
-        with transaction.atomic():
-            drop_graph_from_chats(request.user, graph.pk)
-            graph.delete()
+        delete_graph(self._graph(pk))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=["get"], url_path="view")
