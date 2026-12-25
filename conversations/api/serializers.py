@@ -602,6 +602,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "retrieval_trace",
             "context_trace",
             "deliberation",
+            "next_action",
             "workflow_run_id",
         ]
         # Only the chat writes messages; a request may change its reaction.

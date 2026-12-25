@@ -930,6 +930,14 @@ class MessageViewSet(
         else:
             instance.delete()
 
+    @action(detail=True, methods=["delete"], url_path="next-action")
+    def dismiss_next_action(self, request, pk=None):
+        """The user is done here: take the button off the reply."""
+        message = self.get_object()
+        message.next_action = None
+        message.save(update_fields=["next_action", "updated_at"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     @action(detail=True, methods=["post"], url_path="soft-delete")
     def soft_delete_message(self, request, pk=None):
         """

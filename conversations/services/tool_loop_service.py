@@ -61,6 +61,7 @@ from core.services.llm_helpers.tool_turn_helpers import (
 )
 from core.services.tool_loop.binding import ToolLoopBinding
 from core.services.tool_loop.events import ToolEventEmitter
+from core.services.tool_loop.reply_tags import split_reply_tags
 from dare_tools.services.retrieval_tool_executor import RetrievalScope
 
 logger = logging.getLogger(__name__)
@@ -96,6 +97,9 @@ class ToolLoopResult:
     error_response: Optional[Dict[str, Any]] = None
     # What the provider said when it failed; ``text`` ends with it too.
     provider_failure: Optional[str] = None
+    # What the model handed the host at the end of its answer; not in ``text``.
+    reply_tags: Dict[str, str] = field(default_factory=dict)
+    rounds_capped: bool = False
 
 
 def _with_system_note(
@@ -225,6 +229,7 @@ class ToolLoopService:
 
         result = ToolLoopResult()
         text_accum = ""
+        round_text = ""
         thinking_accum = ""
         web_search_sources: List[Dict] = []
         provider_tool_calls: List[Dict] = []
@@ -275,7 +280,7 @@ class ToolLoopService:
                         text_accum += event.text
                         if event.failure:
                             result.provider_failure = event.failure
-                        await binding.sink.text(text_accum)
+                        await binding.sink.text(split_reply_tags(text_accum)[0])
 
                     elif event.kind is StreamEventKind.THINKING_DELTA:
                         if not event.text:
@@ -285,7 +290,9 @@ class ToolLoopService:
                         round_has_thinking = True
                         round_thinking += event.text
                         thinking_accum += event.text
-                        await binding.sink.thinking(text_accum, thinking_accum)
+                        await binding.sink.thinking(
+                            split_reply_tags(text_accum)[0], thinking_accum
+                        )
 
                     elif event.kind is StreamEventKind.THINKING_BLOCK_READY:
                         if event.provider_thinking_block:
@@ -520,7 +527,11 @@ class ToolLoopService:
             )
             if round_index == self.config.max_rounds or budget_spent:
                 tools_open = False
-                messages.append(build_tool_budget_spent_turn())
+                result.rounds_capped = True
+                spent_turn = build_tool_budget_spent_turn()
+                if limit_note := await binding.policy.limit_note():
+                    spent_turn["content"] += f"\n\n{limit_note}"
+                messages.append(spent_turn)
                 logger.info(
                     "[journey] mid=%s tool cap hit (round %d, %d calls) — next "
                     "round forces a text answer",
@@ -547,7 +558,9 @@ class ToolLoopService:
         if prepared.memory_context:
             token_usage["memory_context"] = prepared.memory_context
 
-        result.text = text_accum
+        result.text, _ = split_reply_tags(text_accum)
+        # Only the round that answered: an earlier one spoke of steps since taken.
+        _, result.reply_tags = split_reply_tags(round_text)
         result.token_usage = token_usage or None
         logger.info(
             "[journey] mid=%s loop done: rounds=%d, tool_calls=%d, "

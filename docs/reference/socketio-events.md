@@ -95,16 +95,18 @@ Regenerate an AI response for a specific message.
 
 #### `respond_tool_approval`
 
-Answer a tool call that is waiting for the user (see [interaction modes](../explanation/tool-loop.md#3-interaction-modes)). Only the conversation's owner can answer, from any connected tab.
+Answer the tool calls that are waiting for the user (see [interaction modes](../explanation/tool-loop.md#3-interaction-modes)). Only the conversation's owner can answer, from any connected tab.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `conversationId` | `string` | Yes | Conversation UUID |
-| `messageId` | `number` | Yes | AI message the call belongs to |
-| `toolCallId` | `string` | Yes | The waiting call |
-| `decision` | `'approve'` \| `'approve_in_chat'` \| `'skip'` | Yes | `approve_in_chat` also stops asking for this tool in this chat |
+| `messageId` | `number` | Yes | AI message the calls belong to |
+| `answers` | `object[]` | Yes | One entry per call, as below |
+| `answers[].toolCallId` | `string` | Yes | The waiting call |
+| `answers[].decision` | `'approve'` \| `'approve_in_chat'` \| `'skip'` | Yes | `approve_in_chat` also stops asking for this tool in this chat |
+| `answers[].arguments` | `object` | No | The full arguments, when the user changed any; names exactly as the service defines them |
 
-**Callback response:** `{ success: true }`, or `{ error: string }` when the call is no longer waiting.
+**Callback response:** `{ success: true }`, or `{ error: string }` when any named call is no longer waiting; then none of the answers is recorded.
 
 ### Server → client events
 

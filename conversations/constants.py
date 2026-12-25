@@ -151,6 +151,17 @@ class ProviderTool(models.TextChoices):
         return f"{self.value}_enabled"
 
 
+class NextActionKind(models.TextChoices):
+    """What a reply leaves for the user to do with one click."""
+
+    NEXT_STEP = "next_step", "Take the next step"
+    CARRY_ON = "carry_on", "Carry on after the tool limit"
+    TURN_ON = "turn_on", "Turn on a tool the reply needed"
+
+
+# Longest next step shown on a reply; the model is asked for a dozen words.
+MAX_NEXT_STEP_CHARS = 300
+
 # Default message sender names
 DEFAULT_AI_SENDER_NAME = "AI Assistant"
 DEFAULT_ANONYMOUS_USER_NAME = "Anonymous User"

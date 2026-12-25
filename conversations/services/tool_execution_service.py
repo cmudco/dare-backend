@@ -47,6 +47,7 @@ from core.services.dtos import ToolCallRequest, ToolCallResult
 from core.services.tool_loop.binding import AccountHost, ArtifactHost, ToolLoopStore
 from core.services.tool_loop.events import ToolEventEmitter
 from core.services.tool_loop.policy import (
+    EDITED_CALL_NOTE,
     REFUSAL_NOTES,
     STOPPED_WHILE_RUNNING,
     ProposedCall,
@@ -160,35 +161,37 @@ class ToolExecutionService:
         Returns:
             One ToolCallResult per call — errors included, never raises.
         """
-        results: List[ToolCallResult] = []
-        for call in tool_calls:
-            results.append(await self._execute_one(call, ctx, round_index))
-        return results
+        proposed = [self._propose(call, ctx, round_index) for call in tool_calls]
+        await ctx.policy.ask(proposed, ctx.emitter)
+        return [
+            await self._execute_one(call, proposal, ctx)
+            for call, proposal in zip(tool_calls, proposed)
+        ]
 
-    async def _execute_one(
-        self,
-        call: ToolCallRequest,
-        ctx: ToolExecutionContext,
-        round_index: int,
-    ) -> ToolCallResult:
+    def _propose(
+        self, call: ToolCallRequest, ctx: ToolExecutionContext, round_index: int
+    ) -> ProposedCall:
         origin, server_slug, bare_tool_name = self._classify(call.name)
-        arguments = self._parse_arguments(call.arguments)
-        proposed = ProposedCall(
+        return ProposedCall(
             id=call.id,
             name=call.name,
             origin=origin,
             server_slug=server_slug,
             bare_name=bare_tool_name,
-            arguments=arguments,
+            arguments=self._parse_arguments(call.arguments),
             round_index=round_index,
             after_hosted_tool=ctx.after_hosted_tool,
         )
-        refusal = await ctx.policy.review(proposed, ctx.emitter)
-        if refusal is not None:
-            return await self._refuse(call, proposed, refusal, ctx)
+
+    async def _execute_one(
+        self, call: ToolCallRequest, proposed: ProposedCall, ctx: ToolExecutionContext
+    ) -> ToolCallResult:
+        reviewed = await ctx.policy.review(proposed)
+        if isinstance(reviewed, ToolRefusal):
+            return await self._refuse(call, proposed, reviewed, ctx)
         if call.name in ACCOUNT_TOOLS:
-            return await _uninterrupted(self._run(call, proposed, ctx))
-        return await self._run(call, proposed, ctx)
+            return await _uninterrupted(self._run(call, reviewed, ctx))
+        return await self._run(call, reviewed, ctx)
 
     async def _run(
         self, call: ToolCallRequest, proposed: ProposedCall, ctx: ToolExecutionContext
@@ -239,6 +242,13 @@ class ToolExecutionService:
             if is_error
             else ""
         )
+        if proposed.edited:
+            content = (
+                EDITED_CALL_NOTE.format(
+                    arguments=json.dumps(arguments, ensure_ascii=False)
+                )
+                + content
+            )
         status = ToolCallStatus.FAILED if is_error else ToolCallStatus.COMPLETED
         logger.info(
             "[journey] mid=%s round %d tool %s (%s/%s) -> %s in %dms",

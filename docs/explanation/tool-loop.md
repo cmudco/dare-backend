@@ -77,7 +77,7 @@ Failure semantics: `ToolExecutionService` **never raises**. A failed call become
 
 ## 3. Interaction modes
 
-The loop asks its host's **policy** (`core/services/tool_loop/policy.py`) two things: may this call run (`review`), and must tool use end after this round (`stop_note`). In a DARE chat the answer comes from the user's interaction mode: the chat's `interaction_mode`, else the owner's default.
+The loop asks its host's **policy** (`core/services/tool_loop/policy.py`) three things: which calls of this round need the user's answer (`ask`), may this call run (`review`), and must tool use end after this round (`stop_note`). In a DARE chat the answer comes from the user's interaction mode: the chat's `interaction_mode`, else the owner's default.
 
 | Mode | Web Search, Web Fetch, Code sandbox | Steps per reply | A connected service (MCP) |
 |---|---|---|---|
@@ -87,7 +87,9 @@ The loop asks its host's **policy** (`core/services/tool_loop/policy.py`) two th
 
 - **What asks.** Only MCP tools. DARE's own tools read the user's sources or add an artifact to the chat. The mode alone decides, whatever the tool does; only a tool the user approved for the chat (`Conversation.approved_tools`) stops asking. Provider-run tools cannot be paused to ask.
 - **What starts off in Manual.** Because provider-run tools cannot ask, Manual keeps its own list of the ones the user turned on (`Conversation.manual_tools`). `turn_off_manual_tools` switches off the rest before the request is built, so an agent or a project never turns one on, and leaving Manual brings back the chat's own settings. The opening note names what is off, so the model can say so instead of guessing.
-- **Waiting.** `ChatToolPolicy` saves the call as a `MessageToolCall` with status `awaiting_confirmation` and polls that row. The card therefore survives a reload, and any worker can take the answer. An unanswered call is refused after 30 minutes; Stop refuses it at once.
+- **Waiting.** `ChatToolPolicy` saves every call of the round that must ask as a `MessageToolCall` with status `awaiting_confirmation`, so one card shows them together, and polls those rows. The card therefore survives a reload, and any worker can take the answer. An approved call is `pending` until its turn to run, so a Stop in between marks it as never run. Unanswered calls are refused after 30 minutes; Stop refuses them at once.
+- **Changed calls.** The user can change a call's arguments on the card. The call runs with the changed ones, the row keeps them, and a note before the result tells the model. Argument names are never re-cased (`ignore_fields` in `JSON_UNDERSCOREIZE`), because they belong to the service.
+- **What comes next.** The policy asks the model to end its reply with a tag naming the next step, or the tool it needs that is off. `split_reply_tags` keeps the tag out of the text, and `next_action` turns it into `Message.next_action`, the card under the reply: `next_step` in Manual, `carry_on` after the round cap in any mode, `turn_on` for a tool that is off in Manual. A tag is used because the round that ends a turn may not call tools. Panels and councils say the next step in their text instead.
 - **Refused calls** become `cancelled` results the model can read. They never reach the server.
 - **Switching** takes effect at the next step, because the mode is read at each decision. A card already on screen still needs its answer.
 - **Panel and council** run only tools known to change nothing, in every mode: the server declares the tool `readOnlyHint: true`, or an admin marked the server **Read only**. Each model runs its own tools, so a change would happen once per model. Other calls are refused with a pointer to use a single model.
@@ -187,6 +189,7 @@ Every round is billed: a 3-call turn bills all 3 calls, not only the last one, a
 |---|---|
 | The round loop | `conversations/services/tool_loop_service.py` |
 | Interaction modes: what may run, what must ask | `conversations/services/interaction_policy.py`, `tool_approval_service.py` |
+| Tags the model ends a reply with | `core/services/tool_loop/reply_tags.py` |
 | Tool execution + persistence (routes DARE retrieval / artifact / registry, MCP) | `conversations/services/tool_execution_service.py` |
 | FE event vocabulary + throttling | `conversations/services/tool_event_service.py` |
 | Cross-round usage accumulation | `conversations/services/message_helpers/usage_helpers.py` |

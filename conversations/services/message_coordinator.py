@@ -22,12 +22,12 @@ from channels.db import database_sync_to_async
 from django.db.models import Exists, OuterRef
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
-from djangorestframework_camel_case.util import camelize
 from redis.exceptions import RedisError
 
 from assessments.services.lock import gate_turn
 from billing.constants import LITELLM_SPEND_LIMIT_REACHED
 from billing.exceptions import BotModelUnavailable, PaymentRequiredError
+from common.casing import camelize_payload
 from conversations.api.serializers import ArtifactListSerializer
 from conversations.constants import (
     DEFAULT_AI_SENDER_NAME,
@@ -58,6 +58,7 @@ from conversations.services.image_generation_service import ImageGenerationServi
 from conversations.services.interaction_policy import (
     ChatToolPolicy,
     can_ask,
+    next_action,
     settle_open_calls,
     turn_off_manual_tools,
 )
@@ -173,7 +174,7 @@ class MessageCoordinator:
         """Send data through WebSocket if callback is available."""
         if self.send_callback:
             try:
-                await self.send_callback(json.dumps(camelize(data)))
+                await self.send_callback(json.dumps(camelize_payload(data)))
             except ConnectionError:
                 logger.debug("Client disconnected while sending WebSocket message")
             except Exception:
@@ -715,6 +716,7 @@ class MessageCoordinator:
         ai_message.memory_context_data = []
         ai_message.usage_details = None
         ai_message.deliberation = None
+        ai_message.next_action = None
         ai_message.workflow_run = None
         ai_message.llm_name = None
         for field, value in descriptor.message_fields.items():
@@ -729,6 +731,7 @@ class MessageCoordinator:
                 "memory_context_data",
                 "usage_details",
                 "deliberation",
+                "next_action",
                 "workflow_run",
             ]
         )
@@ -1104,6 +1107,10 @@ class MessageCoordinator:
                 if result.provider_failure:
                     await self._record_error(
                         ErrorCode.AI_RESPONSE_ERROR, result.provider_failure
+                    )
+                if result.reply_tags:
+                    message_obj.next_action = await database_sync_to_async(next_action)(
+                        self.conversation.pk, result.reply_tags, result.rounds_capped
                     )
                 await self._finalize_message(
                     message_obj=message_obj,
@@ -1657,7 +1664,7 @@ class MessageCoordinator:
 
         artifacts_data = await database_sync_to_async(_get_artifacts)()
         # Camelize the artifact data to match frontend expectations
-        return camelize(artifacts_data)
+        return camelize_payload(artifacts_data)
 
     async def send_latest_learning_progress(self):
         """Send latest learning progress assessment to client (Socratic only)."""

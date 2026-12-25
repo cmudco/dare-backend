@@ -5,7 +5,7 @@ limit holds whatever the prompt said or the model chose to do.
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol, Union
 
 from django.db import models
 from django.utils.translation import gettext_lazy as _
@@ -18,7 +18,7 @@ class ToolRefusal(models.TextChoices):
 
     SKIPPED = "skipped", _("You skipped this step.")
     EXPIRED = "expired", _("Nobody approved this step in time.")
-    STOPPED = "stopped", _("The answer was stopped before this step was approved.")
+    STOPPED = "stopped", _("The answer was stopped before this step ran.")
     NEXT_STEP = "next_step", _(
         "Manual mode does one action per reply. Ask for this next."
     )
@@ -74,6 +74,15 @@ class ProposedCall:
     round_index: int
     # The provider ran a tool of its own (web search, code) earlier in the turn.
     after_hosted_tool: bool = False
+    # The user changed the arguments before approving.
+    edited: bool = False
+
+
+# Put before the result of a call the user changed, so the model trusts it.
+EDITED_CALL_NOTE = (
+    "[The user changed this call before approving it. It ran with these arguments "
+    "instead of yours: {arguments}]\n\n"
+)
 
 
 class ToolLoopPolicy(Protocol):
@@ -84,10 +93,16 @@ class ToolLoopPolicy(Protocol):
         """Asked after each tool round: a note for the model ends its tool use
         and makes it answer; None lets it carry on."""
 
-    async def review(
-        self, call: ProposedCall, emitter: ToolEventEmitter
-    ) -> Optional[ToolRefusal]:
-        """None lets the call run. May wait for the user to answer."""
+    async def limit_note(self) -> Optional[str]:
+        """Added to the note that the turn's tool calls are used up."""
+
+    async def ask(self, calls: List[ProposedCall], emitter: ToolEventEmitter) -> None:
+        """Puts every call of a round that needs the user's answer in front of
+        them at once, before the first one is reviewed."""
+
+    async def review(self, call: ProposedCall) -> Union[ProposedCall, ToolRefusal]:
+        """The call to run, as the user may have changed it, or why it may not
+        run. Waits for the user when the call was put in front of them."""
 
 
 class RunFreely:
@@ -99,7 +114,11 @@ class RunFreely:
     async def stop_note(self) -> Optional[str]:
         return None
 
-    async def review(
-        self, call: ProposedCall, emitter: ToolEventEmitter
-    ) -> Optional[ToolRefusal]:
+    async def limit_note(self) -> Optional[str]:
         return None
+
+    async def ask(self, calls: List[ProposedCall], emitter: ToolEventEmitter) -> None:
+        return None
+
+    async def review(self, call: ProposedCall) -> Union[ProposedCall, ToolRefusal]:
+        return call

@@ -1,4 +1,6 @@
-"""The user's answer to a tool call that is waiting for approval."""
+"""The user's answer to the tool calls that are waiting for approval."""
+
+from typing import Any, Dict, List
 
 from asgiref.sync import async_to_sync
 from django.db import transaction
@@ -11,13 +13,17 @@ from core.services.tool_loop.policy import ToolRefusal
 
 
 class ToolApprovalClosed(Exception):
-    """The call is no longer waiting: answered elsewhere, expired, or its turn ended."""
+    """A call is no longer waiting: answered elsewhere, expired, or its turn ended."""
 
 
-def answer_tool_approval(
-    conversation: Conversation, message_id: int, tool_call_id: str, decision: str
+def answer_tool_approvals(
+    conversation: Conversation, message_id: int, answers: Dict[str, Dict[str, Any]]
 ) -> None:
-    """Record the decision; the turn waiting on it picks it up from the row."""
+    """Record the answer to each named call, or to none if one is no longer waiting.
+
+    ``answers`` maps a call's id to its ``decision`` and, when the user changed
+    them, its ``arguments``. The waiting turn picks the answers up from the rows.
+    """
     turn_is_live = async_to_sync(generation_registry.live_ids)(
         conversation.id, [message_id]
     )
@@ -28,30 +34,33 @@ def answer_tool_approval(
         )
         raise ToolApprovalClosed()
     with transaction.atomic():
-        call = (
-            MessageToolCall.objects.select_for_update(of=("self",))
-            .filter(
+        calls = list(
+            MessageToolCall.objects.select_for_update(of=("self",)).filter(
                 message__conversation=conversation,
                 message_id=message_id,
-                tool_call_id=tool_call_id,
+                tool_call_id__in=answers,
                 status=ToolCallStatus.AWAITING_CONFIRMATION,
             )
-            .first()
         )
-        if call is None:
+        if len(calls) != len(answers):
             raise ToolApprovalClosed()
-        if decision == ToolApprovalDecision.SKIP:
-            call.status = ToolCallStatus.CANCELLED
-            call.error = str(ToolRefusal.SKIPPED.label)
-        else:
-            call.status = ToolCallStatus.EXECUTING
-        call.save(update_fields=["status", "error", "updated_at"])
-        if decision == ToolApprovalDecision.APPROVE_IN_CHAT:
-            _approve_in_chat(conversation, call.tool_name)
+        always = []
+        for call in calls:
+            answer = answers[call.tool_call_id]
+            if answer["decision"] == ToolApprovalDecision.SKIP:
+                call.status = ToolCallStatus.CANCELLED
+                call.error = str(ToolRefusal.SKIPPED.label)
+            else:
+                call.status = ToolCallStatus.PENDING
+                call.arguments = answer.get("arguments", call.arguments)
+            call.save(update_fields=["status", "error", "arguments", "updated_at"])
+            if answer["decision"] == ToolApprovalDecision.APPROVE_IN_CHAT:
+                always.append(call.tool_name)
+        if always:
+            _approve_in_chat(conversation, always)
 
 
-def _approve_in_chat(conversation: Conversation, tool_name: str) -> None:
+def _approve_in_chat(conversation: Conversation, tool_names: List[str]) -> None:
     locked = Conversation.active_objects.select_for_update().get(pk=conversation.pk)
-    if tool_name not in locked.approved_tools:
-        locked.approved_tools = [*locked.approved_tools, tool_name]
-        locked.save(update_fields=["approved_tools", "updated_at"])
+    locked.approved_tools = list(dict.fromkeys([*locked.approved_tools, *tool_names]))
+    locked.save(update_fields=["approved_tools", "updated_at"])

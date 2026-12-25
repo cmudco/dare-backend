@@ -25,8 +25,7 @@ import logging
 import time
 from typing import Any, Callable, Dict, Optional
 
-from djangorestframework_camel_case.util import camelize
-
+from common.casing import camelize_payload
 from conversations.constants import ToolCallOrigin, ToolCallStatus
 
 logger = logging.getLogger(__name__)
@@ -207,6 +206,6 @@ class ToolEventEmitter:
                 detail,
             )
         try:
-            await self._send(camelize(payload))
+            await self._send(camelize_payload(payload))
         except Exception as exc:
             logger.warning("Tool event emit failed (%s): %s", payload.get("type"), exc)

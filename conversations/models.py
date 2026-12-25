@@ -1158,6 +1158,11 @@ class Message(BaseModel):
         blank=True,
         help_text="Panel/council behind this answer: every responder's draft, peer reviews, and the chairman, for the deliberation UI.",
     )
+    next_action = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="The button under this reply: {kind: NextActionKind, step or tool}. Cleared when the user dismisses it.",
+    )
     workflow_run = models.ForeignKey(
         "workflows.WorkflowRun",
         on_delete=models.SET_NULL,

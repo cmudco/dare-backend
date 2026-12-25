@@ -22,18 +22,20 @@ from conversations.services.interaction_policy import (
     MANUAL_STEP_NOTE,
     ChatToolPolicy,
     EnsembleToolPolicy,
+    next_action,
     settle_open_calls,
 )
 from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.tool_approval_service import (
     ToolApprovalClosed,
-    answer_tool_approval,
+    answer_tool_approvals,
 )
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopService
 from core.services.dtos import LLMStreamEvent, ToolCallRequest
 from core.services.llm_helpers.tool_turn_helpers import build_history_tool_turns
 from core.services.tool_loop.policy import REFUSAL_NOTES, RunFreely, ToolRefusal
+from core.services.tool_loop.reply_tags import TURN_ON_TAG
 from users.constants import AuthSourceChoice, InteractionMode
 from users.models import User
 from workflows.handlers.step_handler import StepNodeHandler
@@ -132,9 +134,11 @@ class InteractionModeTests(TransactionTestCase):
     async def wait_for_card(self):
         await asyncio.wait_for(self.card_shown.wait(), timeout=30)
 
-    async def answer(self, decision, conversation=None):
-        await sync_to_async(answer_tool_approval)(
-            conversation or self.chat, self.reply.id, "call-1", decision
+    async def answer(self, decision, conversation=None, call_id="call-1", **changes):
+        await sync_to_async(answer_tool_approvals)(
+            conversation or self.chat,
+            self.reply.id,
+            {call_id: {"decision": decision, **changes}},
         )
 
     async def stop(self, turn):
@@ -193,7 +197,9 @@ class InteractionModeTests(TransactionTestCase):
         await self.chat.arefresh_from_db()
         self.assertEqual(self.chat.approved_tools, [TOOL])
 
-    async def test_calls_without_ids_in_one_step_are_asked_and_saved_apart(self):
+    async def start_two_at_once(self):
+        """One step with two calls, which the provider gave no ids."""
+
         class TwoAtOnce(_OneToolThenAnswer):
             async def stream_round(self, prepared, messages, tools, **_):
                 self.seen.append(list(messages))
@@ -209,26 +215,152 @@ class InteractionModeTests(TransactionTestCase):
                     )
 
         turn = await self.start(TwoAtOnce())
-        for decision in (ToolApprovalDecision.APPROVE, ToolApprovalDecision.SKIP):
-            await self.wait_for_card()
-            self.card_shown.clear()
-            row = await MessageToolCall.objects.alatest("id")
-            await sync_to_async(answer_tool_approval)(
-                self.chat, self.reply.id, row.tool_call_id, decision
+        await self.wait_for_card()
+        calls = [
+            payload["toolCallId"]
+            for payload in self.sent
+            if payload["type"] == "tool_call_awaiting_approval"
+        ]
+        return turn, calls
+
+    async def saved_calls(self):
+        return [
+            (row.arguments["text"], row.status)
+            async for row in MessageToolCall.objects.order_by("id")
+        ]
+
+    async def test_calls_in_one_step_are_asked_together_and_answered_apart(self):
+        turn, (first, second) = await self.start_two_at_once()
+        with self.assertRaises(ToolApprovalClosed):
+            await sync_to_async(answer_tool_approvals)(
+                self.chat,
+                self.reply.id,
+                {
+                    first: {"decision": ToolApprovalDecision.APPROVE},
+                    "gone": {"decision": ToolApprovalDecision.APPROVE},
+                },
             )
+        self.assertEqual(
+            await self.saved_calls(),
+            [
+                ("first", ToolCallStatus.AWAITING_CONFIRMATION),
+                ("second", ToolCallStatus.AWAITING_CONFIRMATION),
+            ],
+        )
+
+        await sync_to_async(answer_tool_approvals)(
+            self.chat,
+            self.reply.id,
+            {
+                first: {"decision": ToolApprovalDecision.SKIP},
+                second: {"decision": ToolApprovalDecision.APPROVE},
+            },
+        )
         await turn
 
         self.assertEqual(
+            await self.saved_calls(),
             [
-                (row.arguments["text"], row.status)
-                async for row in MessageToolCall.objects.order_by("id")
-            ],
-            [
-                ("first", ToolCallStatus.COMPLETED),
-                ("second", ToolCallStatus.CANCELLED),
+                ("first", ToolCallStatus.CANCELLED),
+                ("second", ToolCallStatus.COMPLETED),
             ],
         )
         self.run_tool.assert_awaited_once()
+
+    async def test_stop_tells_a_running_call_from_one_still_to_run(self):
+        started = asyncio.Event()
+
+        async def hang(*_, **__):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.run_tool.side_effect = hang
+        turn, calls = await self.start_two_at_once()
+        await sync_to_async(answer_tool_approvals)(
+            self.chat,
+            self.reply.id,
+            {call: {"decision": ToolApprovalDecision.APPROVE} for call in calls},
+        )
+        await started.wait()
+        await self.stop(turn)
+
+        self.assertEqual(
+            await self.saved_calls(),
+            [("first", ToolCallStatus.FAILED), ("second", ToolCallStatus.CANCELLED)],
+        )
+
+    async def test_a_changed_call_runs_as_changed_and_the_model_is_told(self):
+        turn = await self.start()
+        await self.wait_for_card()
+        await self.answer(
+            ToolApprovalDecision.APPROVE, arguments={"channel_id": "C1", "text": "yo"}
+        )
+        await turn
+
+        changed = {"channel_id": "C1", "text": "yo"}
+        self.assertEqual(self.run_tool.await_args.kwargs["arguments"], changed)
+        self.assertIn('"channel_id": "C1"', self.llm.seen[1][-1]["content"])
+        running = next(
+            payload for payload in self.sent if payload["type"] == "tool_call_executing"
+        )
+        # The service's own names, not the client's casing.
+        self.assertEqual(running["arguments"], changed)
+
+    async def finished_reply(self, *chunks):
+        """The reply a client gets when the model streams ``chunks``."""
+
+        class Answers(_OneToolThenAnswer):
+            async def stream_round(self, *args, **kwargs):
+                for chunk in chunks:
+                    yield LLMStreamEvent.text_delta(chunk)
+
+        result = await (await self.start(Answers()))
+        shown = [each["message"] for each in self.sent if each["type"] == "ai_stream"]
+        return result, shown
+
+    async def test_the_next_step_reaches_the_user_as_a_button_not_as_text(self):
+        await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
+        result, shown = await self.finished_reply(
+            "Found 3. a < b\n\n<dare-n", "ext-step>Get the posts</dare-next", "-step>"
+        )
+        self.assertEqual(result.text, "Found 3. a < b")
+        self.assertEqual(set(shown), {"Found 3. a < b"})
+
+        def button(tags, capped=False):
+            return sync_to_async(next_action)(self.chat.pk, tags, capped)
+
+        step = {"kind": "next_step", "step": "Get the posts"}
+        self.assertEqual(await button(result.reply_tags), step)
+        self.assertEqual(
+            await button(result.reply_tags, capped=True), {**step, "kind": "carry_on"}
+        )
+        self.assertIsNone(await button({}))
+
+        off = {TURN_ON_TAG: "web_search"}
+        self.assertEqual(
+            await button(off), {"kind": "turn_on", "tool": ProviderTool.WEB_SEARCH}
+        )
+        self.assertIsNone(await button({TURN_ON_TAG: "shell"}))
+        await Conversation.active_objects.filter(pk=self.chat.pk).aupdate(
+            manual_tools=[ProviderTool.WEB_SEARCH]
+        )
+        self.assertIsNone(await button(off))
+
+    def test_only_the_owner_can_dismiss_the_button(self):
+        Message.active_objects.filter(pk=self.reply.pk).update(
+            next_action={"kind": "next_step", "step": "Get the posts"}
+        )
+        url = f"/api/messages/{self.reply.pk}/next-action/"
+        client = APIClient()
+        self.assertEqual(client.delete(url).status_code, 401)
+        client.force_authenticate(
+            User.objects.create_user(email="n@example.test", password="test-only")
+        )
+        self.assertEqual(client.delete(url).status_code, 404)
+        client.force_authenticate(self.user)
+        self.assertEqual(client.delete(url).status_code, 204)
+        self.reply.refresh_from_db()
+        self.assertIsNone(self.reply.next_action)
 
     async def test_unanswered_card_expires_without_running(self):
         with patch.object(interaction_policy, "TOOL_APPROVAL_TIMEOUT_SECONDS", 0):
@@ -258,7 +390,7 @@ class InteractionModeTests(TransactionTestCase):
             await self.stop(turn)
 
         self.run_tool.assert_not_awaited()
-        self.assertEqual((await self.row()).status, ToolCallStatus.FAILED)
+        self.assertEqual((await self.row()).status, ToolCallStatus.CANCELLED)
 
     async def test_stop_while_running_says_it_may_have_taken_effect(self):
         started = asyncio.Event()
@@ -326,7 +458,7 @@ class InteractionModeTests(TransactionTestCase):
         self.assertIn(MANUAL_OPENING_NOTE, self.llm.seen[0][0]["content"])
         # Manual: one step, then the model answers however much it wanted more.
         self.run_tool.assert_awaited_once()
-        self.assertEqual(self.llm.seen[-1][-1]["content"], MANUAL_STEP_NOTE)
+        self.assertIn(MANUAL_STEP_NOTE, self.llm.seen[-1][-1]["content"])
 
     async def test_manual_does_not_count_a_look_at_saved_results(self):
         class LookThenCall(_OneToolThenAnswer):
@@ -349,13 +481,11 @@ class InteractionModeTests(TransactionTestCase):
         await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
         turn = await self.start(LookThenCall(rounds=4))
         await self.wait_for_card()
-        await sync_to_async(answer_tool_approval)(
-            self.chat, self.reply.id, "call-2", ToolApprovalDecision.APPROVE
-        )
+        await self.answer(ToolApprovalDecision.APPROVE, call_id="call-2")
         await turn
 
         self.run_tool.assert_awaited_once()
-        self.assertEqual(self.llm.seen[-1][-1]["content"], MANUAL_STEP_NOTE)
+        self.assertIn(MANUAL_STEP_NOTE, self.llm.seen[-1][-1]["content"])
 
     async def test_manual_stops_after_the_providers_own_search(self):
         class SearchThenCall(_OneToolThenAnswer):
@@ -371,7 +501,7 @@ class InteractionModeTests(TransactionTestCase):
         self.run_tool.assert_not_awaited()
         self.assertFalse(self.card_shown.is_set())
         self.assertEqual((await self.row()).error, str(ToolRefusal.NEXT_STEP.label))
-        self.assertEqual(self.llm.seen[-1][-1]["content"], MANUAL_STEP_NOTE)
+        self.assertIn(MANUAL_STEP_NOTE, self.llm.seen[-1][-1]["content"])
 
         await MessageToolCall.objects.all().adelete()
         await sync_to_async(self.set_mode)(chat=InteractionMode.AUTOMATED)
@@ -515,16 +645,18 @@ class InteractionModeTests(TransactionTestCase):
         answer = {
             "conversationId": self.chat.conversation_id,
             "messageId": self.reply.id,
-            "toolCallId": "call-1",
-            "decision": ToolApprovalDecision.APPROVE,
+            "answers": [
+                {"toolCallId": "call-1", "decision": ToolApprovalDecision.APPROVE}
+            ],
         }
+        unknown = [{"toolCallId": "call-1", "decision": "anything"}]
         turn = await self.start()
         await self.wait_for_card()
 
         for sid, data in (
             ("visitor", answer),
             ("stranger", answer),
-            ("owner", {**answer, "decision": "anything"}),
+            ("owner", {**answer, "answers": unknown}),
         ):
             self.assertIn("error", await namespace.on_respond_tool_approval(sid, data))
         self.assertEqual(
