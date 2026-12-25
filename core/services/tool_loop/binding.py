@@ -9,6 +9,7 @@ workflow step — and reaches everything host-specific through a
             clearing) plus the object retrieval results attach to
     sink    accumulated text/thinking streamed to the host's client
     gate    the mid-stream billing check between rounds
+    policy  whether each call may run, and how many rounds the turn gets
 
 Chat implements these over ``Message``/``MessageToolCall``
 (``conversations.services.tool_loop_binding``); workflows over
@@ -17,6 +18,8 @@ Chat implements these over ``Message``/``MessageToolCall``
 
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional, Protocol, Tuple
+
+from core.services.tool_loop.policy import ToolLoopPolicy
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,17 @@ class ArtifactHost:
     def can_create(self) -> bool:
         chat = self.message is not None and self.conversation is not None
         return chat or self.workflow_run_step is not None
+
+
+@dataclass(frozen=True)
+class AccountHost:
+    """Lets a turn use the tools over the user's own account.
+
+    Only the platform assistant provides one. ``mode`` decides whether a plan
+    of changes is refused, proposed, or applied.
+    """
+
+    mode: str
 
 
 class ToolLoopStore(Protocol):
@@ -64,7 +78,7 @@ class ToolLoopStore(Protocol):
         origin: str,
         arguments: Dict[str, Any],
         raw_result: Dict[str, Any],
-        is_error: bool,
+        status: str,
         error: str,
         round_index: int,
         execution_time_ms: int,
@@ -93,6 +107,7 @@ class ToolLoopBinding(Protocol):
     store: ToolLoopStore
     sink: ToolLoopStreamSink
     gate: ToolLoopBillingGate
+    policy: ToolLoopPolicy
     correlation: Dict[str, Any]
     """Merged into every tool event payload (chat: ``{"message_id": id}``)."""
     send_callback: Callable
@@ -103,3 +118,5 @@ class ToolLoopBinding(Protocol):
     conversation: Optional[Any]
     artifact_host: ArtifactHost
     """The host object artifact tools persist and emit against."""
+    account_host: Optional[AccountHost]
+    """Set only by a host allowed to work on the user's account."""

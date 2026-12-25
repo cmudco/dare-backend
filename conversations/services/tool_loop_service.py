@@ -33,6 +33,7 @@ import logging
 import os
 from collections import deque
 from dataclasses import dataclass, field
+from itertools import count
 from typing import Any, Dict, List, Optional
 
 from conversations.constants import MAX_TOOL_ROUNDS
@@ -90,6 +91,8 @@ class ToolLoopResult:
     timed_out: bool = False
     cancelled: bool = False
     error_response: Optional[Dict[str, Any]] = None
+    # What the provider said when it failed; ``text`` ends with it too.
+    provider_failure: Optional[str] = None
 
 
 class ToolLoopService:
@@ -201,6 +204,8 @@ class ToolLoopService:
             store=binding.store,
             retrieval_scope=retrieval_scope,
             artifact_host=binding.artifact_host,
+            account_host=binding.account_host,
+            policy=binding.policy,
         )
 
         result = ToolLoopResult()
@@ -224,6 +229,7 @@ class ToolLoopService:
             tools = prepared.tools
             pending_calls: List[ToolCallRequest] = []
             synthesized_ids: deque = deque()
+            positions = count()
             round_has_text = False
             round_text = ""
             round_has_thinking = False
@@ -251,6 +257,8 @@ class ToolLoopService:
                         round_has_text = True
                         round_text += event.text
                         text_accum += event.text
+                        if event.failure:
+                            result.provider_failure = event.failure
                         await binding.sink.text(text_accum)
 
                     elif event.kind is StreamEventKind.THINKING_DELTA:
@@ -282,7 +290,7 @@ class ToolLoopService:
                             # Providers without call ids (Gemini): synthesize one
                             # and hand it to the matching READY via FIFO order.
                             call_id = synthesize_tool_call_id(
-                                turn_key, round_index, len(synthesized_ids)
+                                turn_key, round_index, next(positions)
                             )
                             synthesized_ids.append(call_id)
                         origin, server_slug, _ = ToolExecutionService._classify(
@@ -313,7 +321,7 @@ class ToolLoopService:
                                 synthesized_ids.popleft()
                                 if synthesized_ids
                                 else synthesize_tool_call_id(
-                                    turn_key, round_index, len(pending_calls)
+                                    turn_key, round_index, next(positions)
                                 )
                             )
                         pending_calls.append(call)
@@ -500,6 +508,9 @@ class ToolLoopService:
                     result.tool_calls_made,
                 )
                 await emitter.rounds_capped(round_index)
+            elif stop_note := await binding.policy.stop_note():
+                tools_open = False
+                messages.append({"role": "user", "content": stop_note})
 
         token_usage = usage.totals() if usage.has_usage() else {}
         if web_search_sources:

@@ -93,6 +93,19 @@ Regenerate an AI response for a specific message.
 
 **Callback response:** `{ success: boolean, error?: string }`
 
+#### `respond_tool_approval`
+
+Answer a tool call that is waiting for the user (see [interaction modes](../explanation/tool-loop.md#3-interaction-modes)). Only the conversation's owner can answer, from any connected tab.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `conversationId` | `string` | Yes | Conversation UUID |
+| `messageId` | `number` | Yes | AI message the call belongs to |
+| `toolCallId` | `string` | Yes | The waiting call |
+| `decision` | `'approve'` \| `'approve_in_chat'` \| `'skip'` | Yes | `approve_in_chat` also stops asking for this tool in this chat |
+
+**Callback response:** `{ success: true }`, or `{ error: string }` when the call is no longer waiting.
+
 ### Server → client events
 
 All server-to-client events in the `/chat` namespace are sent as a single `message` event with a `type` field that discriminates the payload shape.

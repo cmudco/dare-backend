@@ -210,6 +210,16 @@ While an assessment runs for a user:
 A group has one assessment. Changing its dates reopens the same assessment
 with the chats already made in it.
 
+## Interaction mode
+
+`manual`, `augmented` or `automated`; see [interaction modes](../explanation/tool-loop.md#3-interaction-modes).
+
+- The profile's `interactionMode` is the user's default.
+- A conversation's `interactionMode` overrides it for that chat. `null` follows
+  the default, so changing the default never overwrites a chat's own choice.
+- A conversation's `approvedTools` lists the tools the owner approved for that
+  chat. Remove a name to be asked again.
+
 ## Document reprocessing and vision model selection
 
 `POST /api/files/{id}/reprocess/` accepts these camelCase JSON fields:

@@ -197,7 +197,7 @@ def get_conversation_history(
                 result.append(build_tool_budget_spent_turn())
         elif tool_calls:
             suffix = summarize_tool_usage(tool_calls)
-            content = f"{content}\n\n{suffix}" if content else suffix
+            content = "\n\n".join(part for part in (content, suffix) if part)
 
         if not (replayed and has_stored_web_search_results(tool_calls)):
             content = _append_web_sources(msg, content)

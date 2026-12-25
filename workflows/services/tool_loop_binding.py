@@ -18,11 +18,12 @@ from typing import Any, Dict, Optional, Tuple
 from channels.db import database_sync_to_async
 from django.utils import timezone
 
-from conversations.constants import ToolCallOrigin
+from conversations.constants import ToolCallOrigin, ToolCallStatus
 from conversations.models import ArtifactGroup
 from core.services.llm_helpers.retrieval_targets import WorkflowRetrievalTarget
 from core.services.tool_loop.binding import ArtifactHost
 from core.services.tool_loop.persistence import serialize_persisted_result
+from core.services.tool_loop.policy import ToolLoopPolicy
 from workflows.handlers.event_emitter import EventEmitter
 from workflows.models import WorkflowRunStep, WorkflowStepToolCall
 
@@ -76,14 +77,14 @@ class WorkflowToolLoopStore:
         origin: str,
         arguments: Dict[str, Any],
         raw_result: Dict[str, Any],
-        is_error: bool,
+        status: str,
         error: str,
         round_index: int,
         execution_time_ms: int,
     ) -> None:
         try:
             result_text = None
-            if raw_result and not is_error:
+            if raw_result and status == ToolCallStatus.COMPLETED:
                 result_text = serialize_persisted_result(raw_result)
             WorkflowStepToolCall.objects.create(
                 workflow_run_step=self._run_step,
@@ -94,7 +95,7 @@ class WorkflowToolLoopStore:
                 ),
                 tool_name=call.name,
                 arguments=arguments,
-                status="failed" if is_error else "completed",
+                status=status,
                 result=result_text,
                 error=error or None,
                 executed_at=timezone.now(),
@@ -146,6 +147,7 @@ class WorkflowToolLoopBinding:
         user: Any,
         emitter: EventEmitter,
         send_callback: Any,
+        policy: ToolLoopPolicy,
     ) -> None:
         # Chat-only context: tools that require a Message/Conversation
         # error cleanly inside the execution service.
@@ -169,3 +171,5 @@ class WorkflowToolLoopBinding:
         self.store = WorkflowToolLoopStore(run_step)
         self.sink = WorkflowStreamSink(emitter, node_id)
         self.gate = WorkflowBillingGate()
+        self.policy = policy
+        self.account_host = None

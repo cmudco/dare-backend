@@ -13,6 +13,7 @@ from common.models import BaseModel, TimeStampMixin
 from core.fields import EncryptedCharField
 from files.models import File
 from mcp.services.server_access import visible_servers
+from users.constants import InteractionMode
 
 from .constants import (
     DEFAULT_MAX_INPUT_TOKENS,
@@ -679,6 +680,27 @@ class Conversation(BaseModel):
         null=True, blank=True, help_text="Timestamp when feedback prompt was last shown"
     )
 
+    interaction_mode = models.CharField(
+        max_length=20,
+        choices=InteractionMode.choices,
+        null=True,
+        blank=True,
+        help_text="How much the AI may do on its own in this chat. Null uses the owner's default.",
+    )
+    last_error = models.JSONField(
+        null=True,
+        blank=True,
+        help_text=(
+            "Why the latest attempt to answer in this chat failed: code, message "
+            "and time. Null when it went through."
+        ),
+    )
+    approved_tools = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Tool names the owner approved for the rest of this chat.",
+    )
+
     # MCP Server integration
     selected_mcp_servers = models.ManyToManyField(
         "mcp.MCPServer",
@@ -840,6 +862,8 @@ class Conversation(BaseModel):
                 prompt=self.prompt,
                 # A fork belongs to another user, who cannot see this project.
                 project=None if is_fork else self.project,
+                # Someone else's fork follows their own default.
+                interaction_mode=None if is_fork else self.interaction_mode,
                 sort_order=self.sort_order,
                 selected_agent=self.selected_agent,
                 # Copy file/embedding selections for forked conversations

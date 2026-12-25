@@ -12,10 +12,12 @@ from channels.db import database_sync_to_async
 from django.utils import timezone
 
 from conversations.models import LLM
+from conversations.services.interaction_policy import EnsembleToolPolicy, can_ask
 from conversations.services.tool_loop_service import ToolLoopService
 from core.services.dtos import LLMQueryRequestBuilder
 from core.services.llm_helpers.retrieval_targets import ChatRetrievalTarget
 from core.services.tool_loop.binding import ArtifactHost
+from core.services.tool_loop.policy import RunFreely, ToolLoopPolicy
 from dare_tools.services.retrieval_tool_executor import RetrievalScope
 from feature_flags.constants import ENABLE_RAG
 from feature_flags.services import is_flag_enabled_for_user
@@ -221,6 +223,7 @@ class StepNodeHandler(BaseExecutionHandler):
             user=config['user'],
             emitter=emitter,
             send_callback=context.send_callback,
+            policy=self._tool_policy(context),
         )
         turn = context.turn
         if turn is not None and turn.message_obj is not None and turn.is_chairman(node_id):
@@ -247,6 +250,15 @@ class StepNodeHandler(BaseExecutionHandler):
             )
 
         return result.text, result.token_usage or {}
+
+    @staticmethod
+    def _tool_policy(context: NodeExecutionContext) -> ToolLoopPolicy:
+        """A workflow runs the tools its author picked; a chat's panel or
+        council follows the chat's interaction mode."""
+        turn = context.turn
+        if turn is not None and can_ask(turn.user, turn.platform):
+            return EnsembleToolPolicy(turn.conversation, turn.user)
+        return RunFreely()
 
     async def _save_web_search_sources(
         self,

@@ -12,6 +12,7 @@ from core.services.dtos import (
     ToolCallResult,
     ToolLoopConfig,
 )
+from core.services.tool_loop.policy import RunFreely
 
 
 def _binding(message_obj, send_callback):
@@ -22,6 +23,7 @@ def _binding(message_obj, send_callback):
         llm=SimpleNamespace(),
         send_callback=send_callback,
         billing_service=None,
+        policy=RunFreely(),
     )
 
 

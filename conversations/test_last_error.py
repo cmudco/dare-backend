@@ -1,0 +1,113 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from asgiref.sync import sync_to_async
+from django.test import TransactionTestCase, override_settings
+
+from conversations.constants import ErrorCode, ErrorMessage, SenderType
+from conversations.models import Conversation, Message
+from conversations.services.message_coordinator import MessageCoordinator
+from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
+from conversations.test_tool_loop_resilience import _binding
+from core.services.dtos import LLMStreamEvent
+from users.models import User
+
+
+@override_settings(
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+)
+class LastErrorTests(TransactionTestCase):
+    """A chat remembers why its latest attempt failed, until one goes through."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            email="last-error@example.test", password="test-only"
+        )
+        self.chat = Conversation.active_objects.create(user=self.user)
+        self.reply = Message.active_objects.create(
+            conversation=self.chat, sender_type=SenderType.AI_ASSISTANT, message=""
+        )
+        self.coordinator = MessageCoordinator(
+            conversation=self.chat, user=self.user, send_callback=AsyncMock()
+        )
+        self.coordinator._finalize_message = AsyncMock()
+
+    async def run_turn(self, **outcome):
+        self.coordinator.tool_loop_service = SimpleNamespace(run=AsyncMock(**outcome))
+        request = MagicMock()
+        request.requires_audio_transcription.return_value = False
+        request.requires_image_generation.return_value = False
+        request.context.history_limit = self.chat.history_limit
+        request.context.use_memory = False
+        with patch(
+            "conversations.services.message_coordinator."
+            "LLMQueryRequestBuilder.from_message_data",
+            return_value=request,
+        ):
+            await self.coordinator._run_generation(
+                message_data={"message": "test"},
+                message_obj=self.reply,
+                llm=SimpleNamespace(),
+            )
+        return await self.last_error()
+
+    async def last_error(self):
+        await self.chat.arefresh_from_db()
+        return self.chat.last_error
+
+    async def test_a_provider_failure_is_kept_and_the_next_answer_clears_it(self):
+        failed = ToolLoopResult(
+            text="Error: Too many requests", provider_failure="Too many requests"
+        )
+        error = await self.run_turn(return_value=failed)
+        self.assertEqual(
+            (error["code"], error["message"]),
+            (ErrorCode.AI_RESPONSE_ERROR, "Too many requests"),
+        )
+        self.assertIsNone(
+            await self.run_turn(return_value=ToolLoopResult(text="Here you go."))
+        )
+
+    async def test_each_other_way_to_fail_says_what_happened(self):
+        for outcome, message in (
+            ({"return_value": ToolLoopResult(timed_out=True)}, "MODEL_STALLED"),
+            ({"return_value": ToolLoopResult()}, "EMPTY_RESPONSE"),
+            ({"side_effect": RuntimeError("bug")}, "STREAM_ERROR"),
+        ):
+            with self.subTest(message=message):
+                error = await self.run_turn(**outcome)
+                self.assertEqual(error["message"], getattr(ErrorMessage, message))
+
+    async def test_a_refused_send_is_kept(self):
+        await self.coordinator.send_error(
+            ErrorCode.INSUFFICIENT_CREDITS, ErrorMessage.INSUFFICIENT_CREDITS
+        )
+        error = await self.last_error()
+        self.assertEqual(error["code"], ErrorCode.INSUFFICIENT_CREDITS)
+
+    async def test_a_stopped_answer_is_not_an_error(self):
+        self.coordinator._finalize_cancelled_turn = AsyncMock()
+
+        async def stopped(**_):
+            # What the loop does with Stop: swallow it and report the turn.
+            return ToolLoopResult(text="Half", cancelled=True)
+
+        self.assertIsNone(await self.run_turn(side_effect=stopped))
+
+    async def test_the_loop_reports_the_providers_failure(self):
+        class Refusing:
+            async def prepare_chat(self, request, messages=None):
+                return SimpleNamespace(
+                    messages=[], tools=None, memory_context=[], context_trace=None
+                )
+
+            async def stream_round(self, *_, **__):
+                yield LLMStreamEvent.provider_failure("Overloaded")
+
+        result = await ToolLoopService(Refusing()).run(
+            request=SimpleNamespace(),
+            binding=await sync_to_async(_binding)(self.reply, AsyncMock()),
+            retrieval_scope=None,
+        )
+        self.assertEqual(result.provider_failure, "Overloaded")
+        self.assertEqual(result.text, "Error: Overloaded")

@@ -9,6 +9,7 @@ from conversations.services.tool_execution_service import (
 )
 from conversations.services.tool_loop_service import ToolLoopService
 from core.services.dtos import LLMStreamEvent, ToolCallRequest, ToolCallResult
+from core.services.tool_loop.policy import RunFreely
 from workflows.handlers.event_emitter import EventEmitter
 from workflows.services.tool_loop_binding import WorkflowToolLoopBinding
 
@@ -32,6 +33,7 @@ def _binding(run_step, sent):
         user=SimpleNamespace(id=3),
         emitter=EventEmitter(send, workflow_run_id=run_step.workflow_run_id),
         send_callback=send,
+        policy=RunFreely(),
     )
 
 
@@ -151,6 +153,7 @@ class WorkflowMcpExecutionTests(SimpleTestCase):
             send_callback=binding.send_callback,
             emitter=None,
             store=binding.store,
+            policy=binding.policy,
         )
 
         mcp_result = {"content": [{"type": "text", "text": "Issue #12 summary"}]}

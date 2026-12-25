@@ -114,6 +114,14 @@ class ToolCallStatus(models.TextChoices):
     CANCELLED = "cancelled", "Cancelled"
 
 
+class ToolApprovalDecision(models.TextChoices):
+    """The user's answer to a tool call that waits for them."""
+
+    APPROVE = "approve", "Approve"
+    APPROVE_IN_CHAT = "approve_in_chat", "Always approve in this chat"
+    SKIP = "skip", "Skip"
+
+
 class ToolCallOrigin(models.TextChoices):
     """Execution origin for a tool call."""
 
@@ -130,6 +138,10 @@ DEFAULT_CONVERSATION_TITLE = "New Chat"
 # Tool loop: maximum tool-execution rounds per turn. The call after the
 # final round may not call tools, forcing a text answer.
 MAX_TOOL_ROUNDS = 5
+
+# A call waiting for approval holds its turn open; past this it counts as a no.
+TOOL_APPROVAL_TIMEOUT_SECONDS = 30 * 60
+TOOL_APPROVAL_POLL_SECONDS = 0.5
 
 # Default LLM configuration values
 DEFAULT_TEMPERATURE = 0.7
@@ -226,6 +238,9 @@ class ErrorMessage:
     )
     AI_RESPONSE_ERROR = "Failed to generate AI response"
     STREAM_ERROR = "Failed to stream AI response"
+    MODEL_STALLED = "The model stopped responding before it finished."
+    EMPTY_RESPONSE = "The model ended its reply without writing anything."
+    INTERRUPTED = "The server lost this reply before it finished."
     REGENERATE_ERROR = "Failed to regenerate response"
     EDIT_ERROR = "Failed to edit message"
     FINALIZE_ERROR = "Failed to finalize message"

@@ -69,6 +69,7 @@ class MCPServerAdmin(admin.ModelAdmin):
                 ),
             },
         ),
+        ("Approval", {"fields": ("runs_without_approval",)}),
         ("Status", {"fields": ("is_active",)}),
         (
             "Timestamps",

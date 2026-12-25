@@ -397,7 +397,7 @@ class OpenAIStreamProcessor:
                 # A failed response carries the error; a bare error event is one.
                 error = chunk.response.error if kind == "response.failed" else chunk
                 message = getattr(error, "message", None) or "the provider failed"
-                yield LLMStreamEvent.text_delta(f"Error: {message}")
+                yield LLMStreamEvent.provider_failure(message)
 
             elif kind in ("response.completed", "response.incomplete"):
                 # Reasoning models can spend the whole output budget thinking

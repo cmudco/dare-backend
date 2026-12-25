@@ -11,19 +11,25 @@ from assistant.constants import (
     GET_ACCOUNT_OVERVIEW,
     GET_CONVERSATION,
     GET_PROJECT,
+    GET_USAGE_BREAKDOWN,
     LIST_CONVERSATIONS_MAX_LIMIT,
+    LIST_MY_CONNECTIONS,
     LIST_MY_CONVERSATIONS,
     LIST_MY_FILES,
+    LIST_MY_GRAPHS,
     LIST_MY_MODELS,
     LIST_MY_PROJECTS,
-    SEARCH_MY_PROMPTS,
+    LIST_MY_RESEARCH,
+    LIST_MY_WORKFLOWS,
     PLAN_MAX_ACTIONS,
     PROPOSE_CHANGES,
+    SEARCH_MY_PROMPTS,
     SEARCH_PLATFORM_DOCS,
     START_PAGE_TOUR,
     TOUR_PAGES,
     ProposalActionType,
 )
+from billing.constants import USAGE_PERIOD_DAYS
 
 
 def _function(name: str, description: str, properties: Dict, required=()) -> Dict:
@@ -100,9 +106,11 @@ def get_conversation_schema() -> Dict:
     return _function(
         GET_CONVERSATION,
         "Settings and size of one of the user's conversations: title, chosen "
-        "model and the model of the latest reply, "
-        "retrieval (RAG) mode, attached sources, enabled tools and message "
-        "count.",
+        "model and the model of the latest reply (with the full line-up when a "
+        "panel or council answered), interaction mode, retrieval (RAG) mode, "
+        "attached files, folders and knowledge graphs, enabled tools, connected "
+        "services, message count, and last_error: why the latest attempt to "
+        "answer failed, or null when it went through.",
         {
             "conversation_id": {
                 "type": "string",
@@ -117,7 +125,8 @@ def get_project_schema() -> Dict:
     return _function(
         GET_PROJECT,
         "One of the user's personal projects: name, instructions, default "
-        "model and counts of its files, folders, libraries and chats.",
+        "model and counts of its files, folders, libraries and chats. A project "
+        "has no knowledge graphs of its own; its chats do.",
         {
             "project_id": {
                 "type": "integer",
@@ -198,6 +207,67 @@ def search_my_prompts_schema() -> Dict:
     )
 
 
+def list_my_graphs_schema() -> Dict:
+    return _function(
+        LIST_MY_GRAPHS,
+        "The user's knowledge graphs, newest first: id, name, status, error, "
+        "how many passages have been read, documents, documents added since "
+        "relationships were last read, and relationship counts. Use it for "
+        "questions like 'why isn't my graph finished?'. 'Waiting for cost "
+        "approval' means the user must approve the price on the graph's "
+        "Relationships tab; 'Entities and aliases ready' means names work and "
+        "relationships have not been read yet. For the graphs one chat uses, "
+        "call get_conversation.",
+        {},
+    )
+
+
+def list_my_workflows_schema() -> Dict:
+    return _function(
+        LIST_MY_WORKFLOWS,
+        "The user's workflows, most recently changed first: id, title, number "
+        "of steps, and the last run's status, progress and error.",
+        {},
+    )
+
+
+def list_my_research_schema() -> Dict:
+    return _function(
+        LIST_MY_RESEARCH,
+        "The user's research projects, most recently changed first: id, title, "
+        "question, findings waiting in the Review Inbox, and the last agent "
+        "run's role, status and error.",
+        {},
+    )
+
+
+def list_my_connections_schema() -> Dict:
+    return _function(
+        LIST_MY_CONNECTIONS,
+        "The outside services (MCP integrations) the user has connected, each "
+        "with its last call and that call's error, and the names of services "
+        "they could still connect.",
+        {},
+    )
+
+
+def get_usage_breakdown_schema() -> Dict:
+    return _function(
+        GET_USAGE_BREAKDOWN,
+        "The user's tokens (with how many input tokens came from the providers' "
+        "cheaper cache) and cost per model, and the estimated energy, carbon "
+        "and water behind their replies, for a period. Costs marked as "
+        "estimates were billed by a LiteLLM gateway, not DARE.",
+        {
+            "period": {
+                "type": "string",
+                "enum": ["all", *USAGE_PERIOD_DAYS],
+                "description": "How far back to look (default all time).",
+            }
+        },
+    )
+
+
 _AGENT_SCHEMA = {
     "type": "object",
     "description": "create_agent only: the models to offer and whether to search the web.",
@@ -263,10 +333,11 @@ _AGENT_SCHEMA = {
 def propose_changes_schema() -> Dict:
     return _function(
         PROPOSE_CHANGES,
-        "Propose changes to the user's files, chats, projects and agents. This "
-        "changes nothing: the plan is shown to the user as a card where they "
-        "apply, undo and re-apply each change. Use only ids from "
-        "list_my_files and list_my_conversations, and project, folder and tag "
+        "Plan changes to the user's files, chats, projects and agents, and to "
+        "the knowledge graphs their chats use. The plan "
+        "is shown to the user as a card where each change can be applied and "
+        "undone; the result says whether it was applied. Use only ids from "
+        "list_my_files and list_my_conversations, and project, folder, tag and graph "
         "names that exist (add_* and create_project may use new names). "
         "Deletes are recoverable with Undo. Send one complete plan.\n"
         "Action types:\n"
@@ -279,6 +350,9 @@ def propose_changes_schema() -> Dict:
         "creates the project if it does not exist.\n"
         "- delete_project: name=project; its chats return to the chat list.\n"
         "- delete_conversations: conversation_ids.\n"
+        "- add_graph_to_chats / remove_graph_from_chats: name=graph name from "
+        "list_my_graphs, conversation_ids. Projects cannot hold a graph; add it "
+        "to the project's chats.\n"
         "- create_agent: name=agent name, agent={options (1-3 models, each "
         "with why), enable_web_search, web_search_why, optional prompt "
         "{prompt_id, why}, description}. The user picks the model on the card.",
@@ -300,7 +374,7 @@ def propose_changes_schema() -> Dict:
                         },
                         "name": {
                             "type": "string",
-                            "description": "Folder, tag, project or agent name.",
+                            "description": "Folder, tag, project, graph or agent name.",
                         },
                         "description": {
                             "type": "string",

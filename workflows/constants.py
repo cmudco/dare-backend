@@ -9,6 +9,10 @@ class Mode(models.TextChoices):
     PARALLEL = 'parallel', 'Parallel'
 
 
+# Graph nodes that call a model, and so get a WorkflowRunStep when run.
+RUN_STEP_NODE_TYPES = {"step", "structuredOutput"}
+
+
 class WorkflowKind(models.TextChoices):
     """Who authored the graph: a person in the builder, or the chat picker."""
     USER = 'user', 'User'

@@ -172,7 +172,7 @@ class CustomLLMService:
         except Exception as e:
             logger.exception(f"Custom LLM streaming error for {self.base_url}")
             error_message = OpenAIErrorHandler.format_error(e)
-            yield LLMStreamEvent.text_delta(f"Error: {error_message}")
+            yield LLMStreamEvent.provider_failure(error_message)
 
     async def get_chat_completion(
         self,

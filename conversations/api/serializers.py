@@ -212,6 +212,11 @@ class ConversationSerializer(serializers.ModelSerializer):
     can_share = serializers.SerializerMethodField()
     owner_email = serializers.SerializerMethodField()
     owner_user_id = serializers.SerializerMethodField()
+    approved_tools = serializers.ListField(
+        child=serializers.CharField(max_length=255),
+        required=False,
+        help_text="Tools the owner approved for the rest of this chat.",
+    )
 
     def get_user(self, obj):
         """Return user email or None for anonymous conversations."""
@@ -288,6 +293,8 @@ class ConversationSerializer(serializers.ModelSerializer):
             "audio_transcription_enabled",
             "artifacts_enabled",
             "memory_enabled",
+            "interaction_mode",
+            "approved_tools",
             "selected_model",
             "selected_model_ref",
             "ensemble",
