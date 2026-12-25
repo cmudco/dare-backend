@@ -65,6 +65,5 @@ PRESET_AVATARS = [
 ]
 
 # Avatar upload constraints
-AVATAR_ALLOWED_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"]
 AVATAR_MAX_SIZE_BYTES = 5 * 1024 * 1024  # 5MB
 

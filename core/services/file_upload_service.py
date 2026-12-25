@@ -16,6 +16,7 @@ from core.services.image_formats import (
     is_tiff,
     tiff_to_pdf,
     to_provider_image,
+    web_image_extension,
 )
 from core.storage.constants import StorageBackendChoice
 from files.constants import (
@@ -231,7 +232,8 @@ class FileUploadService:
         )
 
         file_instance.processing_mode = processing_mode
-        file_instance.file.save(file_name, uploaded_file, save=False)
+        if is_valid:
+            file_instance.file.save(file_name, uploaded_file, save=False)
         file_instance.save()
 
         if tag_ids:
@@ -433,15 +435,13 @@ class FileUploadService:
             image_bytes, converted_type = to_provider_image(
                 base64.b64decode(base64_data), mime_type
             )
-            if filename and converted_type != mime_type:
-                filename = f"{Path(filename).stem}.png"
             mime_type = converted_type
 
             # Generate a unique filename if needed
             if not filename:
-                ext = mime_type.split("/")[-1] if mime_type else "png"
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                filename = f"chat_upload_{timestamp}_{uuid.uuid4().hex[:8]}.{ext}"
+                filename = f"chat_upload_{timestamp}_{uuid.uuid4().hex[:8]}"
+            filename = f"{Path(filename).stem}{web_image_extension(image_bytes)}"
 
             # Detect media type
             is_media, media_type = FileUploadService.detect_media_type(mime_type)
