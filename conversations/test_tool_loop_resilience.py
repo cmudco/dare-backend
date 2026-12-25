@@ -52,6 +52,7 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     tools=None,
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
                 )
 
             async def stream_round(
@@ -95,6 +96,7 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     tools=None,
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
                 )
 
             async def stream_round(
@@ -128,6 +130,7 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     tools=None,
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
                 )
 
             async def stream_round(
@@ -169,6 +172,7 @@ class ToolLoopBudgetTests(SimpleTestCase):
                     tools=[{"type": "function"}],
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
                 )
 
             async def stream_round(
@@ -204,6 +208,7 @@ class ToolLoopBudgetTests(SimpleTestCase):
                     tools=[{"type": "function"}],
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
                 )
 
             async def stream_round(

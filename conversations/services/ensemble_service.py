@@ -25,6 +25,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from channels.db import database_sync_to_async
 
+from api_keys.constants import BillingModeChoice
 from conversations.models import Message
 from conversations.services.tool_loop_binding import ChatStreamSink
 from conversations.services.tool_loop_service import ToolLoopResult
@@ -149,6 +150,7 @@ class Participant:
     ms: Optional[int] = None
     input_tokens: int = 0
     output_tokens: int = 0
+    billing_mode: Optional[str] = None
     angle: str = ""
 
     def snapshot(self, cost: Optional[str]) -> Dict[str, Any]:
@@ -248,6 +250,7 @@ class DeliberationTracker:
             tokens = payload.get("tokens") or {}
             participant.input_tokens = int(tokens.get("input") or 0)
             participant.output_tokens = int(tokens.get("output") or 0)
+            participant.billing_mode = tokens.get("billingMode")
             if participant.role == ROLE_EVALUATOR:
                 ranking, notes = _parse_evaluation(participant.text)
                 self.evaluations.append(
@@ -359,13 +362,24 @@ class DeliberationTracker:
         return " · ".join(parts) or None
 
     def usage_totals(self) -> Dict[str, Any]:
+        """The turn's usage; only seats answered on DARE's key are charged."""
+        charged = [
+            p
+            for p in self.participants.values()
+            if p.billing_mode != BillingModeChoice.OWN_API
+        ]
         input_tokens = sum(p.input_tokens for p in self.participants.values())
         output_tokens = sum(p.output_tokens for p in self.participants.values())
         totals: Dict[str, Any] = {
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "total_tokens": input_tokens + output_tokens,
-            "cost": float(self.total_cost()),
+            "cost": float(
+                sum(map(self._cost, charged)) if charged else self.total_cost()
+            ),
+            "billing_mode": (
+                BillingModeChoice.WALLET if charged else BillingModeChoice.OWN_API
+            ),
         }
         if self.web_search_sources:
             totals["web_search_sources"] = list(self.web_search_sources)

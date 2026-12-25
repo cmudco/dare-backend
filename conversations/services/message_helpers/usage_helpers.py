@@ -14,6 +14,8 @@ from typing import Any, Dict, List, Optional
 
 import tiktoken
 
+from api_keys.constants import BillingModeChoice
+
 _TOKEN_KEYS = ("input_tokens", "output_tokens", "total_tokens")
 _BREAKDOWN_KEYS = (
     "thinking_tokens",
@@ -40,7 +42,8 @@ _SUMMED_OPTIONAL_KEYS = (
 class UsageAccumulator:
     """Accumulates per-round usage frames into billable totals."""
 
-    def __init__(self) -> None:
+    def __init__(self, billing_mode: str = BillingModeChoice.WALLET) -> None:
+        self._billing_mode = billing_mode
         self._rounds: Dict[int, Dict[str, Any]] = {}
 
     def observe(self, round_index: int, usage: Optional[Dict[str, Any]]) -> None:
@@ -57,6 +60,7 @@ class UsageAccumulator:
             "input_tokens": 0,
             "output_tokens": 0,
             "total_tokens": 0,
+            "billing_mode": self._billing_mode,
         }
         cost = None
         for usage in self._rounds.values():
