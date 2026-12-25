@@ -181,9 +181,10 @@ class FileViewSet(viewsets.ModelViewSet):
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception as e:
+        except Exception:
+            logger.exception("Upload failed for user %s", request.user.pk)
             return Response(
-                {"error": f"Error uploading files: {str(e)}"},
+                {"error": "The files could not be saved. Please try again."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
