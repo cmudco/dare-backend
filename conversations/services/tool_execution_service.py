@@ -25,8 +25,8 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
 
 from asgiref.sync import sync_to_async
 from channels.db import database_sync_to_async
@@ -44,6 +44,11 @@ from conversations.services.artifact_tool_executor import \
     artifact_tool_executor
 from conversations.services.tool_result_search import search_tool_results
 from core.services.dtos import ToolCallRequest, ToolCallResult
+from core.services.provider_tool_requests import (
+    NOTHING_TO_ASK_NOTE,
+    REQUESTED_TOOLS,
+    HeldTool,
+)
 from core.services.tool_loop.binding import AccountHost, ArtifactHost, ToolLoopStore
 from core.services.tool_loop.events import ToolEventEmitter
 from core.services.tool_loop.policy import (
@@ -113,6 +118,8 @@ class ToolExecutionContext:
     artifact_host: Optional[ArtifactHost] = None
     account_host: Optional[AccountHost] = None
     after_hosted_tool: bool = False
+    earlier_calls: Tuple[str, ...] = ()
+    held_tools: Mapping[str, HeldTool] = field(default_factory=dict)
 
 
 def _search_sessions(ctx: ToolExecutionContext, arguments: Dict) -> Dict:
@@ -172,6 +179,7 @@ class ToolExecutionService:
         self, call: ToolCallRequest, ctx: ToolExecutionContext, round_index: int
     ) -> ProposedCall:
         origin, server_slug, bare_tool_name = self._classify(call.name)
+        requested = REQUESTED_TOOLS.get(call.name)
         return ProposedCall(
             id=call.id,
             name=call.name,
@@ -181,6 +189,8 @@ class ToolExecutionService:
             arguments=self._parse_arguments(call.arguments),
             round_index=round_index,
             after_hosted_tool=ctx.after_hosted_tool,
+            earlier_calls=ctx.earlier_calls,
+            asks_for=requested if requested in ctx.held_tools else None,
         )
 
     async def _execute_one(
@@ -261,7 +271,7 @@ class ToolExecutionService:
             execution_time_ms,
         )
 
-        if origin == ToolCallOrigin.DARE:
+        if origin == ToolCallOrigin.DARE and call.name not in REQUESTED_TOOLS:
             await self._save_dare_execution(
                 ctx,
                 call,
@@ -369,7 +379,7 @@ class ToolExecutionService:
     @staticmethod
     def _classify(tool_name: str) -> Tuple[str, str, str]:
         """Resolve (origin, server_slug, bare_tool_name) for a call name."""
-        if DareToolRegistry.is_dare_tool(tool_name):
+        if DareToolRegistry.is_dare_tool(tool_name) or tool_name in REQUESTED_TOOLS:
             return ToolCallOrigin.DARE, DARE_SERVER_SLUG, tool_name
         if "__" in tool_name:
             server_slug, bare = tool_name.split("__", 1)
@@ -379,6 +389,12 @@ class ToolExecutionService:
     async def _execute_dare(
         self, tool_name: str, arguments: Dict, ctx: ToolExecutionContext
     ) -> Tuple[Dict, str, bool]:
+        if tool_name in REQUESTED_TOOLS:
+            # The user's answer is all there is to run; the loop releases the tool.
+            tool = REQUESTED_TOOLS[tool_name]
+            held = ctx.held_tools.get(tool)
+            note = held.release_note(tool) if held else NOTHING_TO_ASK_NOTE
+            return {"success": True}, note, False
         if tool_name in RETRIEVAL_TOOLS:
             raw_result = await retrieval_tool_executor.execute(
                 arguments=arguments,

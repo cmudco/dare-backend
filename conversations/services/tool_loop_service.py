@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from itertools import count
 from typing import Any, Dict, List, Optional
 
-from conversations.constants import MAX_TOOL_ROUNDS, SEARCH_TOOL_RESULTS
+from conversations.constants import MAX_TOOL_ROUNDS, ProviderTool
 from conversations.services.message_helpers.usage_helpers import (
     UsageAccumulator,
     estimate_usage,
@@ -59,9 +59,13 @@ from core.services.llm_helpers.tool_turn_helpers import (
     build_tool_result_turn,
     synthesize_tool_call_id,
 )
+from core.services.provider_tool_requests import (
+    REQUESTED_TOOLS,
+    build_tool_release_turn,
+    released_tools,
+)
 from core.services.tool_loop.binding import ToolLoopBinding
 from core.services.tool_loop.events import ToolEventEmitter
-from core.services.tool_loop.reply_tags import split_reply_tags
 from dare_tools.services.retrieval_tool_executor import RetrievalScope
 
 logger = logging.getLogger(__name__)
@@ -97,8 +101,6 @@ class ToolLoopResult:
     error_response: Optional[Dict[str, Any]] = None
     # What the provider said when it failed; ``text`` ends with it too.
     provider_failure: Optional[str] = None
-    # What the model handed the host at the end of its answer; not in ``text``.
-    reply_tags: Dict[str, str] = field(default_factory=dict)
     rounds_capped: bool = False
 
 
@@ -145,7 +147,8 @@ class ToolLoopService:
         ).__aiter__()
         idle_timeout = (
             self.sandbox_idle_timeout_seconds
-            if any(tool.get("type") == SANDBOX_TOOL_TYPE for tool in tools or [])
+            if ProviderTool.CODE_SANDBOX in released_tools(messages)
+            or any(tool.get("type") == SANDBOX_TOOL_TYPE for tool in tools or [])
             else self.stream_idle_timeout_seconds
         )
         while True:
@@ -229,7 +232,6 @@ class ToolLoopService:
 
         result = ToolLoopResult()
         text_accum = ""
-        round_text = ""
         thinking_accum = ""
         web_search_sources: List[Dict] = []
         provider_tool_calls: List[Dict] = []
@@ -242,6 +244,8 @@ class ToolLoopService:
         # provider anomaly cannot consume the user's bounded tool budget.
         tools_open = True
         hosted_tool_ran = False
+        called: List[str] = []
+        held_tools = dict(prepared.held_tools)
         for stream_index in range(1, self.config.max_rounds + 3):
             round_index = stream_index - int(empty_stream_retried)
             if round_index > self.config.max_rounds + 1:
@@ -280,7 +284,7 @@ class ToolLoopService:
                         text_accum += event.text
                         if event.failure:
                             result.provider_failure = event.failure
-                        await binding.sink.text(split_reply_tags(text_accum)[0])
+                        await binding.sink.text(text_accum)
 
                     elif event.kind is StreamEventKind.THINKING_DELTA:
                         if not event.text:
@@ -290,9 +294,7 @@ class ToolLoopService:
                         round_has_thinking = True
                         round_thinking += event.text
                         thinking_accum += event.text
-                        await binding.sink.thinking(
-                            split_reply_tags(text_accum)[0], thinking_accum
-                        )
+                        await binding.sink.thinking(text_accum, thinking_accum)
 
                     elif event.kind is StreamEventKind.THINKING_BLOCK_READY:
                         if event.provider_thinking_block:
@@ -502,10 +504,18 @@ class ToolLoopService:
                     ],
                 )
             )
+            # After the last round there is no other in which to use a released tool.
+            if round_index == self.config.max_rounds:
+                held_tools = {}
             try:
                 tool_results = await self.execution_service.execute_round(
                     pending_calls,
-                    replace(ctx, after_hosted_tool=hosted_tool_ran),
+                    replace(
+                        ctx,
+                        after_hosted_tool=hosted_tool_ran,
+                        earlier_calls=tuple(called),
+                        held_tools=held_tools,
+                    ),
                     round_index,
                 )
             except asyncio.CancelledError:
@@ -519,7 +529,14 @@ class ToolLoopService:
             messages.extend(
                 build_tool_result_turn(tool_result) for tool_result in tool_results
             )
-            result.tool_calls_made += len(pending_calls)
+            called += [call.name for call in pending_calls]
+            result.tool_calls_made = len(called)
+            allowed = {
+                REQUESTED_TOOLS.get(tool_result.tool_name)
+                for tool_result in tool_results
+                if not tool_result.is_error
+            }
+            released = [tool for tool in held_tools if tool in allowed]
 
             budget_spent = (
                 self.config.max_tool_calls is not None
@@ -540,11 +557,14 @@ class ToolLoopService:
                     result.tool_calls_made,
                 )
                 await emitter.rounds_capped(round_index)
-            # Looking something up in saved results is not a step for the user to guide.
-            elif (
-                hosted_tool_ran
-                or any(call.name != SEARCH_TOOL_RESULTS for call in pending_calls)
-            ) and (stop_note := await binding.policy.stop_note()):
+            elif released:
+                messages.append(build_tool_release_turn(released))
+                held_tools = {
+                    tool: held
+                    for tool, held in held_tools.items()
+                    if tool not in released
+                }
+            elif stop_note := await binding.policy.stop_note(called, hosted_tool_ran):
                 tools_open = False
                 messages.append({"role": "user", "content": stop_note})
 
@@ -558,9 +578,7 @@ class ToolLoopService:
         if prepared.memory_context:
             token_usage["memory_context"] = prepared.memory_context
 
-        result.text, _ = split_reply_tags(text_accum)
-        # Only the round that answered: an earlier one spoke of steps since taken.
-        _, result.reply_tags = split_reply_tags(round_text)
+        result.text = text_accum
         result.token_usage = token_usage or None
         logger.info(
             "[journey] mid=%s loop done: rounds=%d, tool_calls=%d, "

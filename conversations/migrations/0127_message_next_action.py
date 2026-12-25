@@ -6,13 +6,17 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('conversations', '0126_conversation_manual_tools'),
+        ("conversations", "0126_conversation_manual_tools"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='message',
-            name='next_action',
-            field=models.JSONField(blank=True, help_text='The button under this reply: {kind: NextActionKind, step or tool}. Cleared when the user dismisses it.', null=True),
+            model_name="message",
+            name="next_action",
+            field=models.JSONField(
+                blank=True,
+                help_text="The button under this reply: {kind: NextActionKind, step}. Cleared when the user dismisses it.",
+                null=True,
+            ),
         ),
     ]

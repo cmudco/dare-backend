@@ -645,13 +645,30 @@ class ChatNamespace(socketio.AsyncNamespace):
             return {'error': 'Conversation not found'}
 
         try:
-            await sync_to_async(answer_tool_approvals)(
+            calls = await sync_to_async(answer_tool_approvals)(
                 conversation,
                 answer['messageId'],
                 {each['toolCallId']: each for each in answer['answers']},
             )
         except ToolApprovalClosed:
             return {'error': _('This step is no longer waiting for your answer.')}
+        await conversation.arefresh_from_db(fields=['approved_tools', 'manual_tools'])
+        await self._create_send_callback(sid, conversation.conversation_id)(
+            {
+                'type': 'tool_approvals_answered',
+                'messageId': answer['messageId'],
+                'calls': [
+                    {
+                        'id': call.tool_call_id,
+                        'status': call.status,
+                        'arguments': call.arguments,
+                    }
+                    for call in calls
+                ],
+                'approvedTools': conversation.approved_tools,
+                'manualTools': conversation.manual_tools,
+            }
+        )
         return {'success': True}
 
     # ==================== Helper Methods ====================

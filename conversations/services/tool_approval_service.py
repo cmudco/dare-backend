@@ -9,6 +9,7 @@ from conversations.constants import ToolApprovalDecision, ToolCallStatus
 from conversations.models import Conversation, MessageToolCall
 from conversations.services import generation_registry
 from conversations.services.interaction_policy import close_requests
+from core.services.provider_tool_requests import REQUESTED_TOOLS
 from core.services.tool_loop.policy import ToolRefusal
 
 
@@ -18,11 +19,12 @@ class ToolApprovalClosed(Exception):
 
 def answer_tool_approvals(
     conversation: Conversation, message_id: int, answers: Dict[str, Dict[str, Any]]
-) -> None:
+) -> List[MessageToolCall]:
     """Record the answer to each named call, or to none if one is no longer waiting.
 
     ``answers`` maps a call's id to its ``decision`` and, when the user changed
-    them, its ``arguments``. The waiting turn picks the answers up from the rows.
+    them, its ``arguments``. The waiting turn picks the answers up from the rows,
+    which are returned as they now stand.
     """
     turn_is_live = async_to_sync(generation_registry.live_ids)(
         conversation.id, [message_id]
@@ -58,9 +60,14 @@ def answer_tool_approvals(
                 always.append(call.tool_name)
         if always:
             _approve_in_chat(conversation, always)
+    return calls
 
 
 def _approve_in_chat(conversation: Conversation, tool_names: List[str]) -> None:
+    """A provider tool is turned on for the chat; any other tool stops asking."""
     locked = Conversation.active_objects.select_for_update().get(pk=conversation.pk)
-    locked.approved_tools = list(dict.fromkeys([*locked.approved_tools, *tool_names]))
-    locked.save(update_fields=["approved_tools", "updated_at"])
+    approved = [name for name in tool_names if name not in REQUESTED_TOOLS]
+    turned_on = [REQUESTED_TOOLS[n] for n in tool_names if n in REQUESTED_TOOLS]
+    locked.approved_tools = list(dict.fromkeys([*locked.approved_tools, *approved]))
+    locked.manual_tools = list(dict.fromkeys([*locked.manual_tools, *turned_on]))
+    locked.save(update_fields=["approved_tools", "manual_tools", "updated_at"])

@@ -1161,7 +1161,7 @@ class Message(BaseModel):
     next_action = models.JSONField(
         null=True,
         blank=True,
-        help_text="The button under this reply: {kind: NextActionKind, step or tool}. Cleared when the user dismisses it.",
+        help_text="The button under this reply: {kind: NextActionKind, step}. Cleared when the user dismisses it.",
     )
     workflow_run = models.ForeignKey(
         "workflows.WorkflowRun",

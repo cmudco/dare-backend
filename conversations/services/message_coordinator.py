@@ -58,9 +58,9 @@ from conversations.services.image_generation_service import ImageGenerationServi
 from conversations.services.interaction_policy import (
     ChatToolPolicy,
     can_ask,
+    hold_manual_tools,
     next_action,
     settle_open_calls,
-    turn_off_manual_tools,
 )
 from conversations.services.message_helpers import (  # Database helpers; Learning progress helpers; Billing helpers; Finalization helpers; Regeneration helpers
     build_generated_image_data,
@@ -77,6 +77,7 @@ from conversations.services.message_helpers import (  # Database helpers; Learni
     should_generate_title,
 )
 from conversations.services.message_validation_service import MessageValidationService
+from conversations.services.next_step import shown_while_streaming, take_next_step
 from conversations.services.source_groups import SOURCE_KEYS, add_group_files
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
@@ -125,6 +126,7 @@ _DISPATCH_ERROR_CODES = {
 
 # Regenerating an older reply is rare; a reconnect checks only the recent ones.
 RECENT_REPLIES_CHECKED = 20
+ONLY_A_NEXT_STEP = _("The next step is below.")
 INTERRUPTED_REPLY = (
     "*This answer was interrupted before it finished. "
     "Your request is saved, so you can regenerate it.*"
@@ -958,9 +960,10 @@ class MessageCoordinator:
             regenerate: Whether this is a regeneration request
         """
         try:
+            held_tools = ()
             if can_ask(self.user, self.platform):
-                await database_sync_to_async(turn_off_manual_tools)(
-                    self.conversation.pk, message_data
+                held_tools = await database_sync_to_async(hold_manual_tools)(
+                    self.conversation, message_data
                 )
             logger.info(
                 "[journey] mid=%s turn start: conv=%s regenerate=%s rag=%s "
@@ -990,6 +993,7 @@ class MessageCoordinator:
                 llm=llm,
                 message_obj=message_obj,
                 platform=self.platform,
+                held_tools=held_tools,
             )
             if self.platform == AuthSourceChoice.SOCRATIC_BOTS:
                 await self._record_history_limit(request.context.history_limit)
@@ -1064,6 +1068,13 @@ class MessageCoordinator:
                 self._cancellable_message_ids.discard(message_obj.id)
                 await self._settle_open_calls([message_obj.id])
 
+            if result.cancelled or result.timed_out or result.interrupted:
+                result.text, next_step = shown_while_streaming(result.text), None
+            else:
+                result.text, next_step = take_next_step(result.text)
+            if next_step and not result.text:
+                result.text = str(ONLY_A_NEXT_STEP)
+
             if result.cancelled:
                 # The loop swallowed the CancelledError; clear the task's
                 # pending-cancel state so finalization awaits run normally.
@@ -1108,9 +1119,9 @@ class MessageCoordinator:
                     await self._record_error(
                         ErrorCode.AI_RESPONSE_ERROR, result.provider_failure
                     )
-                if result.reply_tags:
-                    message_obj.next_action = await database_sync_to_async(next_action)(
-                        self.conversation.pk, result.reply_tags, result.rounds_capped
+                if next_step:
+                    message_obj.next_action = next_action(
+                        next_step, result.rounds_capped
                     )
                 await self._finalize_message(
                     message_obj=message_obj,

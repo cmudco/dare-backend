@@ -18,7 +18,7 @@ answer is running takes effect on the next step.
 
 import asyncio
 from dataclasses import dataclass, replace
-from typing import Any, Dict, Iterable, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from channels.db import database_sync_to_async
 
@@ -33,13 +33,13 @@ from conversations.constants import (
     ToolCallStatus,
 )
 from conversations.models import Conversation, MessageToolCall
+from core.services.provider_tool_requests import REQUESTED_TOOLS
 from core.services.tool_loop.events import ToolEventEmitter
 from core.services.tool_loop.policy import (
     STOPPED_WHILE_RUNNING,
     ProposedCall,
     ToolRefusal,
 )
-from core.services.tool_loop.reply_tags import NEXT_STEP_TAG, TURN_ON_TAG
 from mcp.services.mcp_tool_executor import mcp_tool_executor
 from users.constants import AuthSourceChoice, InteractionMode
 from users.models import User
@@ -53,19 +53,10 @@ MANUAL_OPENING_NOTE = (
     "set of tool calls that do not depend on each other's results. Never let one "
     "action's result lead to another action in the same reply. Then answer from "
     "that result and say plainly what is not done yet. This overrides any "
-    "instruction to work through several steps. If the request needs no tool, just "
-    "answer."
-)
-MANUAL_TOOLS_OFF_NOTE = (
-    "# Tools that are off\n"
-    "This chat is in Manual mode, and the user has not turned on: {tools}. If the "
-    "request needs one of these, say in one sentence which one is off and that the "
-    "mode menu next to the model name turns it on, then help as far as you can "
-    "without it. Never present what you remember as if you had just looked it up. "
-    "Say nothing about these tools when the request does not need them. When you "
-    f"name one as needed, end the reply with <{TURN_ON_TAG}>its id</{TURN_ON_TAG}>, "
-    "and no other tag; the ids are {ids}. DARE hides the tag and shows a button that "
-    "turns the tool on and asks again."
+    "instruction to work through several steps. A call that only asks the user to "
+    "allow a tool is not an action yet. When the request needs something looked up or "
+    "run, call for that now: do not answer from memory first and leave it as the next "
+    "step. If it needs no tool, just answer."
 )
 NEXT_STEP_IN_TEXT_NOTE = (
     "If more is needed, end by saying what the next step would be and let the user "
@@ -73,8 +64,8 @@ NEXT_STEP_IN_TEXT_NOTE = (
 )
 NEXT_STEP_BUTTON_NOTE = (
     "When part of the request is still to be done, end the reply with the next step "
-    f"in this tag, on its own last line: <{NEXT_STEP_TAG}>Get the top posts from "
-    f"r/books and r/history</{NEXT_STEP_TAG}>. Write it as an instruction to you of "
+    "in this tag, on its own last line: <dare-next-step>Get the top posts from "
+    "r/books and r/history</dare-next-step>. Write it as an instruction to you of "
     "at most 15 words that names what it works on and makes sense on its own. DARE "
     "hides the tag and shows the step on a button right under the reply. So the reply "
     "itself must not describe what comes next, offer it, or ask whether to go on. "
@@ -87,56 +78,65 @@ MANUAL_STEP_NOTE = (
 )
 
 
+# Neither a look at saved tool results nor a question to the user is an action.
+NO_ACTION_TOOLS = frozenset({SEARCH_TOOL_RESULTS, *REQUESTED_TOOLS})
+
+
 @dataclass(frozen=True)
 class InteractionRules:
     mode: str
     approved_tools: List[str]
-    manual_tools: List[str]
+    # The provider tools that are on in this mode.
+    provider_tools: List[str]
 
 
 def rules_for(conversation_pk: Any) -> InteractionRules:
     """The chat's own mode, else its owner's default."""
-    override, default, approved_tools, manual_tools = (
+    override, default, approved_tools, manual_tools, *switches = (
         Conversation._base_manager.values_list(
             "interaction_mode",
             "user__interaction_mode",
             "approved_tools",
             "manual_tools",
+            *(tool.turn_key for tool in ProviderTool),
         ).get(pk=conversation_pk)
     )
+    mode = override or default
     return InteractionRules(
-        mode=override or default,
+        mode=mode,
         approved_tools=approved_tools,
-        manual_tools=manual_tools,
+        provider_tools=(
+            manual_tools
+            if mode == InteractionMode.MANUAL
+            else [tool for tool, on in zip(ProviderTool, switches) if on]
+        ),
     )
 
 
-def turn_off_manual_tools(conversation_pk: Any, message_data: Dict[str, Any]) -> None:
-    """In Manual, switch off the provider tools the user has not turned on."""
-    rules = rules_for(conversation_pk)
+def hold_manual_tools(
+    conversation: Conversation, message_data: Dict[str, Any]
+) -> Tuple[str, ...]:
+    """In Manual, switch off the provider tools the user has not turned on, and
+    name the ones the model may ask for instead."""
+    rules = rules_for(conversation.pk)
     if rules.mode != InteractionMode.MANUAL:
-        return
-    for tool in ProviderTool:
-        if tool not in rules.manual_tools:
-            message_data[tool.turn_key] = False
+        return ()
+    held = [tool for tool in ProviderTool if tool not in rules.provider_tools]
+    # An assessment drops the switches of the tools its instructor left out.
+    allowed = tuple(
+        tool
+        for tool in held
+        if conversation.assessment_id is None or tool.turn_key in message_data
+    )
+    for tool in held:
+        message_data[tool.turn_key] = False
+    return allowed
 
 
-def next_action(
-    conversation_pk: Any, reply_tags: Dict[str, str], rounds_capped: bool
-) -> Optional[Dict[str, str]]:
-    """The button a finished reply gets, from what the model tagged."""
-    rules = rules_for(conversation_pk)
-    tool = reply_tags.get(TURN_ON_TAG)
-    if (
-        rules.mode == InteractionMode.MANUAL
-        and tool in ProviderTool.values
-        and tool not in rules.manual_tools
-    ):
-        return {"kind": NextActionKind.TURN_ON, "tool": tool}
-    if step := reply_tags.get(NEXT_STEP_TAG):
-        kind = NextActionKind.CARRY_ON if rounds_capped else NextActionKind.NEXT_STEP
-        return {"kind": kind, "step": step[:MAX_NEXT_STEP_CHARS]}
-    return None
+def next_action(step: str, rounds_capped: bool) -> Dict[str, str]:
+    """The button a finished reply gets for the step the model named."""
+    kind = NextActionKind.CARRY_ON if rounds_capped else NextActionKind.NEXT_STEP
+    return {"kind": kind, "step": step[:MAX_NEXT_STEP_CHARS]}
 
 
 def assistant_mode(user, conversation_id: Optional[str]) -> str:
@@ -174,16 +174,17 @@ class _ModePolicy:
 
     async def opening_note(self, has_tools: bool) -> Optional[str]:
         rules = await self._rules()
-        if rules.mode != InteractionMode.MANUAL:
+        if rules.mode != InteractionMode.MANUAL or not has_tools:
             return None
-        return "\n\n".join(self._manual_notes(rules, has_tools)) or None
+        return f"{MANUAL_OPENING_NOTE}\n\n{self.next_step_note}"
 
-    def _manual_notes(self, rules: InteractionRules, has_tools: bool) -> List[str]:
-        return [MANUAL_OPENING_NOTE, self.next_step_note] if has_tools else []
-
-    async def stop_note(self) -> Optional[str]:
+    async def stop_note(
+        self, called: List[str], hosted_tool_ran: bool
+    ) -> Optional[str]:
         rules = await self._rules()
         if rules.mode != InteractionMode.MANUAL:
+            return None
+        if not _took_action(called, hosted_tool_ran):
             return None
         return f"{MANUAL_STEP_NOTE}\n\n{self.next_step_note}"
 
@@ -194,20 +195,27 @@ class _ModePolicy:
         return None
 
 
+def _took_action(called: Iterable[str], hosted_tool_ran: bool) -> bool:
+    return hosted_tool_ran or any(name not in NO_ACTION_TOOLS for name in called)
+
+
 def _is_next_step(call: ProposedCall, rules: InteractionRules) -> bool:
     return (
         rules.mode == InteractionMode.MANUAL
-        and call.after_hosted_tool
+        and _took_action(call.earlier_calls, call.after_hosted_tool)
         and call.name != SEARCH_TOOL_RESULTS
     )
 
 
 def _must_ask(call: ProposedCall, rules: InteractionRules) -> bool:
+    if _is_next_step(call, rules):
+        return False
+    if call.asks_for:
+        return call.asks_for not in rules.provider_tools
     return (
         call.origin == ToolCallOrigin.MCP
         and rules.mode != InteractionMode.AUTOMATED
         and call.name not in rules.approved_tools
-        and not _is_next_step(call, rules)
     )
 
 
@@ -224,34 +232,26 @@ class ChatToolPolicy(_ModePolicy):
     def __init__(self, message, conversation, user) -> None:
         super().__init__(conversation, user)
         self._message = message
+        self._emitter: Optional[ToolEventEmitter] = None
         self._asked: Dict[str, MessageToolCall] = {}
         self._answer_by = 0.0
-
-    def _manual_notes(self, rules: InteractionRules, has_tools: bool) -> List[str]:
-        notes = super()._manual_notes(rules, has_tools)
-        off = [tool for tool in ProviderTool if tool not in rules.manual_tools]
-        # In an assessment the instructor decides which of them exist at all.
-        if off and self._conversation.assessment_id is None:
-            notes.append(
-                MANUAL_TOOLS_OFF_NOTE.format(
-                    tools=", ".join(tool.label for tool in off),
-                    ids=", ".join(off),
-                )
-            )
-        return notes
 
     async def limit_note(self) -> Optional[str]:
         return self.next_step_note
 
     async def ask(self, calls: List[ProposedCall], emitter: ToolEventEmitter) -> None:
+        self._emitter = emitter
         rules = await self._rules()
-        waiting = [call for call in calls if _must_ask(call, rules)]
+        self._asked = await self._open([c for c in calls if _must_ask(c, rules)])
+
+    async def _open(self, calls: List[ProposedCall]) -> Dict[str, MessageToolCall]:
+        """Put these calls on the user's card."""
         self._answer_by = (
             asyncio.get_running_loop().time() + TOOL_APPROVAL_TIMEOUT_SECONDS
         )
-        self._asked = {call.id: await self._open_request(call) for call in waiting}
-        for call in waiting:
-            await emitter.tool_call_awaiting_approval(
+        rows = {call.id: await self._open_request(call) for call in calls}
+        for call in calls:
+            await self._emitter.tool_call_awaiting_approval(
                 call.id,
                 call.name,
                 call.server_slug,
@@ -259,13 +259,18 @@ class ChatToolPolicy(_ModePolicy):
                 call.round_index,
                 call.arguments,
             )
+        return rows
 
     async def review(self, call: ProposedCall) -> Union[ProposedCall, ToolRefusal]:
-        row = self._asked.get(call.id)
-        if row is None:
-            if _is_next_step(call, await self._rules()):
+        if call.id not in self._asked:
+            rules = await self._rules()
+            if _is_next_step(call, rules):
                 return ToolRefusal.NEXT_STEP
-            return call
+            if not _must_ask(call, rules):
+                return call
+            # The user moved to a mode that asks after this round had started.
+            self._asked.update(await self._open([call]))
+        row = self._asked[call.id]
         while asyncio.get_running_loop().time() < self._answer_by:
             await asyncio.sleep(TOOL_APPROVAL_POLL_SECONDS)
             await row.arefresh_from_db(fields=["status", "arguments"])

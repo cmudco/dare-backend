@@ -20,6 +20,8 @@ def _chat_ctx():
         send_callback=AsyncMock(),
         artifact_host=ArtifactHost(message=message, conversation=conversation),
         after_hosted_tool=False,
+        earlier_calls=(),
+        held_tools={},
     )
 
 

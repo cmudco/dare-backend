@@ -11,6 +11,7 @@ from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
 from anthropic import AsyncAnthropic
 
+from conversations.constants import ProviderTool
 from conversations.models import LLM
 from core.helpers import provider_clients
 from core.services.code_sandbox import (
@@ -34,8 +35,21 @@ from core.services.llm_utils import (
 )
 from core.services.llm_utils.provider_message_converters import ClaudeMessageConverter
 from core.services.model_capabilities import ModelCapabilities
+from core.services.provider_tool_requests import released_tools
 
 logger = logging.getLogger(__name__)
+
+# https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
+TOOL_RELEASE_MODELS = (
+    "claude-fable-5",
+    "claude-mythos-5",
+    "claude-opus-5",
+    "claude-opus-4-8",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
+    "claude-haiku-5-5",
+)
+TOOL_RELEASE_BETA = "mid-conversation-tool-changes-2026-07-01"
 
 
 class ClaudeService:
@@ -58,6 +72,8 @@ class ClaudeService:
         self.model = provider_clients.claude_model(llm.identifier, api_key)
         self.is_reasoning = llm.is_reasoning
         self.capabilities = ModelCapabilities.from_llm(llm)
+        # These models can be given a tool in the middle of a turn.
+        self.takes_tool_releases = llm.identifier.startswith(TOOL_RELEASE_MODELS)
         # One service runs every round of a turn; later rounds (tool results,
         # a paused turn) continue in the container that already holds the files.
         self._sandbox_container_id: Optional[str] = None
@@ -115,7 +131,7 @@ class ClaudeService:
             prepared_messages = self._prepare_messages(messages, images)
 
             # Step 2: Create streaming response
-            sandbox = sandbox_marker(tools)
+            sandbox = self._open_sandbox_marker(prepared_messages, tools)
             new_container = self._sandbox_container_id is None
             stream = await self._create_stream(
                 prepared_messages,
@@ -307,15 +323,20 @@ class ClaudeService:
         Returns:
             Claude message stream
         """
-        sandbox = sandbox_marker(tools)
+        marker = sandbox_marker(tools)
         call_params = self._build_stream_params(
             messages,
             max_tokens,
             temperature,
             effort,
-            [tool for tool in tools or [] if tool is not sandbox],
+            [tool for tool in tools or [] if tool is not marker],
         )
-        if sandbox:
+        if marker:
+            code_execution = dict(ANTHROPIC_CODE_EXECUTION_TOOL)
+            if marker.get("defer_loading"):
+                code_execution["defer_loading"] = True
+            call_params["tools"] = [*call_params.get("tools", []), code_execution]
+        if sandbox := self._open_sandbox_marker(messages, tools):
             await self._open_sandbox(call_params, sandbox)
             self._move_untyped_fields_to_extra_body(call_params)
         if call_params.get("tools") and not allow_tool_calls:
@@ -325,9 +346,19 @@ class ClaudeService:
 
         return await self.client.messages.create(**call_params)
 
+    @staticmethod
+    def _open_sandbox_marker(
+        messages: List[Dict], tools: Optional[List[Dict]]
+    ) -> Optional[Dict]:
+        """DARE's sandbox marker, unless the sandbox is still held back."""
+        marker = sandbox_marker(tools)
+        held = marker is not None and marker.get("defer_loading")
+        if held and ProviderTool.CODE_SANDBOX not in released_tools(messages):
+            return None
+        return marker
+
     async def _open_sandbox(self, params: Dict, sandbox: Dict) -> None:
-        """Swap DARE's sandbox marker for code execution holding the files."""
-        params["tools"] = [*params.get("tools", []), ANTHROPIC_CODE_EXECUTION_TOOL]
+        """Give code execution its container, holding the files."""
         if self._sandbox_container_id:
             params["container"] = self._sandbox_container_id
             return
@@ -403,10 +434,13 @@ class ClaudeService:
         if tools:
             claude_tools = self._convert_tools_to_claude_format(tools)
             params["tools"] = claude_tools
+            betas = []
             if ClaudeWebFetchTools.has_web_fetch(claude_tools):
-                params["extra_headers"] = {
-                    "anthropic-beta": ClaudeWebFetchTools.BETA_HEADER
-                }
+                betas.append(ClaudeWebFetchTools.BETA_HEADER)
+            if any(tool.get("defer_loading") for tool in tools):
+                betas.append(TOOL_RELEASE_BETA)
+            if betas:
+                params["extra_headers"] = {"anthropic-beta": ",".join(betas)}
             logger.debug(
                 f"[Claude] Converted {len(tools)} tools to Claude format: {[t.get('name') for t in claude_tools]}"
             )
@@ -416,9 +450,11 @@ class ClaudeService:
 
     @staticmethod
     def _mark_last_turn_cacheable(messages: List[Dict]) -> None:
-        if not messages:
+        # A tool release is a system message, which takes no breakpoint here.
+        turns = [turn for turn in messages if turn["role"] != "system"]
+        if not turns:
             return
-        last = messages[-1]
+        last = turns[-1]
         content = last.get("content")
         if isinstance(content, str):
             if not content:

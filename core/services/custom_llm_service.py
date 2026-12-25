@@ -330,6 +330,10 @@ class CustomLLMService:
         # Use OpenAI's vision handler format
         return OpenAIVisionHandler.add_images_to_messages(messages, images)
 
+    @property
+    def can_search_web(self) -> bool:
+        return self._web_search_route([WEB_SEARCH_TOOL]) is not None
+
     def _web_search_route(self, tools: Optional[List[Dict]]) -> Optional[str]:
         """How this turn searches, if it asked to; only LiteLLM gateways search."""
         if not self.litellm_key_id or WEB_SEARCH_TOOL not in (tools or []):

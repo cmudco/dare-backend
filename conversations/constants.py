@@ -138,8 +138,9 @@ class ToolCallOrigin(models.TextChoices):
 
 
 class ProviderTool(models.TextChoices):
-    """What a model's provider runs by itself. It cannot stop to ask first, so
-    in Manual mode each one stays off until the user turns it on for the chat."""
+    """What a model's provider runs by itself, where DARE cannot stop it to ask. In
+    Manual mode the model must ask for one before it gets it, unless the user turned
+    it on for the chat."""
 
     WEB_SEARCH = "web_search", "Web Search"
     WEB_FETCH = "web_fetch", "Web Fetch"
@@ -156,7 +157,6 @@ class NextActionKind(models.TextChoices):
 
     NEXT_STEP = "next_step", "Take the next step"
     CARRY_ON = "carry_on", "Carry on after the tool limit"
-    TURN_ON = "turn_on", "Turn on a tool the reply needed"
 
 
 # Longest next step shown on a reply; the model is asked for a dozen words.

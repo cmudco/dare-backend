@@ -1,9 +1,10 @@
 import logging
 import time
 from abc import ABC, abstractmethod
+from dataclasses import replace
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
-from conversations.constants import Provider, SenderType
+from conversations.constants import Provider, ProviderTool, SenderType
 from conversations.models import LLM, Conversation, Message
 from core.integrations import ToolFetcher
 from core.services.api_key_service import (
@@ -15,6 +16,7 @@ from core.services.code_sandbox import (
     ANTHROPIC_PROVIDER,
     OPENAI_PROVIDER,
     SandboxScope,
+    sandbox_note,
     sandbox_tool,
     with_sandbox_files,
 )
@@ -46,6 +48,12 @@ from core.services.openai_service import (
     GPT_IMAGE_QUALITIES,
     GPT_IMAGE_SIZES,
     OpenAIService,
+)
+from core.services.provider_tool_requests import (
+    REQUEST_FUNCTIONS,
+    TOOL_RELEASE_ROLE,
+    HeldTool,
+    released_tools,
 )
 from files.models import File, Folder
 
@@ -208,6 +216,7 @@ class LLMService:
                 *(llm_tools or []),
                 sandbox_tool(sandbox_scope),
             ]
+        held_tools = await self._held_tools(request, llm, ai_service)
         tools_ms = int((time.monotonic() - tools_start) * 1000)
 
         # Media processing and tool resolution happen here rather than in the
@@ -225,7 +234,12 @@ class LLMService:
 
         return PreparedChat(
             messages=messages,
-            tools=llm_tools,
+            tools=[
+                *(llm_tools or []),
+                *(REQUEST_FUNCTIONS[tool] for tool in held_tools),
+            ]
+            or None,
+            held_tools=held_tools,
             images=all_images,
             ai_service=ai_service,
             generation=request.generation,
@@ -254,6 +268,8 @@ class LLMService:
         Yields:
             LLMStreamEvent
         """
+        if prepared.held_tools:
+            messages, tools = self._offer_held_tools(prepared, messages, tools)
         async for event in prepared.ai_service.stream_chat_completion(
             messages,
             prepared.generation.max_tokens,
@@ -609,6 +625,66 @@ class LLMService:
         elif llm.provider == Provider.CUSTOM.value:
             return CustomLLMService(llm=llm, api_key=api_key)
         return ClaudeService(llm=llm, api_key=api_key)
+
+    async def _held_tools(
+        self, request: LLMQueryRequest, llm: LLM, ai_service: Any
+    ) -> Dict[str, HeldTool]:
+        """The provider tools the turn keeps back, as far as this model has them."""
+        held: Dict[str, HeldTool] = {}
+        for tool in request.generation.held_tools:
+            alone = replace(
+                request,
+                generation=replace(
+                    request.generation,
+                    **{
+                        ProviderTool(other).turn_key: other == tool
+                        for other in ProviderTool
+                    },
+                ),
+            )
+            if tool == ProviderTool.CODE_SANDBOX:
+                scope = self._code_sandbox_scope(alone, ai_service)
+                if scope:
+                    scope = await with_sandbox_files(
+                        scope,
+                        request.context.file_ids,
+                        request.context.embedding_ids,
+                    )
+                    held[tool] = HeldTool(
+                        sandbox_tool(scope),
+                        guidance=sandbox_note(scope.file_names, scope.provider),
+                    )
+            elif (
+                not isinstance(ai_service, CustomLLMService)
+                or ai_service.can_search_web
+            ):
+                for definition in (
+                    self._append_web_tools(alone, llm, None, ai_service) or []
+                ):
+                    held[tool] = HeldTool(definition)
+        return held
+
+    @staticmethod
+    def _offer_held_tools(
+        prepared: PreparedChat, messages: List[Dict], tools: Optional[List[Dict]]
+    ) -> Tuple[List[Dict], List[Dict]]:
+        """Put the held tools into a round the way its provider takes them.
+
+        Claude ties its earlier thinking to the tool list, so there every held tool
+        is declared from the first round and the release turn makes it usable. The
+        others get a tool in their list once it is released.
+        """
+        held = prepared.held_tools
+        if getattr(prepared.ai_service, "takes_tool_releases", False):
+            deferred = [
+                {**tool.definition, "defer_loading": True} for tool in held.values()
+            ]
+            return messages, [*(tools or []), *deferred]
+        released = [held[tool].definition for tool in released_tools(messages)]
+        return (
+            [turn for turn in messages if turn["role"] != TOOL_RELEASE_ROLE],
+            [*(tools or []), *released],
+        )
 
     def _append_web_tools(
         self,

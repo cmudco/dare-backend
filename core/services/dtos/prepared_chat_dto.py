@@ -1,7 +1,9 @@
 """Prepared-chat DTO: everything a tool loop needs to stream rounds."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
+
+from core.services.provider_tool_requests import HeldTool
 
 from .generation_dto import GenerationConfig
 
@@ -19,6 +21,8 @@ class PreparedChat:
     Attributes:
         messages: Internal (OpenAI-format) message list for round 1.
         tools: Resolved tool schemas (MCP + DARE + provider-native), or None.
+        held_tools: Provider tools kept back, by ``ProviderTool``, until a
+            ``tool_release`` turn in the messages lets the model use them.
         images: Processed media passed to the provider on every round.
         ai_service: Provider service resolved for the user's wallet.
         generation: Generation config (max_tokens, temperature, effort).
@@ -37,3 +41,4 @@ class PreparedChat:
     memory_context: List[Dict[str, Any]]
     llm: Any
     context_trace: Optional[Dict[str, Any]] = None
+    held_tools: Dict[str, HeldTool] = field(default_factory=dict)

@@ -54,6 +54,7 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     tools=None,
                     memory_context=[],
                     context_trace=None,
+                    held_tools={},
                 )
 
             async def stream_round(
@@ -97,6 +98,7 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     tools=None,
                     memory_context=[],
                     context_trace=None,
+                    held_tools={},
                 )
 
             async def stream_round(
@@ -130,6 +132,7 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     tools=None,
                     memory_context=[],
                     context_trace=None,
+                    held_tools={},
                 )
 
             async def stream_round(
@@ -171,6 +174,7 @@ class ToolLoopBudgetTests(SimpleTestCase):
                     tools=[{"type": "function"}],
                     memory_context=[],
                     context_trace=None,
+                    held_tools={},
                 )
 
             async def stream_round(
@@ -206,6 +210,7 @@ class ToolLoopBudgetTests(SimpleTestCase):
                     tools=[{"type": "function"}],
                     memory_context=[],
                     context_trace=None,
+                    held_tools={},
                 )
 
             async def stream_round(
