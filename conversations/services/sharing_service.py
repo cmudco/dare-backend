@@ -17,6 +17,10 @@ from conversations.constants import (
     SharingErrorMessage,
 )
 from conversations.models import Conversation
+from conversations.services.source_groups import (
+    freeze_groups_into_fork,
+    share_group_files,
+)
 from prompts.services import PromptCloningService
 from sharing.services.sharing_service import SharingService
 
@@ -63,6 +67,8 @@ class ConversationSharingService:
         conversation.is_published = not conversation.is_published
         conversation.published_at = timezone.now() if conversation.is_published else None
         conversation.save(update_fields=['is_published', 'published_at', 'updated_at'])
+        if conversation.is_published:
+            share_group_files(conversation)
 
         return conversation
 
@@ -111,6 +117,8 @@ class ConversationSharingService:
                 user=user,
                 custom_title=fork_title,
             )
+            if conversation.user != user:
+                freeze_groups_into_fork(conversation, forked)
             if forked.prompt and forked.prompt.user_id != user.id:
                 forked.prompt = PromptCloningService.clone_to_user(forked.prompt, user)
                 forked.save(update_fields=["prompt"])

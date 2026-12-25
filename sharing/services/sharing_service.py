@@ -12,6 +12,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import IntegrityError, transaction
 from django.db.models import Q, QuerySet
 
+from conversations.services.source_groups import share_group_files
 from notifications.constants import (
     NotificationAction,
     NotificationCategory,
@@ -229,6 +230,9 @@ class SharingService:
                     reason="An unexpected error occurred.",
                 ))
 
+        if successes and entity_type == "conversation":
+            share_group_files(entity)
+
         return ShareResult(shared=successes, failed=failures)
 
     @staticmethod
@@ -291,6 +295,8 @@ class SharingService:
                     "is_deleted": False,
                 },
             )
+            if entity_type == "conversation":
+                share_group_files(entity)
 
         return shared_item
 

@@ -220,6 +220,9 @@ def _conversation(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
         "project": conversation.project.name if conversation.project else None,
         "searchable_files": len(conversation.selected_embedding_ids or []),
         "full_text_files": len(conversation.selected_file_ids or []),
+        "searchable_folders": len(conversation.selected_folder_ids),
+        "full_text_folders": len(conversation.selected_read_folder_ids),
+        "knowledge_graphs": len(conversation.selected_graph_ids),
         "shared_libraries": len(conversation.selected_library_ids or []),
         "enabled_tools": enabled_tools,
         "message_count": Message.active_objects.filter(

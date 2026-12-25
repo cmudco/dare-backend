@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from rq.exceptions import NoSuchJobError
 from rq.job import Job, JobStatus
 
+from conversations.services.source_groups import delete_graph
 from core.services.rag import build_pipeline
 from core.services.rag.dtos import RetrievalRequest
 from feature_flags.permissions import IsRagEnabled
@@ -128,7 +129,7 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
         return Response(GraphViewService.summary(graph))
 
     def destroy(self, request, pk=None):
-        self._graph(pk).delete()
+        delete_graph(self._graph(pk))
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=["get"], url_path="view")
