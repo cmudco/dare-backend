@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("conversations", "0122_conversation_interaction_mode"),
+        ("conversations", "0123_conversation_interaction_mode"),
     ]
 
     operations = [

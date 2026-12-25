@@ -6,7 +6,8 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("conversations", "0120_conversation_assessment"),
+        ("conversations", "0121_conversation_shared_files"),
+        ("files", "0032_file_status_stored"),
     ]
 
     operations = [
@@ -26,6 +27,16 @@ class Migration(migrations.Migration):
                 blank=True,
                 default=list,
                 help_text="Folders read in full in this conversation, including files added later.",
+            ),
+        ),
+        migrations.AlterField(
+            model_name="conversation",
+            name="shared_files",
+            field=models.ManyToManyField(
+                blank=True,
+                help_text="The owner's files that copies may read: on a shared conversation, what its folders and graphs held when it was shared; on a copy, everything it came with.",
+                related_name="shared_with_conversations",
+                to="files.file",
             ),
         ),
     ]

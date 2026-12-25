@@ -16,6 +16,7 @@ from conversations.constants import ConversationSource, RagMode
 from conversations.models import Conversation
 from conversations.services.source_groups import (
     add_graph_to_chats,
+    delete_folder,
     remove_graph_from_chats,
 )
 from files.models import File, Folder, Tag
@@ -118,7 +119,7 @@ def _undo_add_to_folder(user, journal: Journal) -> Notes:
         and not folder.files.exists()
         and not folder.personal_projects.exists()
     ):
-        folder.delete()
+        delete_folder(folder)
     return []
 
 

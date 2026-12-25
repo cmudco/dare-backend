@@ -11,6 +11,7 @@ from conversations.services.source_groups import add_group_files
 from files.constants import FileStatus
 from files.models import File, Folder
 from knowledge_graph.models import KnowledgeGraph
+from sharing.services.sharing_service import SharingService
 
 User = get_user_model()
 
@@ -75,30 +76,64 @@ class SourceGroupTests(TestCase):
         self.assertEqual(chat.selected_folder_ids, [self.folder.id])
         self.assertEqual(chat.selected_read_folder_ids, [9])
 
-    def test_fork_gets_todays_files_instead_of_the_live_folder(self):
-        chat = Conversation.active_objects.create(
-            user=self.owner,
-            is_published=True,
+    def share(self, **picked):
+        chat = Conversation.active_objects.create(user=self.owner, **picked)
+        SharingService.share_item(
+            "conversation", chat.conversation_id, [self.other.email], self.owner
+        )
+        return chat
+
+    def test_copy_gets_the_groups_files_as_they_were_when_shared(self):
+        chat = self.share(
             selected_read_folder_ids=[self.folder.id],
             selected_graph_ids=[self.graph.id],
         )
+        added_later = self.make_file("added-later.md")
+        self.folder.files.add(added_later)
+        self.graph.files.add(added_later)
+
         fork = ConversationSharingService.fork(chat.conversation_id, self.other)
         fork.refresh_from_db()
         self.assertCountEqual(fork.selected_file_ids, [self.indexed.id, self.stored.id])
         self.assertEqual(fork.selected_embedding_ids, [self.indexed.id])
         self.assertEqual(fork.selected_read_folder_ids, [])
         self.assertEqual(fork.selected_graph_ids, [])
+        self.assertCountEqual(fork.shared_files.all(), [self.indexed, self.stored])
+
+    def test_copy_leaves_out_files_taken_out_of_the_folder(self):
+        chat = self.share(selected_read_folder_ids=[self.folder.id])
+        self.folder.files.remove(self.stored)
+
+        fork = ConversationSharingService.fork(chat.conversation_id, self.other)
+        self.assertCountEqual(fork.shared_files.all(), [self.indexed])
+
+    def test_publishing_shares_only_what_a_searched_folder_can_find(self):
+        chat = Conversation.active_objects.create(
+            user=self.owner, selected_folder_ids=[self.folder.id]
+        )
+        ConversationSharingService.toggle_publish(chat, self.owner)
+
+        fork = ConversationSharingService.fork(chat.conversation_id, self.other)
+        self.assertCountEqual(fork.shared_files.all(), [self.indexed])
 
         own_copy = ConversationSharingService.fork(chat.conversation_id, self.owner)
-        self.assertEqual(own_copy.selected_read_folder_ids, [self.folder.id])
+        self.assertEqual(own_copy.selected_folder_ids, [self.folder.id])
 
-    def test_deleting_a_graph_unpicks_it(self):
+    def test_deleting_a_group_unpicks_it(self):
         chat = Conversation.active_objects.create(
-            user=self.owner, selected_graph_ids=[self.graph.id, 0]
+            user=self.owner,
+            selected_graph_ids=[self.graph.id, 0],
+            selected_folder_ids=[self.folder.id],
+            selected_read_folder_ids=[0, self.folder.id],
         )
         client = APIClient()
         client.force_authenticate(self.owner)
-        response = client.delete(f"/api/knowledge-graphs/{self.graph.id}/")
-        self.assertEqual(response.status_code, 204)
+        for url in (
+            f"/api/knowledge-graphs/{self.graph.id}/",
+            f"/api/folders/{self.folder.id}/",
+        ):
+            self.assertEqual(client.delete(url).status_code, 204)
         chat.refresh_from_db()
         self.assertEqual(chat.selected_graph_ids, [0])
+        self.assertEqual(chat.selected_folder_ids, [])
+        self.assertEqual(chat.selected_read_folder_ids, [0])

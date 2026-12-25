@@ -6,7 +6,6 @@ Handles all real-time chat functionality including:
 - Session-based authentication (public/anonymous users)
 - Conversation subscriptions (join/leave rooms)
 - Message sending and streaming
-- Artifact generation and control
 - Learning progress (Socratic platform)
 
 This namespace replaces the per-conversation ChatConsumer pattern
@@ -18,6 +17,7 @@ import logging
 import base64
 from typing import Dict, Any, Optional, Set
 from asgiref.sync import sync_to_async
+from channels.db import database_sync_to_async
 from core.utils.db import db_reconnect_on_stale
 import socketio
 from django.utils.translation import gettext as _
@@ -28,6 +28,7 @@ from conversations.constants import (
     ErrorCode,
     ErrorMessage,
     ArtifactStatus,
+    ConversationSource,
     DEFAULT_ANONYMOUS_USER_NAME,
 )
 from conversations.services.message_coordinator import MessageCoordinator
@@ -38,6 +39,7 @@ from conversations.services.tool_approval_service import (
     answer_tool_approval,
 )
 from conversations.services.audio_transcription_service import AudioTranscriptionService
+from conversations.services.visitor_turn import visitor_turn
 from conversations.namespaces.utils import detect_platform_from_socketio_environ
 from users.models import User
 from users.sso import user_for_access_token
@@ -117,7 +119,7 @@ class ChatNamespace(socketio.AsyncNamespace):
                 conversation_id = auth.get('conversationId')
                 if not conversation_id:
                     raise socketio.exceptions.ConnectionRefusedError('conversationId required for session auth')
-                return await self._connect_with_session(sid, environ, session_id, conversation_id)
+                return await self._connect_with_session(sid, session_id, conversation_id)
             else:
                 logger.warning(f"Socket.IO connect rejected: no token or sessionId provided (sid={sid})")
                 raise socketio.exceptions.ConnectionRefusedError('Authentication required: provide token or sessionId')
@@ -152,7 +154,7 @@ class ChatNamespace(socketio.AsyncNamespace):
         logger.info(f"Socket.IO connected (JWT): user={user.id}, sid={sid}, platform={platform}")
         return True
 
-    async def _connect_with_session(self, sid: str, environ: dict, session_id: str, conversation_id: str) -> bool:
+    async def _connect_with_session(self, sid: str, session_id: str, conversation_id: str) -> bool:
         """Handle session-based authentication for public bots."""
         # Get conversation and validate it belongs to this session
         conversation = await self.conversation_service.get_conversation_by_id(conversation_id)
@@ -166,13 +168,13 @@ class ChatNamespace(socketio.AsyncNamespace):
             logger.warning(f"Session mismatch for conversation {conversation_id}")
             raise socketio.exceptions.ConnectionRefusedError('Invalid session for this conversation')
 
-        # Verify conversation has no user (is public)
-        if conversation.user is not None:
+        # Only a bot's visitor chat is public
+        if conversation.user is not None or conversation.bot_id is None:
             logger.warning(f"Conversation {conversation_id} is not a public conversation")
             raise socketio.exceptions.ConnectionRefusedError('Not a public conversation')
 
-        # Detect platform from Origin/Referer headers
-        platform = detect_platform_from_socketio_environ(environ)
+        # Only a public bot has signed-out chats, whatever Origin the visitor sends.
+        platform = ConversationSource.SOCRATIC_BOTS.value
 
         # Store session data (user=None for public bots)
         self.sessions[sid] = {
@@ -332,7 +334,7 @@ class ChatNamespace(socketio.AsyncNamespace):
                 return {'error': 'Not authenticated'}
             
             conv_id = data.get('conversationId')
-            if not conv_id:
+            if conv_id not in session['subscriptions']:
                 return {'success': True}  # Nothing to unsubscribe
             
             # Leave the room
@@ -355,7 +357,17 @@ class ChatNamespace(socketio.AsyncNamespace):
             return {'error': str(e)}
     
     # ==================== Message Events ====================
-    
+
+    @staticmethod
+    async def _parse_turn(
+        coordinator: MessageCoordinator, data: dict, default_message: Optional[str] = None
+    ) -> Dict[str, Any]:
+        if coordinator.user is None:
+            data = await database_sync_to_async(visitor_turn)(
+                data, coordinator.conversation.bot_id
+            )
+        return MessageValidationService.validate_and_parse(data, default_message)
+
     async def on_send_message(self, sid: str, data: dict) -> dict:
         """
         Handle new message in a conversation.
@@ -381,11 +393,7 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
 
-            # Validate message data
-            try:
-                message_data = MessageValidationService.validate_and_parse(data)
-            except Exception as e:
-                return {'error': f'Validation error: {str(e)}'}
+            message_data = await self._parse_turn(coordinator, data)
 
             # Determine sender name based on auth type
             user = session.get('user')
@@ -515,7 +523,7 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
 
-            message_data = MessageValidationService.validate_and_parse(data)
+            message_data = await self._parse_turn(coordinator, data)
 
             await coordinator.handle_edit_message(message_data=message_data)
             return {'success': True}
@@ -549,50 +557,13 @@ class ChatNamespace(socketio.AsyncNamespace):
                 return {'error': 'Conversation not initialized'}
             
             # Validate message data
-            message_data = MessageValidationService.validate_and_parse(data, default_message="")
+            message_data = await self._parse_turn(coordinator, data, "")
             
             await coordinator.handle_regenerate_response(message_data=message_data)
             return {'success': True}
             
         except Exception as e:
             logger.exception(f"Regenerate response error: {str(e)}")
-            return {'error': str(e)}
-    
-    # ==================== Artifact Events ====================
-    
-    async def on_continue_artifact(self, sid: str, data: dict) -> dict:
-        """
-        Continue a paused artifact generation.
-        
-        Args:
-            sid: Socket session ID
-            data: {'conversationId': 'uuid', 'artifactId': 'id'}
-        
-        Returns:
-            {'success': True} or {'error': 'message'}
-        """
-        try:
-            session = self.sessions.get(sid)
-            if not session:
-                return {'error': 'Not authenticated'}
-            
-            conv_id = data.get('conversationId')
-            if not conv_id or conv_id not in session['subscriptions']:
-                return {'error': 'Not subscribed to this conversation'}
-            
-            coordinator = self.coordinators.get(f"{sid}_{conv_id}")
-            if not coordinator:
-                return {'error': 'Conversation not initialized'}
-            
-            message_data = MessageValidationService.validate_and_parse(
-                data, default_message="Continue generating"
-            )
-            
-            await coordinator.handle_continue_artifact(message_data=message_data)
-            return {'success': True}
-            
-        except Exception as e:
-            logger.exception(f"Continue artifact error: {str(e)}")
             return {'error': str(e)}
     
     async def on_stop_generation(self, sid: str, data: dict) -> dict:
@@ -682,41 +653,6 @@ class ChatNamespace(socketio.AsyncNamespace):
             return {'error': _('This step is no longer waiting for your answer.')}
         return {'success': True}
 
-    async def on_pause_artifact(self, sid: str, data: dict) -> dict:
-        """
-        Pause an in-progress artifact generation.
-        
-        Args:
-            sid: Socket session ID
-            data: {'conversationId': 'uuid', 'artifactId': 'id'}
-        
-        Returns:
-            {'success': True} or {'error': 'message'}
-        """
-        try:
-            session = self.sessions.get(sid)
-            if not session:
-                return {'error': 'Not authenticated'}
-            
-            conv_id = data.get('conversationId')
-            artifact_id = data.get('artifactId')
-            
-            if not artifact_id:
-                return {'error': 'Missing artifactId'}
-            
-            coordinator = self.coordinators.get(f"{sid}_{conv_id}")
-            if not coordinator:
-                # Still try to pause via direct query
-                await self._pause_artifact_by_id(artifact_id)
-                return {'success': True}
-            
-            await coordinator.handle_pause_artifact(artifact_id=artifact_id)
-            return {'success': True}
-            
-        except Exception as e:
-            logger.exception(f"Pause artifact error: {str(e)}")
-            return {'error': str(e)}
-    
     # ==================== Helper Methods ====================
     
     def _create_send_callback(self, sid: str, conv_id: str):
@@ -760,20 +696,6 @@ class ChatNamespace(socketio.AsyncNamespace):
                 logger.info(f"Paused {count} artifact(s) for conversation {conv_id}")
         except Exception as e:
             logger.exception(f"Error pausing artifacts: {str(e)}")
-    
-    async def _pause_artifact_by_id(self, artifact_id: str):
-        """Pause a specific artifact by ID."""
-        @sync_to_async
-        def pause_artifact():
-            return Artifact.active_objects.filter(
-                id=artifact_id,
-                status__in=[ArtifactStatus.PLANNING, ArtifactStatus.GENERATING]
-            ).update(status=ArtifactStatus.PAUSED)
-        
-        try:
-            await pause_artifact()
-        except Exception as e:
-            logger.exception(f"Error pausing artifact {artifact_id}: {str(e)}")
 
 
 # Register the namespace with the server

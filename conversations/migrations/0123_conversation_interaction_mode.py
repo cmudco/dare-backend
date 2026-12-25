@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("conversations", "0121_selected_folders"),
+        ("conversations", "0122_selected_folders"),
     ]
 
     operations = [

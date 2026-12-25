@@ -67,6 +67,33 @@ Apply migration `conversations.0100_ensemble_preset` before deploying the briefs
 frontend. It adds a table without changing existing conversations. Panel/council
 execution remains controlled by the existing `enable_ensemble` feature flag.
 
+## MCP servers added in the app
+
+`POST /mcp/api/servers/` (researchers and above) adds a hosted MCP server. A
+supervisor's or super admin's server is approved at once; anyone else's is
+`pending` and appears only to its creator and to reviewers (supervisors and super
+admins). Every server endpoint, connection, conversation or agent selection, and
+tool call uses that same visibility, so a pending server returns 404 to anyone
+else. `POST /mcp/api/servers/{slug}/approve/` (reviewers only) shows it to
+everyone. Both responses carry `reviewStatus`.
+
+The list, detail and approve responses also say where a server sends people:
+`oauthAuthorizeUrl`, `oauthTokenUrl` and `oauthRegistrationUrl` (strings, empty when
+unset). `createdBy` is `{name, email}` for reviewers; it is null for everyone else, and
+for a server an admin set up.
+
+A copied chat or workflow keeps only the servers its new owner may use. A chat, agent or
+workflow step that already holds a server its owner can no longer use still saves; the
+server's tools do not run.
+
+The remote URL, OAuth token URL and OAuth registration URL must resolve only to
+public addresses, or the request returns 400. DARE checks the address again on
+every request and redirect, and connects to the address it checked. An admin can
+turn off `public_network_only` in Django admin for a first-party server on
+DARE's own network; Quillmark is the only one. Apply migration
+`mcp.0014_mcpserver_review_and_network` before deploying: it approves every
+existing server.
+
 ## Transaction history and exports
 
 `GET /api/billing/transactions/` pages the authenticated user's transactions,
