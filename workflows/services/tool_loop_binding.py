@@ -77,6 +77,7 @@ class WorkflowToolLoopStore:
         origin: str,
         arguments: Dict[str, Any],
         raw_result: Dict[str, Any],
+        model_text: str,
         status: str,
         error: str,
         round_index: int,

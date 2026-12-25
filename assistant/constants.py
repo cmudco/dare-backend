@@ -56,6 +56,7 @@ LIST_MY_WORKFLOWS = "list_my_workflows"
 LIST_MY_RESEARCH = "list_my_research"
 LIST_MY_CONNECTIONS = "list_my_connections"
 GET_USAGE_BREAKDOWN = "get_usage_breakdown"
+LIST_SUGGESTIONS = "list_suggestions"
 PROPOSE_CHANGES = "propose_changes"
 START_PAGE_TOUR = "start_page_tour"
 
@@ -98,10 +99,32 @@ ACCOUNT_TOOLS = frozenset(
         LIST_MY_RESEARCH,
         LIST_MY_CONNECTIONS,
         GET_USAGE_BREAKDOWN,
+        LIST_SUGGESTIONS,
         PROPOSE_CHANGES,
         START_PAGE_TOUR,
     }
 )
+
+# Suggestions a page may show at once, the important ones first.
+MAX_SUGGESTIONS = 3
+SUGGESTION_SUBJECT_MAX_LENGTH = 120
+# Failures and repeated work older than this are no longer worth raising.
+SUGGESTION_RECENT_DAYS = 14
+# Tokens sent with every message from which a chat is worth making cheaper.
+HEAVY_PROMPT_TOKENS = 20_000
+# One answer could be the only question the user had about a document.
+HEAVY_PROMPT_MIN_REPLIES = 2
+LONG_CHAT_MESSAGES = 30
+REPEATED_SETUP_CHATS = 3
+UNSORTED_FILES = 10
+UNSORTED_CHATS = 15
+# How long an answer keeps the same suggestion away; turning its kind off lasts.
+SUGGESTION_REST_DAYS = 30
+# Suggestions the list_suggestions tool returns.
+MAX_ACCOUNT_SUGGESTIONS = 10
+LOW_WALLET_USD = 1
+# Accounts with fewer chats than this are offered each page's tour.
+NEW_ACCOUNT_CHATS = 3
 
 # Tools offered only to users who have the feature turned on.
 FEATURE_FLAG_BY_TOOL = {
@@ -154,4 +177,49 @@ class ProposalActionType(models.TextChoices):
     REMOVE_GRAPH_FROM_CHATS = "remove_graph_from_chats", _(
         "Stop using a knowledge graph in chats"
     )
+    SEARCH_FILES_IN_CHATS = "search_files_in_chats", _(
+        "Search chats' sources instead of reading them in full"
+    )
     CREATE_AGENT = "create_agent", _("Create an agent")
+
+
+class SuggestionKind(models.TextChoices):
+    """What Ask DARE can notice; users turn each kind off by its label."""
+
+    CHAT_FAILED = "chat_failed", _("A reply failed")
+    HEAVY_SOURCES = "heavy_sources", _("Documents that use many tokens")
+    LONG_CHAT = "long_chat", _("Chats that have grown long")
+    GRAPH_FITS_CHAT = "graph_fits_chat", _("A knowledge graph that fits a chat")
+    REPEATED_SETUP = "repeated_setup", _("Sources picked again and again")
+    FILES_FAILED = "files_failed", _("Files that could not be processed")
+    FILES_UNSORTED = "files_unsorted", _("Files without a folder or tag")
+    CHATS_UNSORTED = "chats_unsorted", _("Chats without a project")
+    GRAPH_FAILED = "graph_failed", _("A knowledge graph that failed")
+    GRAPH_AWAITS_APPROVAL = "graph_awaits_approval", _(
+        "A knowledge graph waiting for approval"
+    )
+    GRAPH_OUTDATED = "graph_outdated", _("A knowledge graph with unread documents")
+    RESEARCH_TO_REVIEW = "research_to_review", _("Research waiting for review")
+    WORKFLOW_FAILED = "workflow_failed", _("A workflow run that failed")
+    WALLET_LOW = "wallet_low", _("A low wallet balance")
+    PAGE_TOUR = "page_tour", _("Page tours")
+
+
+class SuggestionLevel(models.TextChoices):
+    """Important suggestions may open as a card; tips only light the dot."""
+
+    IMPORTANT = "important", _("Important")
+    TIP = "tip", _("Tip")
+
+
+class SuggestionActionType(models.TextChoices):
+    ASK = "ask", _("Ask DARE a question")
+    OPEN = "open", _("Open a page")
+    TOUR = "tour", _("Start a page tour")
+    PREPARE = "prepare", _("Prepare the change")
+
+
+class SuggestionAnswer(models.TextChoices):
+    ACCEPTED = "accepted", _("Accepted")
+    DISMISSED = "dismissed", _("Dismissed")
+    MUTED = "muted", _("Turned off")

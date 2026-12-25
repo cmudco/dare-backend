@@ -201,9 +201,7 @@ class MCPToolExecutor:
         except MCPManagerError as e:
             raise MCPToolExecutorError(str(e))
 
-    async def runs_without_approval(
-        self, user, server_slug: str, tool_name: str
-    ) -> bool:
+    async def is_read_only(self, user, server_slug: str, tool_name: str) -> bool:
         """True when the tool is known to change nothing outside the chat.
 
         Known means an admin marked the whole server so, or the server
@@ -212,7 +210,7 @@ class MCPToolExecutor:
         server = await self._get_server_by_slug(server_slug)
         if server is None:
             return False
-        if server.runs_without_approval:
+        if server.read_only:
             return True
         connection = await self._get_user_connection(user, server)
         if connection is None:

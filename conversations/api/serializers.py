@@ -5,7 +5,7 @@ from rest_framework import serializers
 
 from agents.models import Agent
 from agents.services.agent_service import agent_model_ref
-from conversations.constants import ToolCallOrigin
+from conversations.constants import ProviderTool, ToolCallOrigin
 from conversations.models import (
     LLM,
     Artifact,
@@ -217,6 +217,11 @@ class ConversationSerializer(serializers.ModelSerializer):
         required=False,
         help_text="Tools the owner approved for the rest of this chat.",
     )
+    manual_tools = serializers.ListField(
+        child=serializers.ChoiceField(choices=ProviderTool.choices),
+        required=False,
+        help_text="Provider tools the owner turned on for Manual mode in this chat.",
+    )
 
     def get_user(self, obj):
         """Return user email or None for anonymous conversations."""
@@ -295,6 +300,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "memory_enabled",
             "interaction_mode",
             "approved_tools",
+            "manual_tools",
             "selected_model",
             "selected_model_ref",
             "ensemble",

@@ -2,7 +2,6 @@
 
 import asyncio
 import threading
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from asgiref.sync import async_to_sync
@@ -37,7 +36,10 @@ from assistant.services.turn_service import AssistantTurnService
 from conversations.constants import ToolCallStatus
 from conversations.models import LLM, Conversation
 from conversations.services.interaction_policy import assistant_mode
-from conversations.services.tool_execution_service import ToolExecutionService
+from conversations.services.tool_execution_service import (
+    ToolExecutionContext,
+    ToolExecutionService,
+)
 from conversations.services.tool_loop_service import ToolLoopResult
 from core.services.dtos import ToolCallRequest
 from core.services.tool_loop.binding import AccountHost
@@ -555,8 +557,9 @@ class AssistantModeTests(AssistantTestCase):
             release.wait(5)
             return {"success": True, "applied": True, "proposal_id": 1, "actions": 1}
 
-        ctx = SimpleNamespace(
+        ctx = ToolExecutionContext(
             user=self.user,
+            send_callback=AsyncMock(),
             policy=RunFreely(),
             account_host=AccountHost(mode=InteractionMode.AUTOMATED),
             emitter=AsyncMock(),

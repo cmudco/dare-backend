@@ -97,7 +97,9 @@ class ToolFetcher:
             from dare_tools.services.registry import get_dare_tool_schemas
 
             tools = get_dare_tool_schemas(
-                tool_slugs=list(tool_slugs),
+                # A set's order differs between workers, and any change in the
+                # tool list empties the provider's prompt cache.
+                tool_slugs=sorted(tool_slugs),
                 provider=provider,
             )
 

@@ -69,6 +69,7 @@ _PROFILE_FIELDS = (
     "chunk_size",
     "overlap_size",
     "interaction_mode",
+    "proactive_help",
     "role",
     "industry",
     "purpose",

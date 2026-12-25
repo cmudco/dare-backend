@@ -700,6 +700,11 @@ class Conversation(BaseModel):
         blank=True,
         help_text="Tool names the owner approved for the rest of this chat.",
     )
+    manual_tools = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="ProviderTool values the owner turned on for this chat in Manual mode, where they start off.",
+    )
 
     # MCP Server integration
     selected_mcp_servers = models.ManyToManyField(
@@ -1275,6 +1280,11 @@ class MessageToolCall(BaseModel):
     # Result after execution
     result = models.TextField(
         null=True, blank=True, help_text="Result text from tool execution."
+    )
+    model_text = models.TextField(
+        null=True,
+        blank=True,
+        help_text="The full text the model read. `result` is the shortened copy the chat shows.",
     )
     error = models.TextField(
         null=True, blank=True, help_text="Error message if execution failed."

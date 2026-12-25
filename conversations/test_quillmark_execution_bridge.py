@@ -4,7 +4,9 @@ from unittest.mock import AsyncMock, patch
 from django.test import SimpleTestCase
 
 from conversations.services.tool_execution_service import ToolExecutionService
+from core.services.dtos import ToolCallRequest
 from core.services.tool_loop.binding import ArtifactHost
+from core.services.tool_loop.policy import RunFreely
 from mcp.services.artifact_bridge import BridgeResult, BridgeStatus
 
 
@@ -17,6 +19,7 @@ def _chat_ctx():
         conversation=conversation,
         send_callback=AsyncMock(),
         artifact_host=ArtifactHost(message=message, conversation=conversation),
+        after_hosted_tool=False,
     )
 
 
@@ -132,3 +135,25 @@ class QuillmarkExecutionBridgeTests(SimpleTestCase):
         self.assertTrue(is_error)
         self.assertNotIn("http://internal", str(result))
         self.assertEqual(content, outcome.error)
+
+    async def test_a_refused_call_keeps_the_reason_the_service_gave(self):
+        ctx = _chat_ctx()
+        ctx.policy = RunFreely()
+        ctx.store = AsyncMock(turn_key="42")
+        ctx.emitter = AsyncMock()
+        refusal = {
+            "isError": True,
+            "content": [{"type": "text", "text": "Rate limited. Retry in 763s."}],
+        }
+        with patch(
+            "conversations.services.tool_execution_service."
+            "mcp_tool_executor.execute_tool_call",
+            new=AsyncMock(return_value=refusal),
+        ):
+            await ToolExecutionService().execute_round(
+                [ToolCallRequest(id="call-1", name="monid__run", arguments="{}")],
+                ctx,
+                round_index=1,
+            )
+        saved = ctx.store.save_tool_call.await_args.kwargs
+        self.assertEqual(saved["error"], "Rate limited. Retry in 763s.")

@@ -122,12 +122,33 @@ class ToolApprovalDecision(models.TextChoices):
     SKIP = "skip", "Skip"
 
 
+# Longer tool results are searched in later turns instead of being replayed.
+TOOL_RESULT_HISTORY_MAX_CHARS = 2000
+SEARCH_TOOL_RESULTS = "search_tool_results"
+# A service can answer a failed call with a whole error page.
+MAX_TOOL_ERROR_CHARS = 2000
+
+
 class ToolCallOrigin(models.TextChoices):
     """Execution origin for a tool call."""
 
     DARE = "dare", "DARE"
     MCP = "mcp", "MCP"
     PROVIDER = "provider", "Provider"
+
+
+class ProviderTool(models.TextChoices):
+    """What a model's provider runs by itself. It cannot stop to ask first, so
+    in Manual mode each one stays off until the user turns it on for the chat."""
+
+    WEB_SEARCH = "web_search", "Web Search"
+    WEB_FETCH = "web_fetch", "Web Fetch"
+    CODE_SANDBOX = "code_sandbox", "Code sandbox"
+
+    @property
+    def turn_key(self) -> str:
+        """The turn payload's switch for this tool."""
+        return f"{self.value}_enabled"
 
 
 # Default message sender names

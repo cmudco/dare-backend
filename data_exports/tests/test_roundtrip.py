@@ -17,7 +17,7 @@ from data_exports.constants import ExportScope
 from data_exports.services import export_service, restore_service
 from data_exports.services.archive import read_archive, write_archive
 from prompts.models import Prompt
-from users.constants import InteractionMode
+from users.constants import InteractionMode, ProactiveHelp
 from workflows.models import Workflow, WorkflowEdge, WorkflowNode
 from workflows.models.nodes import StartNodeData, StepNodeData
 
@@ -55,7 +55,8 @@ class RoundTripTests(TestCase):
 
     def test_interaction_mode_of_the_account_and_of_each_chat_come_back(self):
         self.source.interaction_mode = InteractionMode.MANUAL
-        self.source.save(update_fields=["interaction_mode"])
+        self.source.proactive_help = ProactiveHelp.QUIET
+        self.source.save(update_fields=["interaction_mode", "proactive_help"])
         for title, mode in (("Own", InteractionMode.AUTOMATED), ("Default", None)):
             Conversation.active_objects.create(
                 user=self.source, title=title, interaction_mode=mode
@@ -65,6 +66,7 @@ class RoundTripTests(TestCase):
 
         self.target.refresh_from_db()
         self.assertEqual(self.target.interaction_mode, InteractionMode.MANUAL)
+        self.assertEqual(self.target.proactive_help, ProactiveHelp.QUIET)
         self.assertEqual(
             dict(
                 Conversation.active_objects.filter(user=self.target).values_list(

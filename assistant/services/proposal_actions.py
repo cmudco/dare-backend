@@ -6,6 +6,7 @@ journal recorded, so applying and undoing can go back and forth safely.
 Deletes are soft: the rows stay and undo restores them.
 """
 
+from dataclasses import asdict
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from django.db.models import Q
@@ -15,9 +16,12 @@ from assistant.services.agent_builder import create_agent, remove_agent
 from conversations.constants import ConversationSource, RagMode
 from conversations.models import Conversation
 from conversations.services.source_groups import (
+    SwitchedSources,
     add_graph_to_chats,
     delete_folder,
+    read_in_full_again,
     remove_graph_from_chats,
+    search_instead_of_reading,
 )
 from files.models import File, Folder, Tag
 from files.services.trash_service import move_to_trash, restore_files
@@ -285,6 +289,26 @@ def _set_search_mode(user, chat_pk: int, mode: str) -> None:
     Conversation._base_manager.filter(user=user, pk=chat_pk).update(rag_mode=mode)
 
 
+# --- Sources in chats ----------------------------------------------------------
+
+
+def _apply_search_files_in_chats(user, action: Action) -> Tuple[Journal, Notes]:
+    chats = list(live_chats(user, _chat_ids(action)).values_list("pk", flat=True))
+    switched = search_instead_of_reading(user, chats)
+    notes = _gone_notes(action, 0, len(chats))
+    if len(switched) < len(chats):
+        unchanged = _plural(len(chats) - len(switched), "chat")
+        notes.append(f"{unchanged} had nothing that could be searched instead.")
+    return {"switched": [asdict(change) for change in switched]}, notes
+
+
+def _undo_search_files_in_chats(user, journal: Journal) -> Notes:
+    read_in_full_again(
+        user, [SwitchedSources(**change) for change in journal["switched"]]
+    )
+    return []
+
+
 # --- Agents ------------------------------------------------------------------
 
 
@@ -472,6 +496,10 @@ HANDLERS: Dict[
     Type.REMOVE_GRAPH_FROM_CHATS: (
         _change_graph_in_chats(remove_graph_from_chats, "did not use this graph."),
         _undo_remove_graph_from_chats,
+    ),
+    Type.SEARCH_FILES_IN_CHATS: (
+        _apply_search_files_in_chats,
+        _undo_search_files_in_chats,
     ),
     Type.CREATE_AGENT: (_apply_create_agent, _undo_create_agent),
 }

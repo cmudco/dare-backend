@@ -69,6 +69,7 @@ class CustomUserDetailsSerializer(UserDetailsSerializer):
             "is_syftbox_file_storage",
             "access_code_group",
             "interaction_mode",
+            "proactive_help",
         ]
         read_only_fields = [
             "id",

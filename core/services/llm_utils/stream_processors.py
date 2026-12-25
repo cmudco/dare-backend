@@ -359,6 +359,7 @@ class OpenAIStreamProcessor:
         web_search_extractor = OpenAIWebSearchExtractor()
         sandbox_calls: List[Dict] = []
         sandbox_containers = set()
+        hosted_tool_ran = False
         wrote_text = False
         thinking_gap = ""
 
@@ -386,6 +387,8 @@ class OpenAIStreamProcessor:
             # mid-turn), which never send that event.
             elif kind == "response.output_item.done":
                 item = chunk.item
+                if item.type in ("web_search_call", "code_interpreter_call"):
+                    hosted_tool_ran = True
                 if item.type == "function_call":
                     for event in _function_call_events(item):
                         yield event
@@ -410,6 +413,9 @@ class OpenAIStreamProcessor:
                 sources = web_search_extractor.get_sources()
                 if sources:
                     usage["web_search_sources"] = sources
+                if hosted_tool_ran:
+                    # A search the answer never cites leaves no sources behind.
+                    usage["hosted_tool_ran"] = True
                 if sandbox_calls:
                     usage["provider_tool_calls"] = sandbox_calls
                     usage["sandbox_fee"] = float(
@@ -809,6 +815,7 @@ class GeminiStreamProcessor:
         usage_extractor = GeminiUsageExtractor()
         web_search_extractor = GeminiWebSearchExtractor()
         url_context_results = {}
+        hosted_tool_ran = False
         wrote_text = False
         hit_token_limit = False
 
@@ -822,6 +829,8 @@ class GeminiStreamProcessor:
                         hit_token_limit = True
                     if hasattr(candidate, "content") and candidate.content:
                         for part in candidate.content.parts or []:
+                            if getattr(part, "tool_call", None):
+                                hosted_tool_ran = True
                             # Handle text parts
                             if hasattr(part, "text") and part.text:
                                 if getattr(part, "thought", False):
@@ -879,6 +888,9 @@ class GeminiStreamProcessor:
             usage["provider_tool_calls"] = _build_gemini_url_context_tool_calls(
                 list(url_context_results.values())
             )
+
+        if hosted_tool_ran:
+            usage["hosted_tool_ran"] = True
 
         # Include web search sources in usage data
         sources = web_search_extractor.get_sources()

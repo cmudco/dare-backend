@@ -37,6 +37,8 @@ class LastErrorTests(TransactionTestCase):
         request = MagicMock()
         request.requires_audio_transcription.return_value = False
         request.requires_image_generation.return_value = False
+        request.requires_mcp_tools.return_value = False
+        request.dare_tool_slugs = ()
         request.context.history_limit = self.chat.history_limit
         request.context.use_memory = False
         with patch(

@@ -219,6 +219,10 @@ with the chats already made in it.
   the default, so changing the default never overwrites a chat's own choice.
 - A conversation's `approvedTools` lists the tools the owner approved for that
   chat. Remove a name to be asked again.
+- A conversation's `manualTools` lists the provider tools the owner turned on
+  for Manual mode: `web_search`, `web_fetch`, `code_sandbox`. Manual ignores
+  `webSearchEnabled`, `webFetchEnabled` and `codeSandboxEnabled`; the other
+  modes ignore `manualTools`.
 
 ## Document reprocessing and vision model selection
 

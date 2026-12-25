@@ -22,6 +22,14 @@ class InteractionMode(models.TextChoices):
     AUTOMATED = "automated", _("Automated")
 
 
+class ProactiveHelp(models.TextChoices):
+    """How Ask DARE raises what it noticed without being asked."""
+
+    SUGGEST = "suggest", _("Suggest")
+    QUIET = "quiet", _("Quiet")
+    OFF = "off", _("Off")
+
+
 class AvatarTypeChoice(models.TextChoices):
     INITIALS = "initials", _("Initials")
     PRESET = "preset", _("Preset Avatar")

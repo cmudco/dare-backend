@@ -111,6 +111,7 @@ class SecondaryFailureReportingTests(SimpleTestCase):
                 origin="mcp",
                 arguments={},
                 raw_result={},
+                model_text="",
                 status=ToolCallStatus.COMPLETED,
                 error="",
                 round_index=1,
