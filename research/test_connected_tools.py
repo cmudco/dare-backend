@@ -6,6 +6,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
+from feature_flags.models import FeatureFlag
 from mcp.models import GatewayFetch, MCPServer, UserMCPConnection
 from mcp.services.mcp_tool_executor import MCPToolExecutorError
 from research.models import ResearchProject
@@ -30,6 +31,9 @@ class ConnectedToolTests(TestCase):
     """A project's agent sees and calls the owner's connected tools live."""
 
     def setUp(self):
+        FeatureFlag.objects.update_or_create(
+            key="enable_research", defaults={"default_enabled": True}
+        )
         self.user = User.objects.create_user(
             email="owner@example.com",
             password="pw",
@@ -62,6 +66,17 @@ class ConnectedToolTests(TestCase):
     def tool_names(self, project=None):
         response = self.rpc("tools/list", project=project)
         return {tool["name"] for tool in response.json()["result"]["tools"]}
+
+    def test_only_people_with_research_mode_reach_the_gateway(self):
+        self.assertEqual(self.rpc("tools/list", project=self.project).status_code, 200)
+
+        FeatureFlag.objects.filter(key="enable_research").update(default_enabled=False)
+        self.assertEqual(self.rpc("tools/list").status_code, 403)
+
+        FeatureFlag.objects.filter(key="enable_research").update(default_enabled=True)
+        self.user.platform_role = RoleChoice.USER
+        self.user.save()
+        self.assertEqual(self.rpc("tools/list").status_code, 403)
 
     def test_an_enabled_connection_is_listed_for_its_project_only(self):
         self.assertIn("scite__search", self.tool_names(self.project))
