@@ -1,11 +1,15 @@
 """Long Socratic interviews retain early answers in both prompt modes."""
 
 from types import SimpleNamespace
-from unittest import mock
 
 from asgiref.sync import async_to_sync
 from django.template.loader import render_to_string
-from django.test import SimpleTestCase, TestCase, TransactionTestCase
+from django.test import (
+    SimpleTestCase,
+    TestCase,
+    TransactionTestCase,
+    override_settings,
+)
 from rest_framework.test import APIClient
 
 from conversations.constants import SenderType
@@ -133,24 +137,16 @@ class LongInterviewTests(TransactionTestCase):
         self.assertEqual(windowed.count("Tracked message"), 10)
 
 
-DARE_URL = "https://dare.example.test"
-SOCRATIC_URL = "https://socratic.example.test"
-
-
-@mock.patch.multiple(
-    "users.utils",
-    DARE_FRONTEND_URL=DARE_URL,
-    SOCRATIC_BOTS_FRONTEND_URL=SOCRATIC_URL,
-)
+@override_settings(DARE_INTERNAL_KEY="internal")
 class StoredHistoryPolicyTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(email="stored@example.test", password="t")
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 
-    def create_conversation(self, origin):
+    def create_conversation(self, **headers):
         response = self.client.post(
-            "/api/conversations/", {"title": "Chat"}, format="json", HTTP_ORIGIN=origin
+            "/api/conversations/", {"title": "Chat"}, format="json", **headers
         )
         self.assertEqual(response.status_code, 201, response.data)
         return Conversation.active_objects.get(
@@ -158,12 +154,12 @@ class StoredHistoryPolicyTests(TestCase):
         )
 
     def test_socratic_conversations_record_full_history(self):
-        conversation = self.create_conversation(SOCRATIC_URL)
+        conversation = self.create_conversation(HTTP_X_INTERNAL_KEY="internal")
         self.assertEqual(conversation.source, AuthSourceChoice.SOCRATIC_BOTS)
         self.assertEqual(conversation.history_limit, 0)
 
     def test_dare_conversations_keep_the_default_limit(self):
-        conversation = self.create_conversation(DARE_URL)
+        conversation = self.create_conversation()
         self.assertEqual(conversation.history_limit, 20)
 
     def test_export_labels_full_history(self):
