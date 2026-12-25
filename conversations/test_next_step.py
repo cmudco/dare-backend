@@ -22,6 +22,14 @@ class NextStepTests(SimpleTestCase):
             ),
             # Misspelt closing tag.
             ("Done.\n<dare-next-step>Get posts</dare-next>", "Done.", "Get posts"),
+            # Set in bold or as code.
+            ("Done.\n**<dare-next-step>Go</dare-next-step>**", "Done.", "Go"),
+            ("Done.\n`<dare-next-step>Go</dare-next-step>`", "Done.", "Go"),
+            (
+                "Done.\n<dare-next-step>Swap </div> for </p></dare-next-step>",
+                "Done.",
+                "Swap </div> for </p>",
+            ),
             # Cut off by the token limit: half a step is no step.
             ("Done.\n<dare-next-step>Get po", "Done.", None),
             # Written before a tool round: that step has been taken since.
@@ -41,7 +49,7 @@ class NextStepTests(SimpleTestCase):
                 self.assertEqual(take_next_step(text), (shown, step))
 
     def test_no_part_of_the_marker_shows_while_it_streams(self):
-        reply = "Found 3. a < b\n\n<dare-next-step>Get posts</dare-next-step>"
+        reply = "Found 3. a < b\n\n<dare-next-step>\nGet posts\n</dare-next-step>"
         seen = {shown_while_streaming(reply[:end]) for end in range(len(reply) + 1)}
-        self.assertFalse([text for text in seen if "dare" in text])
+        self.assertFalse([text for text in seen if "dare" in text or "Get" in text])
         self.assertIn("Found 3. a < b", seen)

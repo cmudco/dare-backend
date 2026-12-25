@@ -59,7 +59,6 @@ from conversations.services.interaction_policy import (
     ChatToolPolicy,
     can_ask,
     hold_manual_tools,
-    next_action,
     settle_open_calls,
 )
 from conversations.services.message_helpers import (  # Database helpers; Learning progress helpers; Billing helpers; Finalization helpers; Regeneration helpers
@@ -77,7 +76,11 @@ from conversations.services.message_helpers import (  # Database helpers; Learni
     should_generate_title,
 )
 from conversations.services.message_validation_service import MessageValidationService
-from conversations.services.next_step import shown_while_streaming, take_next_step
+from conversations.services.next_step import (
+    next_action,
+    shown_while_streaming,
+    take_next_step,
+)
 from conversations.services.source_groups import SOURCE_KEYS, add_group_files
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
@@ -606,6 +609,14 @@ class MessageCoordinator:
         ``new_text`` replaces the user message's text. It is saved only once
         nothing can refuse the turn, so a refused edit changes nothing.
         """
+        # Two turns on one reply would take each other's calls and text. It can be
+        # open for long: a call may wait half an hour for the user.
+        if reply and await generation_registry.live_ids(
+            self.conversation.id, [reply.id]
+        ):
+            await self.send_error(ErrorCode.REPLY_RUNNING, ErrorMessage.REPLY_RUNNING)
+            return None
+
         # Without an explicit override the reply's recorded model answers. For
         # LITELLM messages the previous dispatch is reconstructed from
         # `litellm_key` + `litellm_model_name`.

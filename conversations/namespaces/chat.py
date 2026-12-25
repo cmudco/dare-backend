@@ -652,7 +652,6 @@ class ChatNamespace(socketio.AsyncNamespace):
             )
         except ToolApprovalClosed:
             return {'error': _('This step is no longer waiting for your answer.')}
-        await conversation.arefresh_from_db(fields=['approved_tools', 'manual_tools'])
         await self._create_send_callback(sid, conversation.conversation_id)(
             {
                 'type': 'tool_approvals_answered',

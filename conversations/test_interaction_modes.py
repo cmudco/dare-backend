@@ -1,5 +1,6 @@
 import asyncio
 import json
+import secrets
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -7,6 +8,7 @@ from asgiref.sync import sync_to_async
 from django.test import TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
+from conversations.api.serializers import ConversationSerializer
 from conversations.constants import (
     SEARCH_TOOL_RESULTS,
     NextActionKind,
@@ -56,8 +58,9 @@ HELD_SEARCH = {ProviderTool.WEB_SEARCH: HeldTool({"type": "web_search"})}
 class _OneToolThenAnswer:
     """Calls the tool while it may, then answers."""
 
-    def __init__(self, rounds=1):
+    def __init__(self, rounds=1, call_id="call-{}"):
         self.rounds = rounds
+        self.call_id = call_id
         self.seen = []
 
     async def prepare_chat(self, request, messages=None):
@@ -73,11 +76,51 @@ class _OneToolThenAnswer:
         self.seen.append(list(messages))
         if allow_tool_calls and len(self.seen) <= self.rounds:
             call = ToolCallRequest(
-                id=f"call-{len(self.seen)}", name=TOOL, arguments='{"text": "hi"}'
+                id=self.call_id.format(len(self.seen)),
+                name=TOOL,
+                arguments='{"text": "hi"}',
             )
             yield LLMStreamEvent.tool_call_ready(call)
             return
         yield LLMStreamEvent.text_delta("Done.")
+
+
+class _Scripted(_OneToolThenAnswer):
+    """Makes these calls round by round while it may, then answers. The id of a
+    call is c, its round and its place in it: c10 is the first call of round 1."""
+
+    def __init__(self, *script, held_tools=None):
+        super().__init__()
+        self.script = script
+        self.held_tools = held_tools or {}
+
+    async def prepare_chat(self, request, messages=None):
+        prepared = await super().prepare_chat(request, messages)
+        prepared.held_tools = self.held_tools
+        prepared.tools = [
+            {"type": "function", "function": {"name": name}}
+            for names in self.script
+            for name in names
+        ]
+        return prepared
+
+    async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
+        self.seen.append(list(messages))
+        self.may_call = allow_tool_calls
+        number = len(self.seen)
+        if not allow_tool_calls or number > len(self.script):
+            yield LLMStreamEvent.text_delta("Done.")
+            return
+        for place, name in enumerate(self.script[number - 1]):
+            yield LLMStreamEvent.tool_call_ready(
+                ToolCallRequest(
+                    id=f"c{number}{place}", name=name, arguments='{"query": "x"}'
+                )
+            )
+
+
+def _asks_for_web_search():
+    return _Scripted(["use_web_search"], held_tools=HELD_SEARCH)
 
 
 @override_settings(
@@ -150,6 +193,15 @@ class InteractionModeTests(TransactionTestCase):
             conversation or self.chat,
             self.reply.id,
             {call_id: {"decision": decision, **changes}},
+        )
+
+    async def approve_card(self, *call_ids):
+        await self.wait_for_card()
+        self.card_shown.clear()
+        await sync_to_async(answer_tool_approvals)(
+            self.chat,
+            self.reply.id,
+            {each: {"decision": ToolApprovalDecision.APPROVE} for each in call_ids},
         )
 
     async def stop(self, turn):
@@ -331,102 +383,58 @@ class InteractionModeTests(TransactionTestCase):
         await turn
         self.run_tool.assert_awaited_once()
 
-    def asks_for_web_search(self, then=None):
-        """Asks for web search, held back, then answers or makes one more call."""
-
-        class Asks(_OneToolThenAnswer):
-            async def prepare_chat(self, request, messages=None):
-                prepared = await super().prepare_chat(request, messages)
-                prepared.held_tools = HELD_SEARCH
-                return prepared
-
-            async def stream_round(self, prepared, messages, tools, **kwargs):
-                self.seen.append(list(messages))
-                self.open = kwargs["allow_tool_calls"]
-                calls = [("use_web_search", '{"query": "x"}'), (then, '{"text": "x"}')]
-                name, arguments = calls[len(self.seen) - 1] if self.open else (None, "")
-                if name:
-                    call = ToolCallRequest(
-                        id=f"call-{len(self.seen)}", name=name, arguments=arguments
-                    )
-                    yield LLMStreamEvent.tool_call_ready(call)
-                else:
-                    yield LLMStreamEvent.text_delta("Done.")
-
-        return Asks()
-
     async def test_an_approved_request_releases_the_tool_in_the_same_reply(self):
         await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
-        turn = await self.start(self.asks_for_web_search())
+        turn = await self.start(_asks_for_web_search())
         await self.wait_for_card()
-        await self.answer(ToolApprovalDecision.APPROVE)
+        await self.answer(ToolApprovalDecision.APPROVE, call_id="c10")
         await turn
 
         # Asking is not the reply's one action: the model may still use the tool.
-        self.assertTrue(self.llm.open)
-        self.assertEqual(released_tools(self.llm.seen[-1]), [ProviderTool.WEB_SEARCH])
+        self.assertTrue(self.llm.may_call)
+        self.assertEqual(
+            released_tools(self.llm.seen[-1]),
+            {ProviderTool.WEB_SEARCH: {"type": "web_search"}},
+        )
         await self.chat.arefresh_from_db()
         self.assertEqual(self.chat.manual_tools, [])
 
     async def test_a_skipped_request_releases_nothing(self):
         await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
-        turn = await self.start(self.asks_for_web_search())
+        turn = await self.start(_asks_for_web_search())
         await self.wait_for_card()
-        await self.answer(ToolApprovalDecision.SKIP)
+        await self.answer(ToolApprovalDecision.SKIP, call_id="c10")
         await turn
-        self.assertEqual(released_tools(self.llm.seen[-1]), [])
+        self.assertEqual(released_tools(self.llm.seen[-1]), {})
 
     async def test_always_approving_a_request_turns_the_tool_on_for_the_chat(self):
         await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
-        turn = await self.start(self.asks_for_web_search())
+        turn = await self.start(_asks_for_web_search())
         await self.wait_for_card()
-        await self.answer(ToolApprovalDecision.APPROVE_IN_CHAT)
+        await self.answer(ToolApprovalDecision.APPROVE_IN_CHAT, call_id="c10")
         await turn
         await self.chat.arefresh_from_db()
         self.assertEqual(self.chat.manual_tools, [ProviderTool.WEB_SEARCH])
         self.assertEqual(self.chat.approved_tools, [])
 
     async def test_a_tool_is_asked_for_and_released_once_in_a_reply(self):
-        class AsksAgain(_OneToolThenAnswer):
-            async def prepare_chat(self, request, messages=None):
-                prepared = await super().prepare_chat(request, messages)
-                prepared.held_tools = HELD_SEARCH
-                return prepared
-
-            async def stream_round(self, prepared, messages, tools, **_):
-                self.seen.append(list(messages))
-                # Twice at once, then again, then a tool this turn never held.
-                asks = [
-                    ("use_web_search", "use_web_search"),
-                    ("use_web_search",),
-                    ("use_code_sandbox",),
-                ]
-                for name in asks[len(self.seen) - 1 :][:1]:
-                    for position, each in enumerate(name):
-                        yield LLMStreamEvent.tool_call_ready(
-                            ToolCallRequest(
-                                id=f"c{len(self.seen)}{position}",
-                                name=each,
-                                arguments="{}",
-                            )
-                        )
-                if len(self.seen) > len(asks):
-                    yield LLMStreamEvent.text_delta("Done.")
-
         await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
-        turn = await self.start(AsksAgain())
-        await self.wait_for_card()
-        await sync_to_async(answer_tool_approvals)(
-            self.chat,
-            self.reply.id,
-            {
-                call: {"decision": ToolApprovalDecision.APPROVE}
-                for call in ("c10", "c11")
-            },
+        turn = await self.start(
+            _Scripted(
+                ["use_web_search", "use_web_search"],
+                ["use_web_search"],
+                # This turn never held it.
+                ["use_code_sandbox"],
+                held_tools=HELD_SEARCH,
+            )
         )
+        await self.approve_card("c10", "c11")
         await turn
 
-        self.assertEqual(released_tools(self.llm.seen[-1]), [ProviderTool.WEB_SEARCH])
+        self.assertEqual(
+            released_tools(self.llm.seen[-1]),
+            {ProviderTool.WEB_SEARCH: {"type": "web_search"}},
+        )
         told = {
             m["tool_call_id"]: m["content"]
             for m in self.llm.seen[-1]
@@ -438,86 +446,70 @@ class InteractionModeTests(TransactionTestCase):
         self.assertEqual(len(shown), 2)
 
     async def test_manual_counts_actions_across_the_rounds_of_a_reply(self):
-        class CallsTwice(_OneToolThenAnswer):
-            async def prepare_chat(self, request, messages=None):
-                prepared = await super().prepare_chat(request, messages)
-                prepared.held_tools = HELD_SEARCH
-                return prepared
-
-            async def stream_round(self, prepared, messages, tools, **_):
-                self.seen.append(list(messages))
-                names = [("use_web_search", TOOL), (TOOL,)][len(self.seen) - 1 : 2]
-                for index, name in enumerate(names[0] if len(self.seen) < 3 else ()):
-                    yield LLMStreamEvent.tool_call_ready(
-                        ToolCallRequest(
-                            id=f"c{len(self.seen)}{index}", name=name, arguments="{}"
-                        )
-                    )
-                if len(self.seen) > 2:
-                    yield LLMStreamEvent.text_delta("Done.")
-
         await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
-        turn = await self.start(CallsTwice())
-        await self.wait_for_card()
-        await sync_to_async(answer_tool_approvals)(
-            self.chat,
-            self.reply.id,
-            {
-                call: {"decision": ToolApprovalDecision.APPROVE}
-                for call in ("c10", "c11")
-            },
+        turn = await self.start(
+            _Scripted(["use_web_search", TOOL], [TOOL], held_tools=HELD_SEARCH)
         )
+        await self.approve_card("c10", "c11")
         await turn
         self.run_tool.assert_awaited_once()
         refused = await MessageToolCall.objects.aget(tool_call_id="c20")
         self.assertEqual(refused.error, str(ToolRefusal.NEXT_STEP.label))
 
     async def test_manual_does_not_count_a_services_setup_tools(self):
-        class FindThenPost(_OneToolThenAnswer):
-            async def prepare_chat(self, request, messages=None):
-                prepared = await super().prepare_chat(request, messages)
-                prepared.tools = [
-                    {"type": "function", "function": {"name": name}}
-                    for name in ("slack__find_tools", TOOL)
-                ]
-                return prepared
-
-            async def stream_round(self, prepared, messages, tools, **options):
-                self.seen.append(list(messages))
-                self.tools_open = options.get("allow_tool_calls", True)
-                calls = ["slack__find_tools", TOOL]
-                if len(self.seen) <= len(calls):
-                    yield LLMStreamEvent.tool_call_ready(
-                        ToolCallRequest(
-                            id=f"c{len(self.seen)}",
-                            name=calls[len(self.seen) - 1],
-                            arguments="{}",
-                        )
-                    )
-                else:
-                    yield LLMStreamEvent.text_delta("Done.")
-
         await MCPServer.all_objects.acreate(
             name="Slack", slug="slack", command="", setup_tools=["find_tools"]
         )
         await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
-        turn = await self.start(FindThenPost())
-        for call in ("c1", "c2"):
-            # Setup still asks: only the count of actions leaves it out.
-            await self.wait_for_card()
-            self.card_shown.clear()
-            await sync_to_async(answer_tool_approvals)(
-                self.chat,
-                self.reply.id,
-                {call: {"decision": ToolApprovalDecision.APPROVE}},
-            )
+        turn = await self.start(_Scripted(["slack__find_tools"], [TOOL], [TOOL]))
+        # Setup still asks: only the count of actions leaves it out.
+        await self.approve_card("c10")
+        await self.approve_card("c20")
         await turn
         self.assertEqual(self.run_tool.await_count, 2)
-        self.assertEqual(len(self.llm.seen), 3)
         self.assertIn(
             "only prepare: slack__find_tools.", str(self.llm.seen[0][0]["content"])
         )
-        self.assertFalse(self.llm.tools_open)
+        self.assertFalse(self.llm.may_call)
+
+    async def test_no_note_comes_between_our_results_and_claudes_waiting_call(self):
+        class SearchesBeside(_Scripted):
+            async def stream_round(self, *args, **kwargs):
+                if not self.seen:
+                    yield LLMStreamEvent.usage_frame(
+                        {"stop_reason": "tool_use", "waiting_server_calls": [{}]}
+                    )
+                async for event in super().stream_round(*args, **kwargs):
+                    yield event
+
+        await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
+        turn = await self.start(SearchesBeside([TOOL], [TOOL]))
+        await self.approve_card("c10")
+        await turn
+        # Together they are the reply's one action, so ours ran and nothing follows.
+        self.run_tool.assert_awaited_once()
+        self.assertEqual(self.llm.seen[-1][-1]["role"], "tool")
+        self.assertFalse(self.llm.may_call)
+
+    async def test_a_gateways_long_call_id_can_be_approved(self):
+        call_id = f"call_1__thought__{secrets.token_urlsafe(6000)}"
+        await sync_to_async(self.set_mode)(chat=InteractionMode.AUGMENTED)
+        turn = await self.start(_OneToolThenAnswer(call_id=call_id))
+        await self.approve_card(call_id)
+        await turn
+        self.assertEqual((await self.row()).status, ToolCallStatus.COMPLETED)
+
+    async def test_a_panel_in_manual_says_which_tools_are_off(self):
+        policy = EnsembleToolPolicy(self.chat, self.user)
+        await sync_to_async(self.set_mode)(chat=InteractionMode.AUGMENTED)
+        self.assertIsNone(await policy.opening_note([]))
+        await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
+        await Conversation.active_objects.filter(pk=self.chat.pk).aupdate(
+            manual_tools=[ProviderTool.WEB_SEARCH]
+        )
+        note = await policy.opening_note([])
+        self.assertIn(ProviderTool.WEB_FETCH.label, note)
+        self.assertNotIn(ProviderTool.WEB_SEARCH.label, note)
 
     async def finished_turn(self, **outcome):
         """What the user gets when the model's reply ends with ``outcome``."""
@@ -665,27 +657,9 @@ class InteractionModeTests(TransactionTestCase):
         self.assertIn(MANUAL_STEP_NOTE, self.llm.seen[-1][-1]["content"])
 
     async def test_manual_does_not_count_a_look_at_saved_results(self):
-        class LookThenCall(_OneToolThenAnswer):
-            async def stream_round(self, prepared, messages, tools, **kwargs):
-                if not self.seen:
-                    self.seen.append(list(messages))
-                    yield LLMStreamEvent.tool_call_ready(
-                        ToolCallRequest(
-                            id="look",
-                            name=SEARCH_TOOL_RESULTS,
-                            arguments='{"query": "endpoint"}',
-                        )
-                    )
-                    return
-                async for event in super().stream_round(
-                    prepared, messages, tools, **kwargs
-                ):
-                    yield event
-
         await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
-        turn = await self.start(LookThenCall(rounds=4))
-        await self.wait_for_card()
-        await self.answer(ToolApprovalDecision.APPROVE, call_id="call-2")
+        turn = await self.start(_Scripted([SEARCH_TOOL_RESULTS], [TOOL], [TOOL]))
+        await self.approve_card("c20")
         await turn
 
         self.run_tool.assert_awaited_once()
@@ -760,7 +734,7 @@ class InteractionModeTests(TransactionTestCase):
         for on, asks in ((True, False), (False, True)):
             with self.subTest(web_search_on=on):
                 await MessageToolCall.objects.all().adelete()
-                llm = self.asks_for_web_search()
+                llm = _asks_for_web_search()
                 stream = llm.stream_round
 
                 async def leave_first(*args, stream=stream, on=on, **kwargs):
@@ -775,7 +749,7 @@ class InteractionModeTests(TransactionTestCase):
                 turn = await self.start(llm)
                 if asks:
                     await self.wait_for_card()
-                    await self.answer(ToolApprovalDecision.SKIP)
+                    await self.answer(ToolApprovalDecision.SKIP, call_id="c10")
                 await turn
                 self.assertEqual(self.card_shown.is_set(), asks)
 
@@ -925,8 +899,12 @@ class InteractionModeTests(TransactionTestCase):
         unknown = client.patch(url, {"manualTools": ["shell"]}, format="json")
         self.assertEqual(unknown.status_code, 400)
 
-        client.force_authenticate(
-            User.objects.create_user(email="o@example.test", password="test-only")
-        )
+        other = User.objects.create_user(email="o@example.test", password="test-only")
+        shown = ConversationSerializer(
+            self.chat, context={"request": SimpleNamespace(user=other)}
+        ).data
+        self.assertNotIn("approved_tools", shown)
+
+        client.force_authenticate(other)
         foreign = client.patch(url, {"interactionMode": "automated"}, format="json")
         self.assertEqual(foreign.status_code, 404)

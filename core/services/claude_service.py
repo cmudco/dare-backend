@@ -11,7 +11,6 @@ from typing import AsyncGenerator, Dict, List, Optional, Tuple
 
 from anthropic import AsyncAnthropic
 
-from conversations.constants import ProviderTool
 from conversations.models import LLM
 from core.helpers import provider_clients
 from core.services.code_sandbox import (
@@ -20,6 +19,7 @@ from core.services.code_sandbox import (
     SANDBOX_TOOL_NAME,
     AnthropicSandboxFiles,
     attach_container_uploads,
+    newest_user_turn,
     sandbox_marker,
 )
 from core.services.dtos.stream_event_dto import LLMStreamEvent
@@ -49,7 +49,7 @@ TOOL_RELEASE_MODELS = (
     "claude-sonnet-5-6",
     "claude-haiku-5-5",
 )
-TOOL_RELEASE_BETA = "mid-conversation-tool-changes-2026-07-01"
+TOOL_RELEASE_BETA = "inline-tools-2026-09-15"
 
 
 class ClaudeService:
@@ -72,11 +72,18 @@ class ClaudeService:
         self.model = provider_clients.claude_model(llm.identifier, api_key)
         self.is_reasoning = llm.is_reasoning
         self.capabilities = ModelCapabilities.from_llm(llm)
-        # These models can be given a tool in the middle of a turn.
-        self.takes_tool_releases = llm.identifier.startswith(TOOL_RELEASE_MODELS)
+        # These models can be given a tool in the middle of a turn, but not on Vertex.
+        self.takes_tool_releases = not on_vertex and llm.identifier.startswith(
+            TOOL_RELEASE_MODELS
+        )
         # One service runs every round of a turn; later rounds (tool results,
         # a paused turn) continue in the container that already holds the files.
         self._sandbox_container_id: Optional[str] = None
+        # Calls of Claude's own tools that run at the start of the next round.
+        self._waiting_server_calls: List[Dict] = []
+        # The files and the turn they were put on. Later rounds put them there
+        # again, because Claude's thinking is bound to everything before it.
+        self._sandbox_uploads: Optional[Tuple[List[str], int]] = None
 
     @property
     def client(self) -> AsyncAnthropic:
@@ -128,7 +135,7 @@ class ClaudeService:
         """
         try:
             # Step 1: Prepare messages with vision if needed
-            prepared_messages = self._prepare_messages(messages, images)
+            prepared_messages = self.attach_images(messages, images)
 
             # Step 2: Create streaming response
             sandbox = self._open_sandbox_marker(prepared_messages, tools)
@@ -144,9 +151,15 @@ class ClaudeService:
 
             # Step 3: Process and yield stream events
             resolved_effort = self.capabilities.resolve_effort(effort)
-            async for event in ClaudeStreamProcessor.process_stream(stream):
+            async for event in ClaudeStreamProcessor.process_stream(
+                stream, self._waiting_server_calls
+            ):
                 if event.usage is not None:
                     usage = dict(event.usage)
+                    if usage.get("stop_reason"):
+                        self._waiting_server_calls = usage.get(
+                            "waiting_server_calls", []
+                        )
                     usage["request_max_tokens"] = max_tokens
                     if resolved_effort:
                         usage["effort"] = resolved_effort
@@ -284,7 +297,7 @@ class ClaudeService:
 
     # ==================== Private Methods ====================
 
-    def _prepare_messages(
+    def attach_images(
         self, messages: List[Dict], images: Optional[List[Dict]]
     ) -> List[Dict]:
         """
@@ -324,6 +337,7 @@ class ClaudeService:
             Claude message stream
         """
         marker = sandbox_marker(tools)
+        sandbox = self._open_sandbox_marker(messages, tools)
         call_params = self._build_stream_params(
             messages,
             max_tokens,
@@ -332,11 +346,11 @@ class ClaudeService:
             [tool for tool in tools or [] if tool is not marker],
         )
         if marker:
-            code_execution = dict(ANTHROPIC_CODE_EXECUTION_TOOL)
-            if marker.get("defer_loading"):
-                code_execution["defer_loading"] = True
-            call_params["tools"] = [*call_params.get("tools", []), code_execution]
-        if sandbox := self._open_sandbox_marker(messages, tools):
+            call_params["tools"] = [
+                *call_params.get("tools", []),
+                ANTHROPIC_CODE_EXECUTION_TOOL,
+            ]
+        if sandbox:
             await self._open_sandbox(call_params, sandbox)
             self._move_untyped_fields_to_extra_body(call_params)
         if call_params.get("tools") and not allow_tool_calls:
@@ -350,22 +364,24 @@ class ClaudeService:
     def _open_sandbox_marker(
         messages: List[Dict], tools: Optional[List[Dict]]
     ) -> Optional[Dict]:
-        """DARE's sandbox marker, unless the sandbox is still held back."""
-        marker = sandbox_marker(tools)
-        held = marker is not None and marker.get("defer_loading")
-        if held and ProviderTool.CODE_SANDBOX not in released_tools(messages):
-            return None
-        return marker
+        """DARE's sandbox marker, on from the start or released since."""
+        return sandbox_marker(tools) or sandbox_marker(
+            list(released_tools(messages).values())
+        )
 
     async def _open_sandbox(self, params: Dict, sandbox: Dict) -> None:
         """Give code execution its container, holding the files."""
         if self._sandbox_container_id:
             params["container"] = self._sandbox_container_id
-            return
-        file_ids = await AnthropicSandboxFiles(
-            self.client, self.api_key
-        ).provider_file_ids(sandbox["dare_file_ids"], sandbox["dare_owner_ids"])
-        attach_container_uploads(params["messages"], file_ids)
+        else:
+            file_ids = await AnthropicSandboxFiles(
+                self.client, self.api_key
+            ).provider_file_ids(sandbox["dare_file_ids"], sandbox["dare_owner_ids"])
+            turn = newest_user_turn(params["messages"])
+            if file_ids and turn is not None:
+                self._sandbox_uploads = (file_ids, turn)
+        if self._sandbox_uploads:
+            attach_container_uploads(params["messages"], *self._sandbox_uploads)
 
     async def _collect_sandbox_outputs(
         self, usage: Dict, sandbox: Dict, new_container: bool
@@ -435,9 +451,10 @@ class ClaudeService:
             claude_tools = self._convert_tools_to_claude_format(tools)
             params["tools"] = claude_tools
             betas = []
-            if ClaudeWebFetchTools.has_web_fetch(claude_tools):
+            released = list(released_tools(messages).values())
+            if ClaudeWebFetchTools.has_web_fetch([*claude_tools, *released]):
                 betas.append(ClaudeWebFetchTools.BETA_HEADER)
-            if any(tool.get("defer_loading") for tool in tools):
+            if released:
                 betas.append(TOOL_RELEASE_BETA)
             if betas:
                 params["extra_headers"] = {"anthropic-beta": ",".join(betas)}

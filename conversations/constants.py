@@ -114,6 +114,14 @@ class ToolCallStatus(models.TextChoices):
     CANCELLED = "cancelled", "Cancelled"
 
 
+# A call in one of these has no result yet.
+OPEN_TOOL_CALLS = (
+    ToolCallStatus.AWAITING_CONFIRMATION,
+    ToolCallStatus.PENDING,
+    ToolCallStatus.EXECUTING,
+)
+
+
 class ToolApprovalDecision(models.TextChoices):
     """The user's answer to a tool call that waits for them."""
 
@@ -159,7 +167,7 @@ class NextActionKind(models.TextChoices):
     CARRY_ON = "carry_on", "Carry on after the tool limit"
 
 
-# Longest next step shown on a reply; the model is asked for a dozen words.
+# Longest next step shown on a reply; the model is asked for 15 words.
 MAX_NEXT_STEP_CHARS = 300
 
 # Default message sender names
@@ -214,6 +222,7 @@ class ErrorCode:
     INVALID_CONVERSATION = "invalid_conversation"
     INVALID_MESSAGE = "invalid_message"
     INVALID_EDIT = "invalid_edit"
+    REPLY_RUNNING = "reply_running"
     NO_USER_MESSAGE = "no_user_message"
 
     # Billing/Credit errors
@@ -249,6 +258,7 @@ class ErrorMessage:
     # Conversation/Message errors
     INVALID_CONVERSATION = "Invalid conversation_id"
     INVALID_MESSAGE = "AI message not found"
+    REPLY_RUNNING = "This answer is still being written. Stop it first."
     INVALID_EDIT = "Only your latest message can be edited. Reload the chat to see it."
     NO_USER_MESSAGE = "No preceding user message found"
 

@@ -49,10 +49,10 @@ These keys skip conversion so they are not mangled:
 Socket.IO events do **not** go through DRF's renderer pipeline. The backend camelizes payloads itself before emitting:
 
 ```python
-from djangorestframework_camel_case.util import camelize
+from common.casing import camelize_payload
 
 # Before emitting any Socket.IO event:
-data = camelize(data)
+data = camelize_payload(data)
 await sio.emit('event_name', data, room=room)
 ```
 
@@ -71,6 +71,6 @@ await sio.emit('event_name', data, room=room)
 
 2. **Nested serializers.** Conversion is recursive, so nested objects are converted too.
 
-3. **Socket.IO payloads.** Call `camelize_payload()` from `common/casing.py`, because Socket.IO bypasses DRF renderers and a bare `camelize()` ignores the settings above. `WebSocketResponseService` and the workflow `EventEmitter` do this.
+3. **Socket.IO payloads.** Call `camelize_payload()` from `common/casing.py`, because Socket.IO bypasses DRF renderers and a bare `camelize()` ignores the settings above. `ToolEventEmitter` does this.
 
 4. **File upload fields.** `multipart/form-data` requests use `MultiPartParser`, not `CamelCaseJSONParser`, so form field names are not converted. Use snake_case for them.

@@ -24,11 +24,10 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple, Union
 from channels.db import database_sync_to_async
 
 from conversations.constants import (
-    MAX_NEXT_STEP_CHARS,
+    OPEN_TOOL_CALLS,
     SEARCH_TOOL_RESULTS,
     TOOL_APPROVAL_POLL_SECONDS,
     TOOL_APPROVAL_TIMEOUT_SECONDS,
-    NextActionKind,
     ProviderTool,
     ToolCallOrigin,
     ToolCallStatus,
@@ -39,6 +38,7 @@ from core.services.tool_loop.events import ToolEventEmitter
 from core.services.tool_loop.policy import (
     STOPPED_WHILE_RUNNING,
     ProposedCall,
+    ToolLoopPolicy,
     ToolRefusal,
 )
 from mcp.models import MCPServer
@@ -66,6 +66,11 @@ MANUAL_OPENING_NOTE = (
 MANUAL_SETUP_NOTE = (
     "These tools only prepare: {tools}. After one of them, go on in this same reply "
     "to the call that does the work, unless its result is what the user asked for."
+)
+MANUAL_TOOLS_OFF_NOTE = (
+    "These are switched off for this chat: {tools}. If the request needs one, say so "
+    "in one sentence, and that the user can switch it on in the chat settings (the "
+    "gear icon). Otherwise do not mention them."
 )
 NEXT_STEP_IN_TEXT_NOTE = (
     "If more is needed, end by saying what the next step would be and let the user "
@@ -157,12 +162,6 @@ def hold_manual_tools(
     return allowed
 
 
-def next_action(step: str, rounds_capped: bool) -> Dict[str, str]:
-    """The button a finished reply gets for the step the model named."""
-    kind = NextActionKind.CARRY_ON if rounds_capped else NextActionKind.NEXT_STEP
-    return {"kind": kind, "step": step[:MAX_NEXT_STEP_CHARS]}
-
-
 def assistant_mode(user, conversation_id: Optional[str]) -> str:
     """Ask DARE follows the user's open chat when that chat has its own mode."""
     override = (
@@ -183,7 +182,7 @@ def can_ask(user, platform: Optional[str]) -> bool:
     return user is not None and platform == AuthSourceChoice.DARE
 
 
-class _ModePolicy:
+class _ModePolicy(ToolLoopPolicy):
     """The rules every turn in a DARE chat shares, whoever answers it."""
 
     # How a Manual reply names the step the user may take next.
@@ -215,12 +214,6 @@ class _ModePolicy:
         if not _took_action(called, hosted_tool_ran, rules):
             return None
         return f"{MANUAL_STEP_NOTE}\n\n{self.next_step_note}"
-
-    async def limit_note(self) -> Optional[str]:
-        return None
-
-    async def ask(self, calls: List[ProposedCall], emitter: ToolEventEmitter) -> None:
-        return None
 
 
 def _took_action(
@@ -347,6 +340,20 @@ class EnsembleToolPolicy(_ModePolicy):
     """A panel or council: several models run at once, so none may stop to ask,
     and a change let through would happen once per model."""
 
+    async def opening_note(self, tools: List[Dict[str, Any]]) -> Optional[str]:
+        rules = await self._rules()
+        off = [t.label for t in ProviderTool if t not in rules.provider_tools]
+        # An assessment's instructor decides which tools exist at all.
+        if (
+            rules.mode != InteractionMode.MANUAL
+            or not off
+            or self._conversation.assessment_id
+        ):
+            return await super().opening_note(tools)
+        notes = [await super().opening_note(tools)]
+        notes.append(MANUAL_TOOLS_OFF_NOTE.format(tools=", ".join(off)))
+        return "\n\n".join(note for note in notes if note)
+
     async def review(self, call: ProposedCall) -> Union[ProposedCall, ToolRefusal]:
         if _is_next_step(call, await self._rules()):
             return ToolRefusal.NEXT_STEP
@@ -362,11 +369,7 @@ def settle_open_calls(message_ids: Iterable[int]) -> List[MessageToolCall]:
     calls = list(
         MessageToolCall.objects.filter(
             message_id__in=message_ids,
-            status__in=(
-                ToolCallStatus.AWAITING_CONFIRMATION,
-                ToolCallStatus.PENDING,
-                ToolCallStatus.EXECUTING,
-            ),
+            status__in=OPEN_TOOL_CALLS,
         )
     )
     for call in calls:

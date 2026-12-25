@@ -51,7 +51,9 @@ ANTHROPIC_CODE_EXECUTION_TOOL = {
     "type": "code_execution_20260521",
     "name": "code_execution",
 }
+# What Claude calls: Python directly, a shell command or a file edit.
 ANTHROPIC_CODE_EXECUTION_SUBTOOLS = (
+    "code_execution",
     "bash_code_execution",
     "text_editor_code_execution",
 )
@@ -392,21 +394,31 @@ class AnthropicSandboxFiles(SandboxFiles):
         return downloaded
 
 
-def attach_container_uploads(messages: List[Dict], file_ids: List[str]) -> None:
-    """Put the uploaded files on the latest user turn (Anthropic).
-
-    A fresh container only loads uploads from the newest user turn; earlier
-    turns' uploads are assumed to be in a container already.
-    """
+def newest_user_turn(messages: List[Dict]) -> Optional[int]:
+    """Where the user turn after the model's last one starts, if there is one."""
     last_assistant = max(
         (i for i, message in enumerate(messages) if message.get("role") == "assistant"),
         default=-1,
     )
-    turn = next(
-        (m for m in messages[last_assistant + 1 :] if m.get("role") == "user"), None
+    return next(
+        (
+            index
+            for index in range(last_assistant + 1, len(messages))
+            if messages[index].get("role") == "user"
+        ),
+        None,
     )
-    if not file_ids or turn is None:
-        return
+
+
+def attach_container_uploads(
+    messages: List[Dict], file_ids: List[str], index: int
+) -> None:
+    """Put the uploaded files on a user turn (Anthropic).
+
+    A fresh container only loads uploads from the newest user turn; earlier
+    turns' uploads are assumed to be in a container already.
+    """
+    turn = messages[index]
     content = turn.get("content")
     blocks = (
         [{"type": "text", "text": content}]

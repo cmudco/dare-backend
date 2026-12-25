@@ -65,9 +65,16 @@ def answer_tool_approvals(
 
 def _approve_in_chat(conversation: Conversation, tool_names: List[str]) -> None:
     """A provider tool is turned on for the chat; any other tool stops asking."""
-    locked = Conversation.active_objects.select_for_update().get(pk=conversation.pk)
+    conversation.refresh_from_db(
+        fields=["approved_tools", "manual_tools"],
+        from_queryset=Conversation.active_objects.select_for_update(),
+    )
     approved = [name for name in tool_names if name not in REQUESTED_TOOLS]
     turned_on = [REQUESTED_TOOLS[n] for n in tool_names if n in REQUESTED_TOOLS]
-    locked.approved_tools = list(dict.fromkeys([*locked.approved_tools, *approved]))
-    locked.manual_tools = list(dict.fromkeys([*locked.manual_tools, *turned_on]))
-    locked.save(update_fields=["approved_tools", "manual_tools", "updated_at"])
+    conversation.approved_tools = list(
+        dict.fromkeys([*conversation.approved_tools, *approved])
+    )
+    conversation.manual_tools = list(
+        dict.fromkeys([*conversation.manual_tools, *turned_on])
+    )
+    conversation.save(update_fields=["approved_tools", "manual_tools", "updated_at"])

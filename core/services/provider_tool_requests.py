@@ -7,7 +7,7 @@ approval releases the real tool for the rest of the reply.
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Sequence
+from typing import Any, Dict, Sequence
 
 from conversations.constants import ProviderTool
 
@@ -88,19 +88,20 @@ class HeldTool:
         return f"{note}\n\n{self.guidance}" if self.guidance else note
 
 
-def build_tool_release_turn(tools: Iterable[str]) -> Dict[str, Any]:
+def build_tool_release_turn(definitions: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     """Turn from which on the model may use these held-back provider tools.
 
-    It stands where the user allowed them, so that a provider that ties earlier
-    thinking to the tool list can take them without that list changing.
+    It stands where the user allowed them and holds the tools' definitions: until
+    then the provider has not heard of them, so the model cannot call them early.
     """
-    return {"role": TOOL_RELEASE_ROLE, "content": "", "tools": list(tools)}
+    return {"role": TOOL_RELEASE_ROLE, "content": "", "tools": definitions}
 
 
-def released_tools(messages: Sequence[Dict[str, Any]]) -> List[str]:
-    return [
-        tool
+def released_tools(messages: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """The definitions of the tools released so far, by ``ProviderTool``."""
+    return {
+        tool: definition
         for message in messages
         if message.get("role") == TOOL_RELEASE_ROLE
-        for tool in message["tools"]
-    ]
+        for tool, definition in message["tools"].items()
+    }

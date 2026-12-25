@@ -26,17 +26,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from google.genai import types
 
 from conversations.constants import ProviderTool
+from core.services.code_sandbox import ANTHROPIC_CODE_EXECUTION_TOOL
 from core.services.provider_tool_requests import TOOL_RELEASE_ROLE
 
 from .vision_handlers import ClaudeVisionHandler
 
 logger = logging.getLogger(__name__)
-
-CLAUDE_TOOL_NAMES = {
-    ProviderTool.WEB_SEARCH: "web_search",
-    ProviderTool.WEB_FETCH: "web_fetch",
-    ProviderTool.CODE_SANDBOX: "code_execution",
-}
 
 # Google's documented bypass signature for function calls in histories that
 # were not produced by the live stream (transferred or DB-reconstructed
@@ -110,11 +105,15 @@ class ClaudeMessageConverter:
                             {
                                 "type": "tool_addition",
                                 "tool": {
-                                    "type": "tool_reference",
-                                    "name": CLAUDE_TOOL_NAMES[tool],
+                                    "type": "tool_definition",
+                                    "definition": (
+                                        ANTHROPIC_CODE_EXECUTION_TOOL
+                                        if tool == ProviderTool.CODE_SANDBOX
+                                        else definition
+                                    ),
                                 },
                             }
-                            for tool in message["tools"]
+                            for tool, definition in message["tools"].items()
                         ],
                     }
                 )

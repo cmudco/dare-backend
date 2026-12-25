@@ -141,7 +141,7 @@ class CustomLLMService:
             LLMStreamEvent
         """
         try:
-            prepared_messages = self._prepare_messages(messages, images)
+            prepared_messages = self.attach_images(messages, images)
             search = self._web_search_route(tools)
             function_tools = [t for t in tools or [] if t != WEB_SEARCH_TOOL] or None
 
@@ -310,7 +310,7 @@ class CustomLLMService:
                 "Could not record gateway spend for LiteLLM key %s", self.litellm_key_id
             )
 
-    def _prepare_messages(
+    def attach_images(
         self, messages: List[Dict], images: Optional[List[Dict]]
     ) -> List[Dict]:
         """

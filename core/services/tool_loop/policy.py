@@ -47,9 +47,8 @@ REFUSAL_NOTES = {
         "ask for it again."
     ),
     ToolRefusal.NEXT_STEP: (
-        "Not run: the user guides this chat one action at a time, and the web "
-        "search, page read or code run above was this reply's action. Answer from "
-        "what it returned."
+        "Not run: the user guides this chat one action at a time, and this reply's "
+        "action has already run. Answer from what it returned."
     ),
     ToolRefusal.NEEDS_SINGLE_MODEL: (
         "Not run: several models are answering together and each would do this "
@@ -111,22 +110,8 @@ class ToolLoopPolicy(Protocol):
         run. Waits for the user when the call needs their answer."""
 
 
-class RunFreely:
+class RunFreely(ToolLoopPolicy):
     """Hosts whose tools were chosen up front and that have nobody to ask."""
-
-    async def opening_note(self, tools: List[Dict[str, Any]]) -> Optional[str]:
-        return None
-
-    async def stop_note(
-        self, called: List[str], hosted_tool_ran: bool
-    ) -> Optional[str]:
-        return None
-
-    async def limit_note(self) -> Optional[str]:
-        return None
-
-    async def ask(self, calls: List[ProposedCall], emitter: ToolEventEmitter) -> None:
-        return None
 
     async def review(self, call: ProposedCall) -> Union[ProposedCall, ToolRefusal]:
         return call

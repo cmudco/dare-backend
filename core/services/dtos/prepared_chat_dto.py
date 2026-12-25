@@ -23,7 +23,6 @@ class PreparedChat:
         tools: Resolved tool schemas (MCP + DARE + provider-native), or None.
         held_tools: Provider tools kept back, by ``ProviderTool``, until a
             ``tool_release`` turn in the messages lets the model use them.
-        images: Processed media passed to the provider on every round.
         ai_service: Provider service resolved for the user's wallet.
         generation: Generation config (max_tokens, temperature, effort).
         memory_context: Memory items used while building the prompt.
@@ -35,7 +34,6 @@ class PreparedChat:
 
     messages: List[Dict[str, Any]]
     tools: Optional[List[Dict[str, Any]]]
-    images: List[Dict[str, Any]]
     ai_service: Any
     generation: GenerationConfig
     memory_context: List[Dict[str, Any]]

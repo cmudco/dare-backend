@@ -15,6 +15,7 @@ from copy import deepcopy
 from typing import Any, Dict, List, Sequence
 
 from conversations.constants import (
+    OPEN_TOOL_CALLS,
     SEARCH_TOOL_RESULTS,
     TOOL_RESULT_HISTORY_MAX_CHARS,
     ToolCallStatus,
@@ -212,6 +213,8 @@ def _history_result_text(row: Any, call_id: str, web_quotes: str = "") -> str:
     """
     if row.status == ToolCallStatus.CANCELLED:
         return f"Not run. DARE told the user: {row.error}"
+    if row.status in OPEN_TOOL_CALLS:
+        return "(No result yet: this call has not finished.)"
     if row.status == "failed" or (not row.result and row.error):
         return f"Error: {row.error or 'tool execution failed'}"
     if _is_unstored_web_search(row):

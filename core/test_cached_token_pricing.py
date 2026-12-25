@@ -130,6 +130,15 @@ class CachedTokenExtractionTests(SimpleTestCase):
         self.assertEqual(usage["output_tokens"], 0)
         self.assertEqual(usage["estimated_fields"], ["input_tokens", "output_tokens"])
 
+    def test_an_images_bytes_are_not_counted_as_tokens(self):
+        text = {"type": "text", "text": "hi"}
+        image = {"type": "image_url", "image_url": {"url": "data:," + "x" * 9000}}
+        plain, pictured = (
+            estimate_usage([{"role": "user", "content": parts}], None, "")
+            for parts in ([text], [text, image])
+        )
+        self.assertEqual(plain["input_tokens"], pictured["input_tokens"])
+
     def test_accumulator_sums_cached_tokens_across_rounds(self):
         usage = UsageAccumulator()
         usage.observe(
