@@ -5,7 +5,9 @@ from djangorestframework_camel_case.util import underscoreize
 from rest_framework import serializers
 
 from conversations.models import LLM
-from prompts.models import Prompt
+from files.models import File
+from mcp.api.serializers import MCPServerSelectionField
+from prompts.services import PromptService
 from workflows.constants import WorkflowRunStepStatus
 from workflows.handlers.utils import MetadataKey
 from workflows.handlers.utils.constants import NodeType
@@ -97,6 +99,8 @@ class WorkflowSerializer(serializers.ModelSerializer):
             "description",
             "mode",
             "viewport",
+            "parent",
+            "is_published",
             "published_at",
             "is_forked",
             "can_share",
@@ -110,12 +114,12 @@ class WorkflowSerializer(serializers.ModelSerializer):
         return ""
 
     def get_is_forked(self, obj: Workflow) -> bool:
-        """Return True if this workflow was forked from another workflow."""
-        return obj.parent is not None
+        """Return True if this workflow is a copy of another user's workflow."""
+        return obj.forked_from_user_id is not None
 
     def get_can_share(self, obj: Workflow) -> bool:
         """Return True when the workflow is not a cross-user fork."""
-        return not (obj.parent is not None and obj.parent.user_id != obj.user_id)
+        return obj.forked_from_user_id is None
 
     def get_latest_run(self, obj):
         """Get the latest workflow run with nodeStates for O(1) node access.
@@ -171,16 +175,37 @@ class WorkflowSerializer(serializers.ModelSerializer):
 # ==========================================
 
 
-class StepNodeDataSerializer(serializers.ModelSerializer):
+class OwnedFilesMixin:
+    """Accepts only files of the workflow's owner, passed as ``context["owner"]``."""
+
+    owned_file_fields = ()
+
+    def get_fields(self):
+        fields = super().get_fields()
+        files = File.active_objects.filter(user=self.context["owner"])
+        for name in self.owned_file_fields:
+            fields[name].child_relation.queryset = files
+        return fields
+
+
+class SelectablePromptField(serializers.PrimaryKeyRelatedField):
+    """A prompt the workflow's owner, passed as ``context["owner"]``, may use."""
+
+    def get_queryset(self):
+        return PromptService.selectable_by(self.context["owner"])
+
+
+class StepNodeDataSerializer(OwnedFilesMixin, serializers.ModelSerializer):
+    owned_file_fields = ("content_files", "embedding_files")
+
     # Make fields explicitly optional for save operations
-    prompt = serializers.PrimaryKeyRelatedField(
-        queryset=Prompt.active_objects.all(), required=False, allow_null=True
-    )
+    prompt = SelectablePromptField(required=False, allow_null=True)
     llm = serializers.PrimaryKeyRelatedField(
         queryset=LLM.objects.all(),
         required=False,
         allow_null=True,
     )
+    mcp_servers = MCPServerSelectionField(many=True, required=False)
 
     class Meta:
         model = StepNodeData
@@ -223,9 +248,7 @@ class ChatOutputNodeDataSerializer(serializers.ModelSerializer):
 
 class StructuredOutputNodeDataSerializer(serializers.ModelSerializer):
     routes = serializers.JSONField(required=False, allow_null=True)
-    prompt = serializers.PrimaryKeyRelatedField(
-        queryset=Prompt.active_objects.all(), required=False, allow_null=True
-    )
+    prompt = SelectablePromptField(required=False, allow_null=True)
     llm = serializers.PrimaryKeyRelatedField(
         queryset=LLM.objects.all(),
         required=False,
@@ -259,8 +282,10 @@ class NotesNodeDataSerializer(serializers.ModelSerializer):
         fields = ["content"]
 
 
-class FileNodeDataSerializer(serializers.ModelSerializer):
+class FileNodeDataSerializer(OwnedFilesMixin, serializers.ModelSerializer):
     """Serializer for file node data — dedicated file retrieval."""
+
+    owned_file_fields = ("files",)
 
     class Meta:
         model = FileNodeData
@@ -537,7 +562,10 @@ class WorkflowNodeSerializer(serializers.ModelSerializer):
                 k: v for k, v in snake_case_data.items() if k in allowed_fields
             }
 
-            data_serializer = serializer_class(data=filtered_data)
+            data_serializer = serializer_class(
+                data=filtered_data,
+                context={"owner": validated_data["workflow"].user},
+            )
             if data_serializer.is_valid(raise_exception=True):
                 data_object = data_serializer.save()
 
@@ -570,14 +598,17 @@ class WorkflowNodeSerializer(serializers.ModelSerializer):
                 snake_case_data = underscoreize(data_dict)
 
                 # Filter incoming data to only allowed fields for the target serializer
-                allowed_fields = set(serializer_class().get_fields().keys())
+                allowed_fields = set(serializer_class.Meta.fields)
                 filtered_data = {
                     k: v for k, v in snake_case_data.items() if k in allowed_fields
                 }
 
                 # Update the existing data object
                 data_serializer = serializer_class(
-                    instance.data_object, data=filtered_data, partial=True
+                    instance.data_object,
+                    data=filtered_data,
+                    partial=True,
+                    context={"owner": instance.workflow.user},
                 )
                 if data_serializer.is_valid(raise_exception=True):
                     data_serializer.save()

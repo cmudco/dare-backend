@@ -15,6 +15,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 from billing.gateway_report import parse_gateway_key_report, record_gateway_key_report
+from billing.litellm_transport import AsyncGatewayTransport
 from conversations.models import LLM
 from core.services.api_key_service import get_provider_api_key
 from core.services.dtos.stream_event_dto import LLMStreamEvent
@@ -78,7 +79,8 @@ class CustomLLMService:
             api_key: Optional API key override. If not provided, uses provider key resolution
             base_url: Endpoint override. LiteLLM dispatch passes the proxy URL
                 from the wallet, since a synthetic model carries no base_url
-                of its own.
+                of its own. A user may have typed it, so it is reached through
+                the gateway transport; an admin sets a model's own base_url.
             litellm_key_id: LiteLLM key this call bills to; the gateway's spend
                 report in each response is recorded against it.
             gateway_user: End-user id sent as the OpenAI ``user`` field so the
@@ -104,7 +106,7 @@ class CustomLLMService:
             api_key=api_key,
             base_url=endpoint,
             http_client=httpx.AsyncClient(
-                verify=False,  # bypass SSL verification
+                transport=AsyncGatewayTransport() if base_url else None,
                 event_hooks=event_hooks,
             ),
         )

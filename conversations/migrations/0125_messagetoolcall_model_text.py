@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("conversations", "0123_conversation_last_error"),
+        ("conversations", "0124_conversation_last_error"),
     ]
 
     operations = [

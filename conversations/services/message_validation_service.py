@@ -62,9 +62,6 @@ class MessageValidationService:
             "model_id": data.get("model_id"),
             # Panel/council turns: several responder models plus a chairman.
             "ensemble": EnsembleRequest.parse(data.get("ensemble")),
-            "file_owner_id": data.get(
-                "file_owner_id"
-            ),  # Bot creator's ID for shared access
             "prompt_id": data.get("prompt_id"),
             "temperature": data.get("temperature", cls.DEFAULT_TEMPERATURE),
             "effort": data.get("effort"),
@@ -88,17 +85,6 @@ class MessageValidationService:
             "audio_transcription_enabled": data.get("audio_transcription_enabled"),
             "audio_transcription_settings": data.get("audio_transcription_settings"),
             "artifacts_enabled": data.get("artifacts_enabled", False),
-            "artifact_id": data.get("artifact_id"),  # For continuing existing artifact
-            # Artifact modification fields
-            "artifact_action": data.get(
-                "artifact_action", "auto"
-            ),  # "auto" | "create" | "modify"
-            "active_artifact_id": data.get(
-                "active_artifact_id"
-            ),  # Currently open artifact (for auto-detection)
-            "target_artifact_id": data.get(
-                "target_artifact_id"
-            ),  # Explicit target override
             # Vision support (base64 encoded images)
             "images": cls._get_list(data, "images"),
             # Socratic learning features

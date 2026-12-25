@@ -16,7 +16,7 @@ def mark_known_safe(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("mcp", "0013_alter_mcpserver_managers"),
+        ("mcp", "0014_mcpserver_review_and_network"),
     ]
 
     operations = [

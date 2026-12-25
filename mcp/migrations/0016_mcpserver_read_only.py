@@ -4,7 +4,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("mcp", "0014_mcpserver_runs_without_approval"),
+        ("mcp", "0015_mcpserver_runs_without_approval"),
     ]
 
     operations = [

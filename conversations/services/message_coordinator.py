@@ -79,6 +79,10 @@ from conversations.services.source_groups import SOURCE_KEYS, add_group_files
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
 from conversations.services.tool_result_search import offers_result_search
+from conversations.services.turn_files import (
+    BotFilesUnavailable,
+    hold_to_readable_files,
+)
 from conversations.services.web_search_source_service import WebSearchSourceService
 from conversations.services.websocket_response_service import WebSocketResponseService
 from core.services.api_key_service import (
@@ -965,6 +969,9 @@ class MessageCoordinator:
             await self._drop_disabled_sources(message_data)
             if self.user is not None:
                 await database_sync_to_async(add_group_files)(self.user, message_data)
+            await database_sync_to_async(hold_to_readable_files)(
+                message_data, self.conversation
+            )
             # Build LLM query request using DTO builder
             # Note: mcp_server_ids are automatically extracted in the builder
             request = LLMQueryRequestBuilder.from_message_data(
@@ -1161,6 +1168,18 @@ class MessageCoordinator:
                     token_usage=token_usage,
                     regenerate=regenerate,
                 )
+
+        except BotFilesUnavailable as error:
+            logger.error("Message %s not answered: %s", message_obj.id, error)
+            await self._finalize_message(
+                message_obj=message_obj,
+                ai_response=ErrorMessage.BOT_FILES_UNAVAILABLE,
+                token_usage=None,
+                regenerate=regenerate,
+            )
+            await self.send_error(
+                ErrorCode.STREAM_ERROR, ErrorMessage.BOT_FILES_UNAVAILABLE
+            )
 
         except Exception as e:
             logger.exception(f"Error streaming AI response: {str(e)}")
@@ -1404,9 +1423,7 @@ class MessageCoordinator:
                 self.conversation.bot_id
             )
             if cap_error:
-                await self.send_error(
-                    cap_error["code"], cap_error["message"], cap_error.get("details")
-                )
+                await self.send_error(cap_error["code"], cap_error["message"])
                 return True
         return await self._reject_if_undispatchable(descriptor)
 
@@ -1477,10 +1494,6 @@ class MessageCoordinator:
             return {
                 "code": "bot_cap_reached",
                 "message": "This bot has reached its public deployment budget cap.",
-                "details": {
-                    "budget": str(config.budget),
-                    "budgetUsed": str(config.budget_used),
-                },
             }
         return None
 

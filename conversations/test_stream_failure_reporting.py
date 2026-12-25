@@ -71,7 +71,7 @@ class StreamFailureReportingTests(SimpleTestCase):
                 coordinator = MessageCoordinator.__new__(MessageCoordinator)
                 coordinator.user = None
                 coordinator.conversation = SimpleNamespace(
-                    id=1, bot_id=2, history_limit=0
+                    id=1, bot_id=2, file_owner_id=None, history_limit=0
                 )
                 coordinator.platform = "SocraticBots"
                 coordinator.send = AsyncMock()

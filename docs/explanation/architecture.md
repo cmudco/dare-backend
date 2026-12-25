@@ -45,7 +45,8 @@ graph TB
 - **socraticbots-backend** stores the teaching layer (tutors, access codes, notes, voice agents)
   and proxies everything else to DARE. It has no LLM or vector code.
 - **socraticbots-frontend** talks REST to its own backend, but chats directly on DARE's `/chat`
-  socket, sending the tutor's settings as `bot_meta`. See
+  socket, sending the tutor's settings as `bot_meta`. For signed-out visitors DARE reads those
+  settings from socraticbots-backend instead. See
   [Socratic Bots integration](../reference/socratic-bots-integration.md).
 
 ## Components

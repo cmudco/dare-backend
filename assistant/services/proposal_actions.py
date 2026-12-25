@@ -18,6 +18,7 @@ from conversations.models import Conversation
 from conversations.services.source_groups import (
     SwitchedSources,
     add_graph_to_chats,
+    delete_folder,
     read_in_full_again,
     remove_graph_from_chats,
     search_instead_of_reading,
@@ -122,7 +123,7 @@ def _undo_add_to_folder(user, journal: Journal) -> Notes:
         and not folder.files.exists()
         and not folder.personal_projects.exists()
     ):
-        folder.delete()
+        delete_folder(folder)
     return []
 
 

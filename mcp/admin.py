@@ -16,13 +16,15 @@ class MCPServerAdmin(admin.ModelAdmin):
         "slug",
         "transport",
         "auth_type",
-        "command",
+        "review_status",
+        "created_by",
         "is_active",
         "created_at",
     ]
-    list_filter = ["transport", "auth_type", "is_active", "created_at"]
+    list_filter = ["review_status", "transport", "auth_type", "is_active", "created_at"]
     search_fields = ["name", "slug", "description"]
     readonly_fields = ["created_at", "updated_at"]
+    raw_id_fields = ["created_by"]
     prepopulated_fields = {"slug": ("name",)}
 
     fieldsets = (
@@ -59,6 +61,15 @@ class MCPServerAdmin(admin.ModelAdmin):
             },
         ),
         ("Panels and councils", {"fields": ("read_only",)}),
+        (
+            "Review and network",
+            {
+                "fields": ("review_status", "created_by", "public_network_only"),
+                "description": (
+                    "Pending servers are shown only to the person who added them."
+                ),
+            },
+        ),
         ("Status", {"fields": ("is_active",)}),
         (
             "Timestamps",

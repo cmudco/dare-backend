@@ -13,6 +13,7 @@ from django.core.signing import BadSignature, Signer
 from django.urls import reverse
 
 from config import env as config_env
+from core.helpers.public_http import AsyncPublicHTTPTransport, PublicHTTPTransport
 from mcp.models import MCPServer
 
 
@@ -125,7 +126,7 @@ class MCPOAuthService:
             "redirect_uri": self.get_redirect_uri(request),
             "code_verifier": code_verifier,
         }
-        return await self._post_token_request(server.oauth_token_url, token_payload)
+        return await self._post_token_request(server, token_payload)
 
     async def refresh_access_token(self, server: MCPServer, refresh_token: str) -> MCPOAuthToken:
         self._validate_oauth_server(server)
@@ -134,7 +135,7 @@ class MCPOAuthService:
             "client_id": server.oauth_client_id,
             "refresh_token": refresh_token,
         }
-        return await self._post_token_request(server.oauth_token_url, token_payload)
+        return await self._post_token_request(server, token_payload)
 
     def get_redirect_uri(self, request) -> str:
         callback_path = reverse("mcp:oauth-callback")
@@ -154,11 +155,14 @@ class MCPOAuthService:
         # connect no longer falls through to a 404.
         return f"{frontend_base.rstrip('/')}/mcp/callback?{params}"
 
-    async def _post_token_request(self, url: str, payload: dict[str, str]) -> MCPOAuthToken:
+    async def _post_token_request(self, server: MCPServer, payload: dict[str, str]) -> MCPOAuthToken:
+        transport = AsyncPublicHTTPTransport() if server.public_network_only else None
         try:
-            async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            async with httpx.AsyncClient(
+                timeout=30.0, follow_redirects=True, transport=transport
+            ) as client:
                 response = await client.post(
-                    url,
+                    server.oauth_token_url,
                     data=payload,
                     headers={"Accept": "application/json"},
                 )
@@ -208,8 +212,11 @@ class MCPOAuthService:
         if server.oauth_scope:
             payload["scope"] = server.oauth_scope
 
+        transport = PublicHTTPTransport() if server.public_network_only else None
         try:
-            with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+            with httpx.Client(
+                timeout=30.0, follow_redirects=True, transport=transport
+            ) as client:
                 response = client.post(
                     server.oauth_registration_url,
                     json=payload,

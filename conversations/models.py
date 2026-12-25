@@ -11,6 +11,8 @@ from assessments.services.lock import catalog_group
 from common.managers import ActiveObjectsManager
 from common.models import BaseModel, TimeStampMixin
 from core.fields import EncryptedCharField
+from files.models import File
+from mcp.services.server_access import visible_servers
 from users.constants import InteractionMode
 
 from .constants import (
@@ -764,6 +766,12 @@ class Conversation(BaseModel):
         blank=True,
         help_text="Original file owner's user ID for forked conversations. Used for vector search namespace.",
     )
+    shared_files = models.ManyToManyField(
+        "files.File",
+        blank=True,
+        related_name="shared_with_conversations",
+        help_text="The owner's files that copies may read: on a shared conversation, what its folders and graphs held when it was shared; on a copy, everything it came with.",
+    )
 
     active_objects = ActiveObjectsManager()
 
@@ -784,6 +792,19 @@ class Conversation(BaseModel):
     def __str__(self):
         return f"Conversation {self.conversation_id}"
 
+    def files_in_use(self):
+        """The owner's files this conversation has selected or attached."""
+        selected = [
+            *(self.selected_file_ids or ()),
+            *(self.selected_embedding_ids or ()),
+            *(self.selected_media_ids or ()),
+        ]
+        attached = Message.active_objects.filter(conversation=self).values("files")
+        return File.active_objects.filter(
+            models.Q(pk__in=selected) | models.Q(pk__in=attached),
+            user_id=self.user_id,
+        )
+
     def clone(
         self,
         include_messages=True,
@@ -792,7 +813,6 @@ class Conversation(BaseModel):
         include_snippets=True,
         custom_title=None,
         user=None,
-        file_owner_id=None,
     ):
         """
         Clone this conversation with its messages and associated data.
@@ -804,12 +824,11 @@ class Conversation(BaseModel):
             include_snippets (bool): Whether to clone snippets
             custom_title (str): Custom title for cloned conversation
             user (User): Optional user to assign as owner (for forking)
-            file_owner_id (int): Original file owner's user ID for cross-user forks.
-                                 Used for vector search namespace access.
 
         Returns:
             Conversation: The cloned conversation instance
         """
+        is_fork = user not in (None, self.user)
         with transaction.atomic():
             # Determine cloned title
             if custom_title:
@@ -842,11 +861,9 @@ class Conversation(BaseModel):
                 ),
                 prompt=self.prompt,
                 # A fork belongs to another user, who cannot see this project.
-                project=self.project if user in (None, self.user) else None,
+                project=None if is_fork else self.project,
                 # Someone else's fork follows their own default.
-                interaction_mode=(
-                    self.interaction_mode if user in (None, self.user) else None
-                ),
+                interaction_mode=None if is_fork else self.interaction_mode,
                 sort_order=self.sort_order,
                 selected_agent=self.selected_agent,
                 # Copy file/embedding selections for forked conversations
@@ -869,14 +886,19 @@ class Conversation(BaseModel):
                     self.selected_graph_ids.copy() if self.selected_graph_ids else []
                 ),
                 # Track original file owner for cross-user vector search
-                file_owner_id=file_owner_id,
+                file_owner_id=self.user_id if is_fork else self.file_owner_id,
             )
             cloned_conversation.save()
+            cloned_conversation.shared_files.set(
+                self.files_in_use() if is_fork else self.shared_files.all()
+            )
 
-            # Clone MCP server selections
+            # Clone the MCP server selections the copy's owner may use
             if self.selected_mcp_servers.exists():
                 cloned_conversation.selected_mcp_servers.set(
-                    self.selected_mcp_servers.all()
+                    self.selected_mcp_servers.filter(
+                        pk__in=visible_servers(cloned_conversation.user)
+                    )
                 )
 
             # Clone DARE tool selections
