@@ -38,6 +38,7 @@ class _QuillmarkChainLLMService:
             ],
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
@@ -128,6 +129,7 @@ class _ClaudeInterleavedLLMService:
             tools=[{"name": "quillmark__get_spec"}],
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
@@ -187,6 +189,7 @@ class _ClaudeWebThenDareLLMService:
             tools=[{"name": "search_documents"}],
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):

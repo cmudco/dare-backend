@@ -31,6 +31,7 @@ class StreamFailureReportingTests(SimpleTestCase):
                         tools=None,
                         memory_context=[],
                         context_trace=None,
+                        ai_service=SimpleNamespace(billing_mode="wallet"),
                         llm=SimpleNamespace(
                             identifier="gemini-3.8-flash", provider="gemini"
                         ),

@@ -191,7 +191,7 @@ class ToolLoopService:
             # trace is kept too: it records that the prompt carried no sources.
             await binding.store.save_context_trace(prepared.context_trace)
             await emitter.context_trace(prepared.context_trace)
-        usage = UsageAccumulator()
+        usage = UsageAccumulator(prepared.ai_service.billing_mode)
         ctx = ToolExecutionContext(
             message=binding.message,
             conversation=binding.conversation,

@@ -12,6 +12,7 @@ from typing import Any, Callable, Coroutine, Dict, List, Optional
 from channels.db import database_sync_to_async
 from django.core.exceptions import ValidationError
 
+from billing.exceptions import PaymentRequiredError
 from core.services.llm_service import LLMService
 from workflows.models import WorkflowNode, WorkflowRun, WorkflowRunStep
 
@@ -23,6 +24,8 @@ def categorize_error(exception: Exception) -> tuple[str, str]:
     """Categorize exception into (error_category, error_type_name)."""
     error_type = type(exception).__name__
 
+    if isinstance(exception, PaymentRequiredError):
+        return "Payment required", error_type
     if isinstance(exception, (ValidationError, ValueError)):
         return "Validation error", error_type
     if isinstance(exception, (ConnectionError, TimeoutError)):

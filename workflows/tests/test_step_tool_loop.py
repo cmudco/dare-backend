@@ -42,6 +42,7 @@ class _TextOnlyLLMService:
             tools=None,
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
@@ -60,6 +61,7 @@ class _AgenticLLMService:
             tools=[{"name": "search_documents"}],
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
