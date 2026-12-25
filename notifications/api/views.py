@@ -2,7 +2,7 @@ from django.db.models import Q, Case, When, CharField, Value, OuterRef, Subquery
 from django.utils import timezone
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 
 from common.pagination import CustomPageNumberPagination
@@ -108,15 +108,18 @@ class NotificationViewSet(viewsets.ModelViewSet):
             return NotificationDetailSerializer
         return NotificationListSerializer
 
-    def perform_create(self, serializer):
-        """
-        Create notification - if no user specified, it becomes a system notification
-        Only allow admins to create system notifications
-        """
-        if not serializer.validated_data.get('user') and not self.request.user.is_staff:
-            serializer.validated_data['user'] = self.request.user
+    def get_permissions(self):
+        """Only staff send notifications, to one person or to everyone."""
+        if self.action == 'create':
+            return [IsAdminUser()]
+        return super().get_permissions()
 
-        serializer.save()
+    def perform_destroy(self, instance):
+        """A notice is shared, so deleting it only hides it for this person."""
+        if instance.user is None:
+            instance.archive_for_user(self.request.user)
+        else:
+            instance.delete()
 
     @action(detail=False, methods=['get'], url_path='stats')
     def get_stats(self, request):
@@ -217,13 +220,16 @@ class NotificationViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['delete'], url_path='clear-all')
     def clear_all_notifications(self, request):
         """
-        Soft delete all notifications visible to the current user (including system notifications)
+        Delete the current user's notifications and hide the shared notices for them
         """
         user = request.user
 
-        updated_count = Notification.active_objects.filter(
-            Q(user=user) | Q(user__isnull=True)
-        ).update(is_deleted=True, updated_at=timezone.now())
+        updated_count = Notification.active_objects.filter(user=user).update(
+            is_deleted=True, updated_at=timezone.now()
+        )
+        for notice in Notification.active_objects.filter(user__isnull=True):
+            notice.archive_for_user(user)
+            updated_count += 1
 
         return Response({
             'message': f'Cleared {updated_count} notifications',
