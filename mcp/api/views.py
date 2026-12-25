@@ -49,6 +49,7 @@ from mcp.services.mcp_manager import mcp_manager, MCPManagerError
 from mcp.services.oauth_service import mcp_oauth_service, MCPOAuthError
 from mcp.services.server_access import (reviews_servers, user_connections,
                                         visible_servers)
+from research.api.permissions import IsResearchFeatureEnabled
 from research.models import ResearchProject
 from research.services.tool_readiness import mark_tools_connected
 
@@ -452,7 +453,11 @@ class MCPGatewayView(APIView):
     POST /mcp/api/gateway/  — one MCP JSON-RPC message.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsAuthenticated,
+        IsResearcherOrAbove,
+        IsResearchFeatureEnabled,
+    ]
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
 
