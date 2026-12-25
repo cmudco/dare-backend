@@ -59,6 +59,7 @@ from conversations.services.interaction_policy import (
     ChatToolPolicy,
     can_ask,
     settle_open_calls,
+    turn_off_manual_tools,
 )
 from conversations.services.message_helpers import (  # Database helpers; Learning progress helpers; Billing helpers; Finalization helpers; Regeneration helpers
     build_generated_image_data,
@@ -954,6 +955,10 @@ class MessageCoordinator:
             regenerate: Whether this is a regeneration request
         """
         try:
+            if can_ask(self.user, self.platform):
+                await database_sync_to_async(turn_off_manual_tools)(
+                    self.conversation.pk, message_data
+                )
             logger.info(
                 "[journey] mid=%s turn start: conv=%s regenerate=%s rag=%s "
                 "dare_tools=%s mcp_servers=%s artifacts=%s web_search=%s",

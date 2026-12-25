@@ -700,6 +700,11 @@ class Conversation(BaseModel):
         blank=True,
         help_text="Tool names the owner approved for the rest of this chat.",
     )
+    manual_tools = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="ProviderTool values the owner turned on for this chat in Manual mode, where they start off.",
+    )
 
     # MCP Server integration
     selected_mcp_servers = models.ManyToManyField(

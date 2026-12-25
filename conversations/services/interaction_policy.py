@@ -3,7 +3,8 @@
 - Manual: one action per reply, so nothing the AI finds decides what it does next.
   Calls made together are one action; a web search or code run by the provider is
   one too, and a look at saved tool results is none. Every call to a connected
-  service asks first.
+  service asks first. The provider's own tools cannot ask, so they stay off until
+  the user turns them on for the chat, whatever its agent or project set.
 - Augmented: as many steps as the loop allows; the same calls ask first.
 - Automated: nothing asks. It grants no tool, data or spending permission.
 
@@ -25,6 +26,7 @@ from conversations.constants import (
     SEARCH_TOOL_RESULTS,
     TOOL_APPROVAL_POLL_SECONDS,
     TOOL_APPROVAL_TIMEOUT_SECONDS,
+    ProviderTool,
     ToolCallOrigin,
     ToolCallStatus,
 )
@@ -51,6 +53,14 @@ MANUAL_OPENING_NOTE = (
     "user can ask for it. This overrides any instruction to work through several "
     "steps. If the request needs no tool, just answer."
 )
+MANUAL_TOOLS_OFF_NOTE = (
+    "# Tools that are off\n"
+    "This chat is in Manual mode, and the user has not turned on: {tools}. If the "
+    "request needs one of these, say in one sentence which one is off and that the "
+    "mode menu next to the model name turns it on, then help as far as you can "
+    "without it. Never present what you remember as if you had just looked it up. "
+    "Say nothing about these tools when the request does not need them."
+)
 MANUAL_STEP_NOTE = (
     "[Automatic note, not from the user] The user guides this chat one step at a "
     "time, so no further tool calls will run in this reply. Answer from the "
@@ -63,14 +73,34 @@ MANUAL_STEP_NOTE = (
 class InteractionRules:
     mode: str
     approved_tools: List[str]
+    manual_tools: List[str]
 
 
 def rules_for(conversation_pk: Any) -> InteractionRules:
     """The chat's own mode, else its owner's default."""
-    override, approved_tools, default = Conversation._base_manager.values_list(
-        "interaction_mode", "approved_tools", "user__interaction_mode"
-    ).get(pk=conversation_pk)
-    return InteractionRules(mode=override or default, approved_tools=approved_tools)
+    override, default, approved_tools, manual_tools = (
+        Conversation._base_manager.values_list(
+            "interaction_mode",
+            "user__interaction_mode",
+            "approved_tools",
+            "manual_tools",
+        ).get(pk=conversation_pk)
+    )
+    return InteractionRules(
+        mode=override or default,
+        approved_tools=approved_tools,
+        manual_tools=manual_tools,
+    )
+
+
+def turn_off_manual_tools(conversation_pk: Any, message_data: Dict[str, Any]) -> None:
+    """In Manual, switch off the provider tools the user has not turned on."""
+    rules = rules_for(conversation_pk)
+    if rules.mode != InteractionMode.MANUAL:
+        return
+    for tool in ProviderTool:
+        if tool not in rules.manual_tools:
+            message_data[tool.turn_key] = False
 
 
 def assistant_mode(user, conversation_id: Optional[str]) -> str:
@@ -103,9 +133,14 @@ class _ModePolicy:
     async def _rules(self) -> InteractionRules:
         return await database_sync_to_async(rules_for)(self._conversation.pk)
 
-    async def opening_note(self) -> Optional[str]:
+    async def opening_note(self, has_tools: bool) -> Optional[str]:
         rules = await self._rules()
-        return MANUAL_OPENING_NOTE if rules.mode == InteractionMode.MANUAL else None
+        if rules.mode != InteractionMode.MANUAL:
+            return None
+        return "\n\n".join(self._manual_notes(rules, has_tools)) or None
+
+    def _manual_notes(self, rules: InteractionRules, has_tools: bool) -> List[str]:
+        return [MANUAL_OPENING_NOTE] if has_tools else []
 
     async def stop_note(self) -> Optional[str]:
         rules = await self._rules()
@@ -130,6 +165,14 @@ class ChatToolPolicy(_ModePolicy):
     def __init__(self, message, conversation, user) -> None:
         super().__init__(conversation, user)
         self._message = message
+
+    def _manual_notes(self, rules: InteractionRules, has_tools: bool) -> List[str]:
+        notes = super()._manual_notes(rules, has_tools)
+        off = [tool.label for tool in ProviderTool if tool not in rules.manual_tools]
+        # In an assessment the instructor decides which of them exist at all.
+        if off and self._conversation.assessment_id is None:
+            notes.append(MANUAL_TOOLS_OFF_NOTE.format(tools=", ".join(off)))
+        return notes
 
     async def review(
         self, call: ProposedCall, emitter: ToolEventEmitter

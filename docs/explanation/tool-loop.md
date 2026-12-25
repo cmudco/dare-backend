@@ -79,13 +79,14 @@ Failure semantics: `ToolExecutionService` **never raises**. A failed call become
 
 The loop asks its host's **policy** (`core/services/tool_loop/policy.py`) two things: may this call run (`review`), and must tool use end after this round (`stop_note`). In a DARE chat the answer comes from the user's interaction mode: the chat's `interaction_mode`, else the owner's default.
 
-| Mode | Steps per reply | A connected service (MCP) |
-|---|---|---|
-| Manual | One action, then the model answers and the user decides. Calls made together are one action, and so is a web search or code run by the provider: calls that follow it in the same reply are refused. Inside that one search or run the provider may work several times, which DARE cannot pause. A search of saved tool results does not count | Asks first |
-| Augmented (default for new accounts) | Up to the round cap | Asks first |
-| Automated | Up to the round cap | Runs |
+| Mode | Web Search, Web Fetch, Code sandbox | Steps per reply | A connected service (MCP) |
+|---|---|---|---|
+| Manual | Off until the user turns each one on for the chat | One action, then the model answers and the user decides. Calls made together are one action, and so is a web search or code run by the provider: calls that follow it in the same reply are refused. Inside that one search or run the provider may work several times, which DARE cannot pause. A search of saved tool results does not count | Asks first |
+| Augmented (default for new accounts) | As set in the chat | Up to the round cap | Asks first |
+| Automated | As set in the chat | Up to the round cap | Runs |
 
-- **What asks.** Only MCP tools. DARE's own tools read the user's sources or add an artifact to the chat. The mode alone decides, whatever the tool does; only a tool the user approved for the chat (`Conversation.approved_tools`) stops asking. Provider-run tools (web search, code sandbox) cannot be paused; the user turns them on per chat.
+- **What asks.** Only MCP tools. DARE's own tools read the user's sources or add an artifact to the chat. The mode alone decides, whatever the tool does; only a tool the user approved for the chat (`Conversation.approved_tools`) stops asking. Provider-run tools cannot be paused to ask.
+- **What starts off in Manual.** Because provider-run tools cannot ask, Manual keeps its own list of the ones the user turned on (`Conversation.manual_tools`). `turn_off_manual_tools` switches off the rest before the request is built, so an agent or a project never turns one on, and leaving Manual brings back the chat's own settings. The opening note names what is off, so the model can say so instead of guessing.
 - **Waiting.** `ChatToolPolicy` saves the call as a `MessageToolCall` with status `awaiting_confirmation` and polls that row. The card therefore survives a reload, and any worker can take the answer. An unanswered call is refused after 30 minutes; Stop refuses it at once.
 - **Refused calls** become `cancelled` results the model can read. They never reach the server.
 - **Switching** takes effect at the next step, because the mode is read at each decision. A card already on screen still needs its answer.

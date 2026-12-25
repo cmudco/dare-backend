@@ -193,7 +193,7 @@ class ToolLoopService:
             logger.info("[journey] mid=%s cancelled during prepare", turn_key)
             return ToolLoopResult(cancelled=True)
         messages = list(prepared.messages)
-        if prepared.tools and (note := await binding.policy.opening_note()):
+        if note := await binding.policy.opening_note(bool(prepared.tools)):
             messages = _with_system_note(messages, note)
         logger.info(
             "[journey] mid=%s prepared: %d prompt turns, %d tools, regenerate=%s",

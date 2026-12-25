@@ -9,6 +9,7 @@ from rest_framework.test import APIClient
 
 from conversations.constants import (
     SEARCH_TOOL_RESULTS,
+    ProviderTool,
     SenderType,
     ToolApprovalDecision,
     ToolCallStatus,
@@ -377,6 +378,62 @@ class InteractionModeTests(TransactionTestCase):
         await (await self.start(SearchThenCall()))
         self.run_tool.assert_awaited_once()
 
+    async def provider_tools_in_turn(self, platform=AuthSourceChoice.DARE):
+        """The provider tools a turn asks for when the chat has all of them on."""
+        asked = {}
+
+        def capture(*, message_data, **kwargs):
+            asked.update(message_data)
+            raise RuntimeError("The request is all this test needs.")
+
+        coordinator = MessageCoordinator(
+            conversation=self.chat, user=self.user, send_callback=AsyncMock()
+        )
+        coordinator.platform = platform
+        with patch(
+            "conversations.services.message_coordinator.LLMQueryRequestBuilder"
+            ".from_message_data",
+            side_effect=capture,
+        ), patch.object(coordinator, "_finalize_message", AsyncMock()):
+            await coordinator.stream_ai_response(
+                {"message": "hi", **{tool.turn_key: True for tool in ProviderTool}},
+                self.reply,
+                llm=None,
+            )
+        return {tool for tool in ProviderTool if asked[tool.turn_key]}
+
+    async def test_manual_runs_only_the_provider_tools_turned_on_for_it(self):
+        everything = set(ProviderTool)
+        self.assertEqual(await self.provider_tools_in_turn(), everything)
+
+        # Manual as the user's default, which the chat only follows.
+        await sync_to_async(self.set_mode)(default=InteractionMode.MANUAL)
+        self.assertEqual(await self.provider_tools_in_turn(), set())
+        self.assertEqual(
+            await self.provider_tools_in_turn(AuthSourceChoice.SOCRATIC_BOTS),
+            everything,
+        )
+
+        await Conversation.active_objects.filter(pk=self.chat.pk).aupdate(
+            manual_tools=[ProviderTool.WEB_SEARCH]
+        )
+        self.assertEqual(await self.provider_tools_in_turn(), {ProviderTool.WEB_SEARCH})
+        await sync_to_async(self.set_mode)(chat=InteractionMode.AUGMENTED)
+        self.assertEqual(await self.provider_tools_in_turn(), everything)
+
+    async def test_manual_tells_the_model_which_tools_are_off(self):
+        policy = ChatToolPolicy(self.reply, self.chat, self.user)
+        self.assertIsNone(await policy.opening_note(has_tools=False))
+
+        await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
+        await Conversation.active_objects.filter(pk=self.chat.pk).aupdate(
+            manual_tools=[ProviderTool.WEB_SEARCH]
+        )
+        note = await policy.opening_note(has_tools=False)
+        self.assertIn("has not turned on: Web Fetch, Code sandbox.", note)
+        self.assertNotIn(MANUAL_OPENING_NOTE, note)
+        self.assertIn(MANUAL_OPENING_NOTE, await policy.opening_note(has_tools=True))
+
     async def test_panel_only_runs_tools_known_to_change_nothing(self):
         panel = EnsembleToolPolicy(self.chat, self.user)
         # Neither the mode nor an earlier approval lets several models repeat it.
@@ -491,6 +548,11 @@ class InteractionModeTests(TransactionTestCase):
         cleared = client.patch(url, {"interactionMode": None}, format="json")
         self.assertIsNone(cleared.json()["interactionMode"])
         unknown = client.patch(url, {"interactionMode": "reckless"}, format="json")
+        self.assertEqual(unknown.status_code, 400)
+
+        turned_on = client.patch(url, {"manualTools": ["web_search"]}, format="json")
+        self.assertEqual(turned_on.json()["manualTools"], ["web_search"])
+        unknown = client.patch(url, {"manualTools": ["shell"]}, format="json")
         self.assertEqual(unknown.status_code, 400)
 
         client.force_authenticate(

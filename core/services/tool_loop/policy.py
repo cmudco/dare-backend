@@ -77,7 +77,7 @@ class ProposedCall:
 
 
 class ToolLoopPolicy(Protocol):
-    async def opening_note(self) -> Optional[str]:
+    async def opening_note(self, has_tools: bool) -> Optional[str]:
         """Standing guidance for the turn, added to the system prompt."""
 
     async def stop_note(self) -> Optional[str]:
@@ -93,7 +93,7 @@ class ToolLoopPolicy(Protocol):
 class RunFreely:
     """Hosts whose tools were chosen up front and that have nobody to ask."""
 
-    async def opening_note(self) -> Optional[str]:
+    async def opening_note(self, has_tools: bool) -> Optional[str]:
         return None
 
     async def stop_note(self) -> Optional[str]:

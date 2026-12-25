@@ -45,7 +45,7 @@ from assistant.services.proposal_service import propose_in_mode
 from assistant.services.suggestion_service import account_suggestions
 from billing.constants import UserWalletPreferenceTypeChoice
 from billing.models import UserWalletPreference, Wallet
-from conversations.constants import ConversationSource, SenderType
+from conversations.constants import ConversationSource, ProviderTool, SenderType
 from conversations.models import Conversation, Message
 from conversations.services.interaction_policy import rules_for
 from feature_flags.services import resolve_flags_for_user
@@ -218,11 +218,19 @@ def _conversation(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     )
     if conversation is None:
         return {"success": False, "error": "Conversation not found."}
+    rules = rules_for(conversation.pk)
+    manual = rules.mode == InteractionMode.MANUAL
     enabled_tools = [
+        tool.label.lower()
+        for tool in ProviderTool
+        if (
+            tool in rules.manual_tools
+            if manual
+            else getattr(conversation, tool.turn_key)
+        )
+    ] + [
         label
         for label, enabled in (
-            ("web search", conversation.web_search_enabled),
-            ("web fetch", conversation.web_fetch_enabled),
             ("image generation", conversation.image_generation_enabled),
             ("audio transcription", conversation.audio_transcription_enabled),
             ("artifacts", conversation.artifacts_enabled),
@@ -240,7 +248,7 @@ def _conversation(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
         "latest_reply_model": reply
         and (reply.llm.name if reply.llm else reply.litellm_model_name),
         "latest_reply_line_up": _line_up(reply),
-        "interaction_mode": str(InteractionMode(rules_for(conversation.pk).mode).label),
+        "interaction_mode": str(InteractionMode(rules.mode).label),
         "rag_mode": conversation.get_rag_mode_display(),
         "saved_prompt": conversation.prompt.title if conversation.prompt else None,
         "project": conversation.project.name if conversation.project else None,
@@ -253,9 +261,6 @@ def _conversation(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
         "full_text_folders": len(conversation.selected_read_folder_ids),
         "searchable_files": len(conversation.selected_embedding_ids or []),
         "full_text_files": len(conversation.selected_file_ids or []),
-        "searchable_folders": len(conversation.selected_folder_ids),
-        "full_text_folders": len(conversation.selected_read_folder_ids),
-        "knowledge_graphs": len(conversation.selected_graph_ids),
         "shared_libraries": len(conversation.selected_library_ids or []),
         "enabled_tools": enabled_tools,
         "connected_services": [

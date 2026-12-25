@@ -137,6 +137,20 @@ class ToolCallOrigin(models.TextChoices):
     PROVIDER = "provider", "Provider"
 
 
+class ProviderTool(models.TextChoices):
+    """What a model's provider runs by itself. It cannot stop to ask first, so
+    in Manual mode each one stays off until the user turns it on for the chat."""
+
+    WEB_SEARCH = "web_search", "Web Search"
+    WEB_FETCH = "web_fetch", "Web Fetch"
+    CODE_SANDBOX = "code_sandbox", "Code sandbox"
+
+    @property
+    def turn_key(self) -> str:
+        """The turn payload's switch for this tool."""
+        return f"{self.value}_enabled"
+
+
 # Default message sender names
 DEFAULT_AI_SENDER_NAME = "AI Assistant"
 DEFAULT_ANONYMOUS_USER_NAME = "Anonymous User"
