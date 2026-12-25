@@ -105,7 +105,7 @@ class DocumentOcrApprovalService:
             )
 
             file.status = FileStatus.PROCESSING
-            file.processing_stage = FileProcessingStage.ENRICHING
+            file.processing_stage = FileProcessingStage.QUEUED
             file.error_message = None
             file.save(update_fields=["status", "processing_stage", "error_message"])
 

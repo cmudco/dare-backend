@@ -85,7 +85,7 @@ class DocumentReprocessingService:
             job_id = str(uuid4())
             file.job_id = job_id
             file.status = FileStatus.PROCESSING
-            file.processing_stage = FileProcessingStage.PARSING
+            file.processing_stage = FileProcessingStage.QUEUED
             file.save(update_fields=["job_id", "status", "processing_stage"])
         try:
             # Tasks import ingestion services, so resolve this entrypoint after startup.

@@ -24,6 +24,7 @@ from files.constants import (
     MAX_UPLOAD_SIZE,
     MAX_UPLOAD_SIZE_MB,
     DocumentProcessingMode,
+    FileProcessingStage,
     FileStatus,
 )
 from files.models import File, Folder, Tag
@@ -169,6 +170,11 @@ class FileUploadService:
             file_type=file_type,
             storage_backend=storage_backend,
             status=file_status,
+            processing_stage=(
+                FileProcessingStage.QUEUED
+                if file_status == FileStatus.PROCESSING
+                else FileProcessingStage.COMPLETE
+            ),
             vector_db_source=user.vector_db if (is_valid and not is_media) else None,
             is_media=is_media,
             media_type=media_type,

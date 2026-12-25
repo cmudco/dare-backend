@@ -81,6 +81,7 @@ class DocumentOcrStatus(models.TextChoices):
 
 
 class FileProcessingStage(models.TextChoices):
+    QUEUED = "queued", "Waiting in line"
     PARSING = "parsing", "Analyzing document"
     ENRICHING = "enriching", "Describing visuals"
     EMBEDDING = "embedding", "Creating embeddings"
