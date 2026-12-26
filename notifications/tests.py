@@ -85,22 +85,6 @@ class NotificationHistoryTests(TestCase):
             [item["id"] for item in response.data["results"]], [self.unread.pk]
         )
 
-    def test_clearing_the_list_leaves_everyone_elses_system_news(self):
-        other = User.objects.create_user(email="other@example.com", password="password")
-        Notification.objects.create(title="Maintenance", message="Tonight")
-
-        self.client.delete("/api/notifications/clear-all/")
-
-        self.assertEqual(self.client.get("/api/notifications/").data["results"], [])
-        self.client.force_authenticate(other)
-        self.assertEqual(
-            [
-                item["title"]
-                for item in self.client.get("/api/notifications/").data["results"]
-            ],
-            ["Maintenance"],
-        )
-
 
 class NotifyTests(TestCase):
     def setUp(self):
@@ -155,17 +139,11 @@ class NotifyTests(TestCase):
         self.send().assert_called_once()
         self.send().assert_called_once()
 
-    def test_a_user_can_only_write_to_their_own_list(self):
-        other = User.objects.create_user(email="other@example.com", password="x")
-        client = APIClient()
-        client.force_authenticate(self.user)
-        news = {"title": "x", "message": "x", "user": other.pk}
-        self.assertEqual(client.post("/api/notifications/", news).status_code, 201)
-        self.assertEqual(Notification.objects.get().user, self.user)
-
     def test_a_client_cannot_store_a_script_as_a_link(self):
         client = APIClient()
-        client.force_authenticate(self.user)
+        client.force_authenticate(
+            User.objects.create_user(email="staff@example.com", is_staff=True)
+        )
         for url, expected in (("javascript:alert(1)", 400), ("https://cmu.edu", 201)):
             response = client.post(
                 "/api/notifications/",
@@ -178,3 +156,59 @@ class NotifyTests(TestCase):
                 format="json",
             )
             self.assertEqual(response.status_code, expected, url)
+
+
+class NotificationOwnershipTests(TestCase):
+    """People manage their own notifications; notices to others come from staff."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(email="ranger@example.com", password="pw")
+        self.other = User.objects.create_user(email="guide@example.com", password="pw")
+        self.staff = User.objects.create_user(
+            email="staff@example.com", password="pw", is_staff=True
+        )
+        self.notice = Notification.objects.create(title="Maintenance", message="Friday")
+        self.own = Notification.objects.create(
+            user=self.user, title="Shared with you", message="A file"
+        )
+
+    def client_for(self, user):
+        client = APIClient()
+        client.force_authenticate(user)
+        return client
+
+    def titles(self, user):
+        response = self.client_for(user).get("/api/notifications/")
+        return {row["title"] for row in response.json()["results"]}
+
+    def test_only_staff_send_notifications(self):
+        payload = {"title": "Hello", "message": "Read this", "user": self.other.id}
+
+        refused = self.client_for(self.user).post("/api/notifications/", payload)
+        self.assertEqual(refused.status_code, 403)
+        self.assertEqual(self.titles(self.other), {"Maintenance"})
+
+        sent = self.client_for(self.staff).post("/api/notifications/", payload)
+        self.assertEqual(sent.status_code, 201)
+        self.assertEqual(self.titles(self.other), {"Maintenance", "Hello"})
+
+    def test_deleting_a_notice_hides_it_only_for_that_person(self):
+        client = self.client_for(self.user)
+
+        response = client.delete(f"/api/notifications/{self.notice.id}/")
+
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(self.titles(self.user), {"Shared with you"})
+        self.assertEqual(self.titles(self.other), {"Maintenance"})
+
+    def test_deleting_an_own_notification_removes_it(self):
+        self.client_for(self.user).delete(f"/api/notifications/{self.own.id}/")
+
+        self.assertFalse(Notification.active_objects.filter(id=self.own.id).exists())
+
+    def test_clearing_all_hides_notices_only_for_that_person(self):
+        response = self.client_for(self.user).delete("/api/notifications/clear-all/")
+
+        self.assertEqual(response.data["cleared_count"], 2)
+        self.assertEqual(self.titles(self.user), set())
+        self.assertEqual(self.titles(self.other), {"Maintenance"})

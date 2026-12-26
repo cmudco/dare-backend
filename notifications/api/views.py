@@ -2,7 +2,7 @@ from django.db.models import Q, Case, When, CharField, Value, OuterRef, Subquery
 from django.utils import timezone
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 
 from common.pagination import CustomPageNumberPagination
@@ -116,15 +116,18 @@ class NotificationViewSet(viewsets.ModelViewSet):
             return NotificationDetailSerializer
         return NotificationListSerializer
 
-    def perform_create(self, serializer):
-        """
-        Staff may notify anyone, or everyone by naming no user. Anyone else
-        can only write to their own list.
-        """
-        if self.request.user.is_staff:
-            serializer.save()
+    def get_permissions(self):
+        """Only staff send notifications, to one person or to everyone."""
+        if self.action == 'create':
+            return [IsAdminUser()]
+        return super().get_permissions()
+
+    def perform_destroy(self, instance):
+        """A notice is shared, so deleting it only hides it for this person."""
+        if instance.user is None:
+            instance.archive_for_user(self.request.user)
         else:
-            serializer.save(user=self.request.user)
+            instance.delete()
 
     @action(detail=False, methods=['get'], url_path='stats')
     def get_stats(self, request):
