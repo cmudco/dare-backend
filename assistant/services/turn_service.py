@@ -18,12 +18,7 @@ from assistant.domain.page_context import resolve_page_context
 from assistant.domain.prompt import build_messages
 from assistant.models import AssistantMessage
 from assistant.services.account_tools import tools_for
-from assistant.services.thread_service import (
-    Turn,
-    begin_turn,
-    finish_turn,
-    prompt_text,
-)
+from assistant.services.thread_service import Turn, begin_turn, finish_turn, prompt_text
 from assistant.services.tool_loop_binding import AssistantToolLoopBinding
 from conversations.services.interaction_policy import assistant_mode
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
@@ -78,6 +73,7 @@ class AssistantTurnService:
             question=prompt_text(turn.question),
             page=page,
             history=turn.history,
+            cards=turn.cards,
             project=(turn.project.id, turn.project.name) if turn.project else None,
             docs_available=knowledge is not None,
             today=timezone.localdate(),

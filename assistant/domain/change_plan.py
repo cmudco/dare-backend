@@ -13,6 +13,8 @@ from assistant.constants import (
     PLAN_MAX_ACTIONS,
     PLAN_MAX_ITEMS,
     PLAN_NAME_MAX_LENGTH,
+    PLANNED_TYPES,
+    SUMMARY_MAX_LENGTH,
 )
 from assistant.constants import ProposalActionType as Type
 from assistant.domain.agent_draft import AgentDraft, parse_agent_draft
@@ -93,7 +95,7 @@ def parse_change_plan(arguments: dict) -> Tuple[ChangePlan, List[str]]:
             action = _action(entry, f"Action {index}", errors)
             if action is not None:
                 actions.append(action)
-    summary = str(arguments.get("summary") or "").strip()[:500]
+    summary = str(arguments.get("summary") or "").strip()[:SUMMARY_MAX_LENGTH]
     return ChangePlan(summary=summary, actions=tuple(actions)), errors
 
 
@@ -102,7 +104,7 @@ def _action(entry: Any, label: str, errors: List[str]) -> Optional[PlannedAction
         errors.append(f"{label} must be an object.")
         return None
     kind = entry.get("type")
-    if kind not in Type.values:
+    if kind not in PLANNED_TYPES:
         errors.append(f"{label} has unknown type {kind!r}.")
         return None
     label = f"{label} ({kind})"

@@ -1,5 +1,6 @@
 """Thread lifecycle and turn bookkeeping for the platform assistant."""
 
+import json
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -12,12 +13,15 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from assistant.constants import (
+    CARD_RESULT_LENGTH,
+    CARDS_REMEMBERED,
     HISTORY_MESSAGES,
     THREAD_HISTORY_LIMIT,
     THREAD_PAYLOAD_MESSAGES,
     THREAD_TITLE_LENGTH,
     AssistantMessageStatus,
     AssistantRole,
+    ProposalStatus,
 )
 from assistant.domain.prompt import HistoryTurn, about_news
 from assistant.models import (
@@ -58,6 +62,7 @@ class Turn:
     question: AssistantMessage
     reply: AssistantMessage
     history: Tuple[HistoryTurn, ...]
+    cards: Tuple[str, ...]
     project: Optional[PersonalProject]
     llm: LLM
     knowledge: Optional[KnowledgeScope]
@@ -203,7 +208,7 @@ def begin_turn(
             raise AssistantLimitReached(
                 _("You have used today's assistant messages. Try again tomorrow.")
             )
-        history = _history(thread)
+        history, cards = _history(thread), _cards(thread)
         asked = AssistantMessage.active_objects.create(
             thread=thread,
             role=AssistantRole.USER,
@@ -223,6 +228,7 @@ def begin_turn(
         question=asked,
         reply=reply,
         history=history,
+        cards=cards,
         project=thread.project,
         llm=llm,
         knowledge=knowledge,
@@ -264,6 +270,24 @@ def _history(thread: AssistantThread) -> Tuple[HistoryTurn, ...]:
         HistoryTurn(role=message.role, content=prompt_text(message))
         for message in list(newest)[::-1]
     )
+
+
+def _cards(thread: AssistantThread) -> Tuple[str, ...]:
+    """The latest cards of the thread and what became of each: the user presses
+    their buttons without telling the model."""
+    newest = AssistantProposal.active_objects.filter(message__thread=thread).order_by(
+        "-id"
+    )[:CARDS_REMEMBERED]
+    lines = []
+    for card in list(newest)[::-1]:
+        run = card.plan["actions"][0].get("run")
+        made = (
+            f"; made {json.dumps(run['result'])[:CARD_RESULT_LENGTH]}"
+            if run and run["result"] and card.status == ProposalStatus.APPLIED
+            else ""
+        )
+        lines.append(f"{card.summary}: {card.get_status_display().lower()}{made}")
+    return tuple(lines)
 
 
 def finish_turn(

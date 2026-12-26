@@ -25,12 +25,14 @@ from assistant.constants import (
     MAX_REPLY_TOKENS,
     MIN_REPLY_TOKENS,
     PLAN_MAX_ACTIONS,
+    PLANNED_TYPES,
     PROPOSE_CHANGES,
+    RUN_ACTION,
+    SEARCH_ACTIONS,
     SEARCH_MY_PROMPTS,
     SEARCH_PLATFORM_DOCS,
     START_PAGE_TOUR,
     TOUR_PAGES,
-    ProposalActionType,
 )
 from billing.constants import USAGE_PERIOD_DAYS
 
@@ -380,7 +382,7 @@ def propose_changes_schema() -> Dict:
                     "properties": {
                         "type": {
                             "type": "string",
-                            "enum": list(ProposalActionType.values),
+                            "enum": list(PLANNED_TYPES),
                         },
                         "name": {
                             "type": "string",
@@ -408,6 +410,45 @@ def propose_changes_schema() -> Dict:
             },
         },
         required=("summary", "actions"),
+    )
+
+
+def search_actions_schema() -> Dict:
+    return _function(
+        SEARCH_ACTIONS,
+        "Find what you can look up or do in DARE for the user beyond your other "
+        "tools: open a chat on a file, build a knowledge graph, write or edit a "
+        "prompt, rename, copy, share, publish, read a chat or a workflow run, search "
+        "inside files and past chats, what is new in DARE, and more. Returns the best matches with their "
+        "inputs, and the names of all actions. Then call run_action.",
+        {
+            "query": {
+                "type": "string",
+                "description": "What the user wants done, in a few words.",
+            }
+        },
+        required=("query",),
+    )
+
+
+def run_action_schema() -> Dict:
+    return _function(
+        RUN_ACTION,
+        "Run one action from search_actions. An action whose effect is reads answers "
+        "at once. Any other becomes a card, and the result says whether it was "
+        "applied or waits for the user to press its button.",
+        {
+            "name": {
+                "type": "string",
+                "description": "Name exactly as search_actions gave it.",
+            },
+            "inputs": {
+                "type": "object",
+                "description": "The inputs that action asks for, with ids you looked "
+                "up. Leave out what the user did not ask for.",
+            },
+        },
+        required=("name", "inputs"),
     )
 
 

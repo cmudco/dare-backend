@@ -30,6 +30,13 @@ class PromptViewSet(viewsets.ModelViewSet):
             status=error.status_code,
         )
 
+    @staticmethod
+    def _stays_default(request, prompt: Prompt) -> bool:
+        """An edit that says nothing about the default leaves it as it is."""
+        return request.data.get(
+            'is_default', prompt.pk == request.user.default_prompt_id
+        )
+
     def get_queryset(self):
         return (
             Prompt.active_objects.filter(user=self.request.user)
@@ -62,7 +69,7 @@ class PromptViewSet(viewsets.ModelViewSet):
                 prompt=instance,
                 validated_data=serializer.validated_data,
                 user=request.user,
-                is_default=request.data.get('is_default', False),
+                is_default=self._stays_default(request, instance),
             )
         except PromptServiceError as error:
             return self._service_error_response(error)
@@ -90,7 +97,7 @@ class PromptViewSet(viewsets.ModelViewSet):
         PromptService.set_default_prompt(
             user=request.user,
             prompt=instance,
-            is_default=request.data.get('is_default', False),
+            is_default=self._stays_default(request, instance),
         )
         return Response(serializer.data)
 

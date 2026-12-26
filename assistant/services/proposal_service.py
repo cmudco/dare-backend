@@ -5,12 +5,13 @@ are separate user requests; each action can go back and forth any number of
 times because undo reverts exactly what the last apply journaled.
 """
 
+from dataclasses import asdict
 from typing import Any, Dict, Iterable, List, Optional
 
 from django.db import transaction
 from django.utils import timezone
 
-from assistant.constants import ProposalActionStatus
+from assistant.constants import SUMMARY_MAX_LENGTH, ProposalActionStatus
 from assistant.constants import ProposalActionType as Type
 from assistant.constants import ProposalStatus
 from assistant.domain.change_plan import (
@@ -39,6 +40,8 @@ from feature_flags.constants import ENABLE_RAG
 from feature_flags.services import is_flag_enabled_for_user
 from files.models import Tag
 from knowledge_graph.models import KnowledgeGraph
+from mcp.services.dare_actions import ActionInvalid, Prepared, prepare, run
+from mcp.services.dare_api import ApiRefused
 from users.constants import InteractionMode
 
 MANUAL_CHANGES_ERROR = (
@@ -102,16 +105,104 @@ def propose_changes(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+@transaction.atomic
 def propose_in_mode(user, arguments: Dict[str, Any], mode: str) -> Dict[str, Any]:
     """``mode`` decides what a plan of changes becomes: refused in Manual, a
-    card to review in Augmented, applied (with Undo) in Automated."""
+    card to review in Augmented, applied in Automated as far as it can be undone."""
     if mode == InteractionMode.MANUAL:
         return {"success": False, "error": MANUAL_CHANGES_ERROR}
     result = propose_changes(user, arguments)
     if mode == InteractionMode.AUTOMATED and result["success"]:
-        apply_actions(user, result["proposal_id"])
-        result["applied"] = True
+        result["applied"] = _apply_undoable(user, result["proposal_id"])
     return result
+
+
+def _apply_undoable(user, proposal_id: int) -> bool:
+    """Apply what the user can take back; the rest waits on the card. Returns
+    whether that was everything."""
+    actions = _locked(user, proposal_id).plan["actions"]
+    undoable = [action["id"] for action in actions if action["can_undo"]]
+    if undoable:
+        apply_actions(user, proposal_id, undoable)
+    return len(undoable) == len(actions)
+
+
+def run_action(user, arguments: Dict[str, Any], mode: str) -> Dict[str, Any]:
+    """Run an action of the DARE MCP as ``mode`` allows. One that reads answers
+    at once; any other is a card, applied already only in Automated and only
+    when the user can take it back or lose nothing by it."""
+    try:
+        prepared = prepare(
+            user, str(arguments.get("name")), arguments.get("inputs") or {}
+        )
+        if prepared.action.reads:
+            answer = run(user, prepared.action.name, prepared.arguments).result
+            return {"success": True, "answer": answer}
+        if mode == InteractionMode.MANUAL:
+            return {"success": False, "error": MANUAL_CHANGES_ERROR}
+        applies_now = mode == InteractionMode.AUTOMATED and not prepared.asks_first
+        return _card(user, prepared, applies_now)
+    except (ActionInvalid, ApiRefused) as problem:
+        return {"success": False, "error": str(problem)}
+
+
+@transaction.atomic
+def _card(user, prepared: Prepared, applies_now: bool) -> Dict[str, Any]:
+    proposal = AssistantProposal.active_objects.create(
+        user=user,
+        summary=prepared.title[:SUMMARY_MAX_LENGTH],
+        plan={"actions": [_stored_run(prepared)]},
+    )
+    result = {"success": True, "proposal_id": proposal.id, "card": prepared.title}
+    if not applies_now:
+        return {
+            **result,
+            "applied": False,
+            "waits_for_button": prepared.action.button,
+            "price_usd": prepared.price_usd,
+        }
+    action = apply_actions(user, proposal.id).plan["actions"][0]
+    if action["status"] != ProposalActionStatus.APPLIED:
+        raise ApiRefused(action["notes"][0])
+    return {
+        **result,
+        "applied": True,
+        "result": action["run"]["result"],
+        "notes": action["notes"],
+    }
+
+
+def _stored_run(prepared: Prepared) -> Dict[str, Any]:
+    action = prepared.action
+    return {
+        "id": "1",
+        "type": Type.RUN_ACTION,
+        "name": prepared.title,
+        "is_new": False,
+        "description": "",
+        "agent": None,
+        "max_tokens": None,
+        "can_undo": action.can_undo,
+        "files": [],
+        "conversations": [],
+        "status": ProposalActionStatus.PENDING,
+        "notes": [],
+        "journal": None,
+        "run": {
+            "action": action.name,
+            "inputs": prepared.arguments,
+            "area": action.area,
+            "effect": action.effect.value,
+            "button": action.button,
+            "details": [asdict(detail) for detail in prepared.details],
+            "price_usd": prepared.price_usd,
+            "seen_by_others": prepared.seen_by_others,
+            "question": prepared.arguments.get("question", ""),
+            "goes_there": action.goes_there,
+            "page": "",
+            "result": None,
+        },
+    }
 
 
 def _reference_errors(user, actions, file_names, chat_titles, roster) -> List[str]:
@@ -180,7 +271,7 @@ def _stored(
         "description": action.description,
         "agent": stored_agent(action.agent, roster, user) if action.agent else None,
         "max_tokens": action.max_tokens,
-        "can_undo": _undo_of(action.type) is not None,
+        "can_undo": HANDLERS[action.type][1] is not None,
         "files": [{"id": i, "name": file_names[i]} for i in action.file_ids],
         "conversations": [
             {"id": i, "title": chat_titles[i]} for i in action.conversation_ids
@@ -189,11 +280,6 @@ def _stored(
         "notes": [],
         "journal": None,
     }
-
-
-def _undo_of(action_type: str):
-    _, undo = HANDLERS[action_type]
-    return undo
 
 
 def _locked(user, proposal_id: int) -> AssistantProposal:
@@ -251,7 +337,11 @@ def apply_actions(
             except ModelChoiceInvalid as exc:
                 raise ProposalConflict(str(exc))
         apply, _ = HANDLERS[action["type"]]
-        journal, notes = apply(user, action)
+        try:
+            journal, notes = apply(user, action)
+        except ApiRefused as refusal:
+            action["notes"] = [str(refusal)]
+            continue
         action.update(status=ProposalActionStatus.APPLIED, journal=journal, notes=notes)
     return _save(proposal)
 
@@ -265,11 +355,15 @@ def undo_actions(
     for action in reversed(
         _selected(proposal, action_ids, ProposalActionStatus.APPLIED)
     ):
-        undo = _undo_of(action["type"])
-        if undo is None:
+        if not action.get("can_undo", True):
             continue
+        _, undo = HANDLERS[action["type"]]
         journal = action["journal"]
-        notes = undo(user, journal) if journal else ["Nothing to undo."]
+        try:
+            notes = undo(user, journal) if journal else ["Nothing to undo."]
+        except ApiRefused as refusal:
+            action["notes"] = [str(refusal)]
+            continue
         action.update(status=ProposalActionStatus.PENDING, journal=None, notes=notes)
         if action["type"] == Type.CREATE_AGENT:
             action["agent"]["selected_model_ref"] = None

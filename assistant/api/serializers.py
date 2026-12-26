@@ -13,6 +13,7 @@ from assistant.constants import (
     SuggestionLevel,
 )
 from assistant.models import AssistantMessage, AssistantProposal
+from mcp.domain.dare_actions.types import Effect
 
 
 class ProposalFileSerializer(serializers.Serializer):
@@ -50,6 +51,27 @@ class ProposalAgentSerializer(serializers.Serializer):
     selected_model_ref = serializers.CharField(allow_null=True)
 
 
+class RunDetailSerializer(serializers.Serializer):
+    label = serializers.CharField()
+    value = serializers.CharField()
+
+
+class ProposalRunSerializer(serializers.Serializer):
+    """An action of the DARE MCP; its raw inputs and answer stay private."""
+
+    area = serializers.CharField()
+    effect = serializers.ChoiceField(choices=[effect.value for effect in Effect])
+    button = serializers.CharField()
+    details = RunDetailSerializer(many=True)
+    price_usd = serializers.FloatField(allow_null=True)
+    seen_by_others = serializers.BooleanField()
+    # Waits in the message box of the chat the action opens.
+    question = serializers.CharField(allow_blank=True)
+    goes_there = serializers.BooleanField()
+    # Where to see the result; empty until it ran.
+    page = serializers.CharField(allow_blank=True)
+
+
 class ProposalActionSerializer(serializers.Serializer):
     """One proposed change as the user sees it; the undo journal stays private."""
 
@@ -65,6 +87,7 @@ class ProposalActionSerializer(serializers.Serializer):
     # Nor do plans from before these two were added.
     max_tokens = serializers.IntegerField(allow_null=True, default=None)
     can_undo = serializers.BooleanField(default=True)
+    run = ProposalRunSerializer(allow_null=True, default=None)
     status = serializers.ChoiceField(choices=ProposalActionStatus.choices)
     notes = serializers.ListField(child=serializers.CharField())
 

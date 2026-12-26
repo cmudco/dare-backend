@@ -3,7 +3,7 @@
 Every ``apply`` returns a journal of exactly what it changed (skipping what
 was already in place) plus notes for the user; ``undo`` reverts only what its
 journal recorded, so applying and undoing can go back and forth safely. An
-action whose ``undo`` is None is applied for good.
+action stored with ``can_undo`` false is applied for good.
 Deletes are soft: the rows stay and undo restores them.
 """
 
@@ -33,6 +33,8 @@ from files.services.document_reprocessing_service import (
 )
 from files.services.trash_service import move_to_trash, restore_files
 from knowledge_graph.models import KnowledgeGraph
+from mcp.services import dare_actions
+from mcp.services.dare_api import ApiRefused
 from projects.models import PersonalProject
 from projects.services.project_service import touch_project
 
@@ -517,6 +519,38 @@ def _undo_delete_project(user, journal: Journal) -> Notes:
     return []
 
 
+# --- Actions of the DARE MCP -------------------------------------------------
+
+
+def _apply_run_action(user, action: Action) -> Tuple[Journal, Notes]:
+    ran = action["run"]
+    if ran["price_usd"] is not None:
+        price = dare_actions.price_now(user, ran["action"], ran["inputs"])
+        agreed, ran["price_usd"] = ran["price_usd"], price
+        if price > agreed:
+            raise ApiRefused("The price went up. Press again if that is all right.")
+    outcome = dare_actions.run(user, ran["action"], ran["inputs"])
+    ran.update(page=outcome.page, result=outcome.result)
+    journal = {
+        "action": ran["action"],
+        "inputs": ran["inputs"],
+        "before": outcome.before,
+        "after": outcome.after,
+    }
+    return journal, outcome.notes
+
+
+def _undo_run_action(user, journal: Journal) -> Notes:
+    dare_actions.undo(
+        user,
+        journal["action"],
+        journal["inputs"],
+        journal["before"],
+        journal["after"],
+    )
+    return []
+
+
 HANDLERS: Dict[
     str,
     Tuple[
@@ -552,4 +586,5 @@ HANDLERS: Dict[
     Type.CREATE_AGENT: (_apply_create_agent, _undo_create_agent),
     Type.SET_MAX_TOKENS: (_apply_set_max_tokens, _undo_set_max_tokens),
     Type.REPROCESS_FILES: (_apply_reprocess_files, None),
+    Type.RUN_ACTION: (_apply_run_action, _undo_run_action),
 }

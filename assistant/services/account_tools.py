@@ -1,4 +1,4 @@
-"""Read-only account tools the assistant calls on the user's behalf.
+"""The account tools the assistant calls on the user's behalf.
 
 Every query is scoped to the authenticated user passed in by the tool loop;
 ids in the model's arguments only select among that user's own records.
@@ -29,6 +29,8 @@ from assistant.constants import (
     LIST_MY_WORKFLOWS,
     LIST_SUGGESTIONS,
     PROPOSE_CHANGES,
+    RUN_ACTION,
+    SEARCH_ACTIONS,
     SEARCH_MY_PROMPTS,
     START_PAGE_TOUR,
     TOUR_PAGES,
@@ -41,7 +43,7 @@ from assistant.services.feature_tools import (
     list_my_research,
     list_my_workflows,
 )
-from assistant.services.proposal_service import propose_in_mode
+from assistant.services.proposal_service import propose_in_mode, run_action
 from assistant.services.suggestion_service import account_suggestions
 from billing.constants import UserWalletPreferenceTypeChoice
 from billing.models import UserWalletPreference, Wallet
@@ -52,6 +54,7 @@ from feature_flags.services import resolve_flags_for_user
 from files.constants import FileStatus
 from files.models import File
 from knowledge_graph.models import KnowledgeGraph
+from mcp.services.dare_actions import search_actions
 from projects.services.project_service import owned_projects
 from users.constants import InteractionMode
 from users.services.stats_service import get_user_stats
@@ -86,6 +89,15 @@ def execute_account_tool(
         return _READERS[tool_name](user, arguments)
     if tool_name == PROPOSE_CHANGES:
         return propose_in_mode(user, arguments, mode)
+    if tool_name == SEARCH_ACTIONS:
+        found = search_actions(
+            user,
+            str(arguments.get("query") or ""),
+            reads_only=mode == InteractionMode.MANUAL,
+        )
+        return {"success": True, **found}
+    if tool_name == RUN_ACTION:
+        return run_action(user, arguments, mode)
     if tool_name == START_PAGE_TOUR:
         return _start_page_tour(arguments)
     return {"success": False, "error": f"Unknown assistant tool: {tool_name}"}

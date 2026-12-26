@@ -23,6 +23,8 @@ from assistant.domain.tool_schemas import (
     list_my_workflows_schema,
     list_suggestions_schema,
     propose_changes_schema,
+    run_action_schema,
+    search_actions_schema,
     search_my_prompts_schema,
     search_platform_docs_schema,
     start_page_tour_schema,
@@ -1069,6 +1071,10 @@ class DareToolRegistry:
         "propose_changes": _assistant_tool(
             "propose_changes", "Propose Changes", propose_changes_schema
         ),
+        "search_actions": _assistant_tool(
+            "search_actions", "Search Actions", search_actions_schema
+        ),
+        "run_action": _assistant_tool("run_action", "Run Action", run_action_schema),
         "start_page_tour": _assistant_tool(
             "start_page_tour", "Start Page Tour", start_page_tour_schema
         ),

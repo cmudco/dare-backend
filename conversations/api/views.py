@@ -268,12 +268,14 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
         elif user:
             # Only DARE chats run under an assessment's rules, so only they join it.
             extra["assessment"] = running_assessment_for(user)
+        # Defaults fill in only what the caller did not choose.
+        chosen = frozenset(serializer.validated_data)
         serializer.save(user=user, source=platform_source, **extra)
-        if user and hasattr(user, "default_prompt") and user.default_prompt:
+        if user and user.default_prompt and "prompt" not in chosen:
             serializer.instance.prompt = user.default_prompt
             serializer.instance.save()
         if serializer.instance.project_id:
-            start_chat_in_project(serializer.instance)
+            start_chat_in_project(serializer.instance, chosen)
 
     @action(detail=False, methods=["patch"], url_path="update-sort-order")
     def update_sort_order(self, request):

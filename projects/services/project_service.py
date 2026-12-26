@@ -1,7 +1,7 @@
 """Use cases for personal projects: listing, new-chat defaults, deletion, memory scope."""
 
 from dataclasses import dataclass
-from typing import Collection, Iterable, Optional, Tuple
+from typing import AbstractSet, Collection, Dict, Iterable, List, Optional, Tuple
 
 from django.db import transaction
 from django.db.models import Count, Max, Q, QuerySet
@@ -19,6 +19,18 @@ from projects.constants import ProjectMemoryScope, ProjectSourceMode
 from projects.models import PersonalProject
 from prompts.services.prompt_service import PromptService, PromptServiceError
 from sharing.services.sharing_service import SharingService
+
+# The chat fields that say what it reads or searches.
+CHAT_SOURCES = frozenset(
+    {
+        "selected_file_ids",
+        "selected_embedding_ids",
+        "selected_folder_ids",
+        "selected_read_folder_ids",
+        "selected_library_ids",
+        "selected_graph_ids",
+    }
+)
 
 _LIVE_CHATS = Q(conversations__is_active=True, conversations__is_deleted=False)
 
@@ -107,16 +119,41 @@ def chat_reads_full_files(project: PersonalProject, file_ids: Tuple[int, ...]) -
     return measure_files(files, project.default_model, project.user).fits(budget)
 
 
-def start_chat_in_project(conversation: Conversation) -> None:
-    """Copy the project's defaults onto a freshly created chat.
+def start_chat_in_project(
+    conversation: Conversation, chosen: AbstractSet[str] = frozenset()
+) -> None:
+    """Copy the project's defaults onto a freshly created chat, except for the
+    fields already ``chosen`` for it.
 
     Runs after the user's default prompt is applied, so a project prompt wins.
     """
     project = conversation.project
+    defaults = {
+        "web_search_enabled": project.web_search_enabled,
+        "artifacts_enabled": project.artifacts_enabled,
+        "memory_enabled": project.memory_enabled,
+    }
+    if project.prompt_id:
+        defaults["prompt"] = project.prompt
+    if project.default_model_id:
+        defaults["selected_model"] = project.default_model
+    # A chat opened on a document is about that one, not the whole project.
+    if not chosen & CHAT_SOURCES:
+        defaults.update(_chat_sources(project))
+    defaults = {
+        field: value for field, value in defaults.items() if field not in chosen
+    }
+    for field, value in defaults.items():
+        setattr(conversation, field, value)
+    conversation.save(update_fields=[*defaults, "updated_at"])
+    touch_project(project)
+
+
+def _chat_sources(project: PersonalProject) -> Dict[str, List[int]]:
+    """The project's sources as a new chat of it picks them."""
     sources = resolve_chat_sources(project)
     if chat_reads_full_files(project, sources.file_ids):
-        conversation.selected_file_ids = list(sources.file_ids)
-        conversation.selected_embedding_ids = []
+        read, searched = list(sources.file_ids), []
     else:
         # A document dropped into a chat has no search index: read it in full.
         unindexed = set(
@@ -124,34 +161,13 @@ def start_chat_in_project(conversation: Conversation) -> None:
             .filter(id__in=sources.file_ids, status=FileStatus.STORED)
             .values_list("id", flat=True)
         )
-        conversation.selected_file_ids = [
-            file_id for file_id in sources.file_ids if file_id in unindexed
-        ]
-        conversation.selected_embedding_ids = [
-            file_id for file_id in sources.file_ids if file_id not in unindexed
-        ]
-    conversation.selected_library_ids = list(sources.library_ids)
-    if project.prompt_id:
-        conversation.prompt_id = project.prompt_id
-    if project.default_model_id:
-        conversation.selected_model_id = project.default_model_id
-    conversation.web_search_enabled = project.web_search_enabled
-    conversation.artifacts_enabled = project.artifacts_enabled
-    conversation.memory_enabled = project.memory_enabled
-    conversation.save(
-        update_fields=[
-            "selected_file_ids",
-            "selected_embedding_ids",
-            "selected_library_ids",
-            "prompt",
-            "selected_model",
-            "web_search_enabled",
-            "artifacts_enabled",
-            "memory_enabled",
-            "updated_at",
-        ]
-    )
-    touch_project(project)
+        read = [file_id for file_id in sources.file_ids if file_id in unindexed]
+        searched = [file_id for file_id in sources.file_ids if file_id not in unindexed]
+    return {
+        "selected_file_ids": read,
+        "selected_embedding_ids": searched,
+        "selected_library_ids": list(sources.library_ids),
+    }
 
 
 def set_project_instructions(project: PersonalProject, instructions: str) -> None:

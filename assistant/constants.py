@@ -34,6 +34,10 @@ USAGE_TOP_MODELS = 10
 PLAN_MAX_ACTIONS = 25
 PLAN_MAX_ITEMS = 100
 PLAN_NAME_MAX_LENGTH = 255
+SUMMARY_MAX_LENGTH = 500
+# The latest cards of a thread the model is reminded of, and what each made.
+CARDS_REMEMBERED = 10
+CARD_RESULT_LENGTH = 200
 AGENT_DESCRIPTION_MAX_LENGTH = 1000
 AGENT_MAX_MODEL_OPTIONS = 3
 # One sentence on why a model, or web search, suits the user's task.
@@ -61,6 +65,8 @@ LIST_MY_CONNECTIONS = "list_my_connections"
 GET_USAGE_BREAKDOWN = "get_usage_breakdown"
 LIST_SUGGESTIONS = "list_suggestions"
 PROPOSE_CHANGES = "propose_changes"
+SEARCH_ACTIONS = "search_actions"
+RUN_ACTION = "run_action"
 START_PAGE_TOUR = "start_page_tour"
 
 # Page keys (see domain/page_context.PAGES) the client has a guided tour for.
@@ -83,10 +89,10 @@ TOUR_PAGES = (
 )
 
 # Tools over the requesting user's own data; ToolExecutionService routes them
-# to the assistant executor with the authenticated user. Only propose_changes can
-# write, and the user's interaction mode decides whether it is refused, recorded
-# for them to apply, or applied at once with Undo. The tour tool only tells the
-# client which tour to open.
+# to the assistant executor with the authenticated user. Only propose_changes and
+# run_action can write, and the user's interaction mode decides whether that is
+# refused, recorded for them to apply, or applied at once. The tour tool only
+# tells the client which tour to open.
 ACCOUNT_TOOLS = frozenset(
     {
         GET_ACCOUNT_OVERVIEW,
@@ -104,6 +110,8 @@ ACCOUNT_TOOLS = frozenset(
         GET_USAGE_BREAKDOWN,
         LIST_SUGGESTIONS,
         PROPOSE_CHANGES,
+        SEARCH_ACTIONS,
+        RUN_ACTION,
         START_PAGE_TOUR,
     }
 )
@@ -185,6 +193,13 @@ class ProposalActionType(models.TextChoices):
     CREATE_AGENT = "create_agent", _("Create an agent")
     SET_MAX_TOKENS = "set_max_tokens", _("Change how long replies in chats can be")
     REPROCESS_FILES = "reprocess_files", _("Read files again")
+    RUN_ACTION = "run_action", _("Run an action of the DARE MCP")
+
+
+# What propose_changes may plan; an action of the DARE MCP comes from run_action.
+PLANNED_TYPES = tuple(
+    kind for kind in ProposalActionType.values if kind != ProposalActionType.RUN_ACTION
+)
 
 
 class SuggestionKind(models.TextChoices):

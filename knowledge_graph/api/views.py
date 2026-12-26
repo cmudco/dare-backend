@@ -1,6 +1,12 @@
+import logging
+from functools import partial
+from uuid import uuid4
+
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_rq import enqueue, get_connection
+from redis.exceptions import RedisError
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -14,34 +20,28 @@ from core.services.rag import build_pipeline
 from core.services.rag.dtos import RetrievalRequest
 from feature_flags.permissions import IsRagEnabled
 from files.models import File, Folder
-from knowledge_graph.api.serializers import (
-    ApproveSerializer,
-    AskSerializer,
-    DiscoverSerializer,
-    GraphCreateSerializer,
-    GraphUpdateSerializer,
-    LabelCreateSerializer,
-    LabelWriteSerializer,
-    MergeSerializer,
-    SeparateSerializer,
-)
-from knowledge_graph.constants import MAX_RELATION_LABELS, GraphStatus, LabelSource
+from knowledge_graph.api.serializers import (ApproveSerializer, AskSerializer,
+                                             DiscoverSerializer,
+                                             GraphCreateSerializer,
+                                             GraphUpdateSerializer,
+                                             LabelCreateSerializer,
+                                             LabelWriteSerializer,
+                                             MergeSerializer,
+                                             SeparateSerializer)
+from knowledge_graph.constants import (MAX_RELATION_LABELS, GraphStatus,
+                                       LabelSource)
 from knowledge_graph.models import EntityCluster, KnowledgeGraph, RelationLabel
 from knowledge_graph.services.cluster_service import EntityClusterService
 from knowledge_graph.services.graph_news import graph_moves_on
-from knowledge_graph.services.graph_view_service import (
-    MAX_NAMES_PAGE,
-    PAGE_SIZES,
-    GraphViewService,
-)
+from knowledge_graph.services.graph_view_service import (MAX_NAMES_PAGE,
+                                                         PAGE_SIZES,
+                                                         GraphViewService)
 from knowledge_graph.services.relation_service import RelationBuildService
-from knowledge_graph.tasks import (
-    build_graph_relations,
-    check_graph_names,
-    discover_graph_labels,
-    prepare_graph,
-)
+from knowledge_graph.tasks import (build_graph_relations, check_graph_names,
+                                   discover_graph_labels, prepare_graph)
 from projects.services.project_service import selected_source_files
+
+logger = logging.getLogger(__name__)
 
 BUSY_STATUSES = (
     GraphStatus.PREPARING,
@@ -50,6 +50,16 @@ BUSY_STATUSES = (
     GraphStatus.CHECKING_NAMES,
 )
 ASK_TOP_K = 4
+
+
+def _queue_job(graph_id: int, job_id: str, job_function, *job_args) -> None:
+    try:
+        enqueue(job_function, graph_id, *job_args, job_id=job_id)
+    except RedisError:
+        logger.exception("Could not queue the job of graph %s", graph_id)
+        RelationBuildService.mark_failed(
+            graph_id, "DARE could not start this. Try again in a minute."
+        )
 
 
 class KnowledgeGraphViewSet(viewsets.ViewSet):
@@ -222,10 +232,12 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
         graph.error = ""
         if next_status == GraphStatus.BUILDING:
             graph.approved_at = timezone.now()
+        graph.job_id = str(uuid4())
         graph.save()
-        job = enqueue(job_function, graph.id, *job_args)
-        graph.job_id = job.id
-        graph.save(update_fields=["job_id", "updated_at"])
+        # A worker is quicker than a commit, and must find the graph.
+        transaction.on_commit(
+            partial(_queue_job, graph.id, graph.job_id, job_function, *job_args)
+        )
         graph_moves_on(graph)
         return Response(GraphViewService.summary(graph))
 

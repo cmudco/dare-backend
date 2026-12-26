@@ -7,6 +7,7 @@ from django.utils.translation import gettext_lazy as _
 from assistant.constants import (
     PAGE_PATH_MAX_LENGTH,
     SUGGESTION_SUBJECT_MAX_LENGTH,
+    SUMMARY_MAX_LENGTH,
     AssistantMessageStatus,
     AssistantRole,
     ProposalStatus,
@@ -197,7 +198,7 @@ class AssistantProposal(BaseModel):
         help_text=_("Assistant answer that presented the proposal."),
     )
     summary = models.CharField(
-        max_length=500, help_text=_("One-line description of the plan.")
+        max_length=SUMMARY_MAX_LENGTH, help_text=_("One-line description of the plan.")
     )
     plan = models.JSONField(
         help_text=_("{actions: [{id, type, name, files, conversations, status, ...}]}.")

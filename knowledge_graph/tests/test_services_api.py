@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -32,9 +31,19 @@ from notifications.models import Notification
 User = get_user_model()
 
 
-def run_job_now(job_function, *args):
+def run_job_now(job_function, *args, job_id):
     job_function(*args)
-    return SimpleNamespace(id="inline")
+
+
+def run_jobs_at_once(test):
+    """A test's transaction never commits, so its jobs would never start."""
+    for name, stand_in in (
+        ("enqueue", run_job_now),
+        ("transaction.on_commit", lambda start, **_options: start()),
+    ):
+        starting = patch(f"knowledge_graph.api.views.{name}", stand_in)
+        starting.start()
+        test.addCleanup(starting.stop)
 
 
 def make_file(user, name, text, entities):
@@ -443,9 +452,7 @@ class TenantIsolationTests(TestCase):
             self.owner, "a.pdf", "MAPPA.", [("organization", "mappa", "MAPPA")]
         )
         self.api = APIClient()
-        starting = patch("knowledge_graph.api.views.enqueue", run_job_now)
-        starting.start()
-        self.addCleanup(starting.stop)
+        run_jobs_at_once(self)
 
     def test_create_and_read_own_graph(self):
         self.api.force_authenticate(self.owner)
@@ -600,9 +607,7 @@ class NameCheckTests(TestCase):
         self.graph.files.set([self.file])
         self.url = f"/api/knowledge-graphs/{self.graph.id}/recheck-names/"
         self.api = APIClient()
-        starting = patch("knowledge_graph.api.views.enqueue", run_job_now)
-        starting.start()
-        self.addCleanup(starting.stop)
+        run_jobs_at_once(self)
 
     def move(self, key, cluster):
         alias = ClusterAlias.objects.get(user=self.owner, key=key)
