@@ -42,6 +42,12 @@ ARTIFACT_CONTENT_TYPES = {
     "svg": "image/svg+xml",
 }
 
+# How long a tool waits to hear from the browser whether a new version ran.
+REPORT_TIMEOUT_SECONDS = 5
+
+# The code of a page writes its own error messages.
+MAX_REPORT_ERROR_CHARS = 500
+
 # source_tool for artifacts a user opens from a chat code block.
 SNIPPET_ARTIFACT_SOURCE_TOOL = "code_block"
 
