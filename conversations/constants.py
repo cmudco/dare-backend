@@ -92,17 +92,6 @@ class ArtifactStatus(models.TextChoices):
     ERROR = "error", "Error"
 
 
-class ArtifactAction(models.TextChoices):
-    """
-    Action type for artifact generation/modification.
-    Used by frontend to indicate user intent.
-    """
-
-    AUTO = "auto", "Auto Detect"
-    CREATE = "create", "Create New"
-    MODIFY = "modify", "Modify Existing"
-
-
 class ToolCallStatus(models.TextChoices):
     """Status of a tool call execution."""
 
@@ -204,10 +193,6 @@ Please analyze:
 
 Provide your assessment in a clear, encouraging format that helps track their progress toward the learning goals."""
 
-# Artifact configuration defaults
-DEFAULT_ARTIFACT_SECTIONS_PER_ITERATION = 3
-DEFAULT_ARTIFACT_MAX_ITERATIONS = 5
-
 
 # Error codes and messages
 class ErrorCode:
@@ -239,11 +224,6 @@ class ErrorCode:
     REGENERATE_ERROR = "regenerate_error"
     EDIT_ERROR = "edit_error"
     FINALIZE_ERROR = "finalize_error"
-
-    # Artifact errors
-    ARTIFACT_ERROR = "artifact_error"
-    ARTIFACT_NOT_FOUND = "artifact_not_found"
-    ARTIFACT_ALREADY_COMPLETE = "artifact_already_complete"
 
 
 # An answer that ran and failed; a refused send has its own alert in the chat.
@@ -291,12 +271,6 @@ class ErrorMessage:
     EDIT_ERROR = "Failed to edit message"
     FINALIZE_ERROR = "Failed to finalize message"
 
-    # Artifact errors
-    ARTIFACT_ERROR = "Failed to generate artifact"
-    ARTIFACT_NOT_FOUND = "Artifact not found"
-    ARTIFACT_ALREADY_COMPLETE = "Artifact is already complete"
-    MISSING_ARTIFACT_ID = "Missing artifact_id"
-
 
 # ============================================================================
 # Conversation Sharing Constants
@@ -323,22 +297,6 @@ class SharingErrorMessage:
     CONVERSATION_NOT_PUBLISHED = "Conversation not found or not published"
     CANNOT_PUBLISH_FORKED = "Cannot publish forked conversations. Only original conversations can be published."
 
-
-# Extension-to-Renderer Mapping for unified artifact system
-ARTIFACT_RENDERERS = {
-    ".json": "chart",  # application/vnd.dare.chart+json
-    ".mmd": "mermaid",  # text/mermaid
-    ".docx": "docx",
-    ".md": "markdown",
-    ".py": "code",
-    ".js": "code",
-    ".ts": "code",
-    ".jsx": "react",
-    ".tsx": "react",
-    ".html": "iframe",
-    ".svg": "svg",
-    ".pptx": "pptx",
-}
 
 # Content type mappings for artifacts
 ARTIFACT_CONTENT_TYPES = {

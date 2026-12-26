@@ -8,7 +8,7 @@ from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase, TransactionTestCase
 
 from conversations.constants import RagMode
-from core.services.dtos.builder import LLMQueryRequestBuilder
+from core.services.dtos.builder import ARTIFACT_TOOL_SLUGS, LLMQueryRequestBuilder
 from core.services.dtos.context_dto import ContextConfig
 from core.services.dtos.generation_dto import GenerationConfig
 from core.services.dtos.media_dto import MediaConfig
@@ -64,7 +64,6 @@ class SocraticBuilderGatingTests(SimpleTestCase):
             mcp_server_ids=[3, 9],
             dare_tool_slugs=["create_chart", "search_documents", "generate_image"],
         )
-        self.assertFalse(request.generation.artifacts_enabled)
         self.assertEqual(request.mcp_server_ids, ())
         self.assertEqual(request.dare_tool_slugs, ("search_documents",))
 
@@ -79,7 +78,7 @@ class SocraticBuilderGatingTests(SimpleTestCase):
             llm=_llm(),
             platform=None,
         )
-        self.assertTrue(request.generation.artifacts_enabled)
+        self.assertLessEqual(ARTIFACT_TOOL_SLUGS, set(request.dare_tool_slugs))
         self.assertEqual(request.mcp_server_ids, (3,))
 
 

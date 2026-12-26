@@ -1664,11 +1664,6 @@ class Artifact(BaseModel):
         """Calculate word count of generated content."""
         return len(self.content.split()) if self.content else 0
 
-    def increment_version(self):
-        """Increment version number on modification."""
-        self.version += 1
-        self.save(update_fields=["version", "updated_at"])
-
     def create_new_version(self) -> "Artifact":
         """
         Create a new version based on this artifact.

@@ -23,11 +23,10 @@ import socketio
 from django.utils.translation import gettext as _
 
 from conversations.socket_server import sio
-from conversations.models import Conversation, Artifact
+from conversations.models import Conversation
 from conversations.constants import (
     ErrorCode,
     ErrorMessage,
-    ArtifactStatus,
     ConversationSource,
     DEFAULT_ANONYMOUS_USER_NAME,
 )
@@ -212,7 +211,7 @@ class ChatNamespace(socketio.AsyncNamespace):
     
     async def on_disconnect(self, sid: str, reason: Optional[str] = None):
         """
-        Handle disconnection - cleanup session and pause artifacts.
+        Handle disconnection - cleanup session.
 
         Args:
             sid: Socket session ID
@@ -224,10 +223,7 @@ class ChatNamespace(socketio.AsyncNamespace):
                 return
 
             user = session.get('user')
-            # Subscription handlers can still hold this session dict while a
-            # disconnect is being processed. Snapshot before the first await
-            # so a concurrent unsubscribe cannot resize the set mid-iteration.
-            subscriptions = tuple(session.get('subscriptions', ()))
+            subscriptions = session.get('subscriptions', ())
             is_public = session.get('is_public', False)
 
             if is_public:
@@ -244,10 +240,6 @@ class ChatNamespace(socketio.AsyncNamespace):
             # Coordinator cleanup is local and must not depend on database I/O.
             for conv_id in subscriptions:
                 self.coordinators.pop(f"{sid}_{conv_id}", None)
-
-            # Pause any in-progress artifacts for subscribed conversations.
-            for conv_id in subscriptions:
-                await self._pause_conversation_artifacts(conv_id)
 
         except Exception as e:
             logger.exception(f"Socket.IO disconnect error: {str(e)}")
@@ -341,9 +333,6 @@ class ChatNamespace(socketio.AsyncNamespace):
             room_name = f'conversation_{conv_id}'
             await sio.leave_room(sid, room_name, namespace='/chat')
             session['subscriptions'].discard(conv_id)
-            
-            # Pause any in-progress artifacts
-            await self._pause_conversation_artifacts(conv_id)
             
             # A running turn outlives its coordinator here: it keeps streaming
             # to the room and is found again through the generation registry.
@@ -697,22 +686,6 @@ class ChatNamespace(socketio.AsyncNamespace):
     def _get_user(self, token: str):
         """Reconnects once if the thread-local connection is stale."""
         return db_reconnect_on_stale(user_for_access_token, token)
-
-    async def _pause_conversation_artifacts(self, conv_id: str):
-        """Pause all in-progress artifacts for a conversation."""
-        @sync_to_async
-        def pause_artifacts():
-            return Artifact.active_objects.filter(
-                conversation__conversation_id=conv_id,
-                status__in=[ArtifactStatus.PLANNING, ArtifactStatus.GENERATING]
-            ).update(status=ArtifactStatus.PAUSED)
-        
-        try:
-            count = await pause_artifacts()
-            if count > 0:
-                logger.info(f"Paused {count} artifact(s) for conversation {conv_id}")
-        except Exception as e:
-            logger.exception(f"Error pausing artifacts: {str(e)}")
 
 
 # Register the namespace with the server

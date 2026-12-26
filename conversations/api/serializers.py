@@ -9,7 +9,6 @@ from conversations.constants import ProviderTool, ToolCallOrigin
 from conversations.models import (
     LLM,
     Artifact,
-    ArtifactCheckpoint,
     Conversation,
     ConversationSummary,
     EnsemblePreset,
@@ -672,19 +671,6 @@ class MessageSerializer(serializers.ModelSerializer):
             "fridgeSeconds": round(stats.fridge_seconds, 2),
             "humanThinkingSeconds": round(stats.human_thinking_seconds, 2),
         }
-
-
-class ArtifactCheckpointSerializer(serializers.ModelSerializer):
-    """Serializer for artifact checkpoints."""
-
-    class Meta:
-        model = ArtifactCheckpoint
-        fields = [
-            "id",
-            "content_snapshot",
-            "created_at",
-        ]
-        read_only_fields = fields
 
 
 class ArtifactSerializer(serializers.ModelSerializer):

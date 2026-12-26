@@ -174,8 +174,6 @@ class MessageCoordinator:
         self.learning_progress_service = LearningProgressService()
         self.tool_loop_service = ToolLoopService(self.llm_service)
 
-        # Track active artifact generation tasks for cancellation
-        self._artifact_tasks: Dict[str, asyncio.Task] = {}
         # In-flight AI turns keyed by message id, plus the subset currently
         # inside the tool loop (the only phase that knows how to unwind).
         self._generation_tasks: Dict[int, asyncio.Task] = {}

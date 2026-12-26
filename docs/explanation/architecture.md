@@ -186,7 +186,7 @@ The Socket.IO server has two namespaces:
 
 ## Further reading
 
-- [data-flows.md](data-flows.md): chat, file upload, workflow, Socratic Bots auth and artifact
+- [data-flows.md](data-flows.md): chat, file upload, workflow and Socratic Bots auth
   sequences.
 - [document-ingestion.md](document-ingestion.md): how an upload becomes a verified search index.
 - [tool-loop.md](tool-loop.md): tool calling across providers.

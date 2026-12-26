@@ -175,60 +175,6 @@ Streaming chunks during AI response generation.
 }
 ```
 
-#### `message` (type: `artifact_init`)
-
-Artifact generation has started.
-
-```typescript
-{
-  type: 'artifact_init',
-  artifactId: string,
-  title: string,
-  outline: string,
-  estimatedSections: number
-}
-```
-
-#### `message` (type: `artifact_stream`)
-
-Streaming artifact content.
-
-```typescript
-{
-  type: 'artifact_stream',
-  artifactId: string,
-  chunk: string,
-  section: number,
-  progress: number           // 0.0 to 1.0
-}
-```
-
-#### `message` (type: `artifact_pause`)
-
-Artifact generation paused (user-initiated or section boundary).
-
-```typescript
-{
-  type: 'artifact_pause',
-  artifactId: string,
-  currentSection: number,
-  sectionsRemaining: number
-}
-```
-
-#### `message` (type: `artifact_complete`)
-
-Artifact generation finished.
-
-```typescript
-{
-  type: 'artifact_complete',
-  artifactId: string,
-  totalWords: number,
-  estimatedSections: number
-}
-```
-
 #### `message` (type: `voice_processing`)
 
 Voice message is being transcribed.

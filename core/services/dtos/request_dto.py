@@ -128,10 +128,6 @@ class LLMQueryRequest:
         """Check if audio transcription is enabled."""
         return self.generation.audio_transcription_enabled
 
-    def requires_artifact_generation(self) -> bool:
-        """Check if artifact generation is enabled."""
-        return self.generation.artifacts_enabled
-
     def requires_mcp_tools(self) -> bool:
         """Check if MCP tools should be loaded."""
         return len(self.mcp_server_ids) > 0

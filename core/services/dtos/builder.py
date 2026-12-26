@@ -198,7 +198,6 @@ class LLMQueryRequestBuilder:
                 "audio_transcription_settings"
             ),
             structured_spec=message_data.get("structured_spec"),
-            artifacts_enabled=artifacts_enabled,
         )
 
         # Build media config
