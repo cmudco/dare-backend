@@ -7,7 +7,13 @@ typed actions or a list of errors the model can read and correct.
 from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple
 
-from assistant.constants import PLAN_MAX_ACTIONS, PLAN_MAX_ITEMS, PLAN_NAME_MAX_LENGTH
+from assistant.constants import (
+    MAX_REPLY_TOKENS,
+    MIN_REPLY_TOKENS,
+    PLAN_MAX_ACTIONS,
+    PLAN_MAX_ITEMS,
+    PLAN_NAME_MAX_LENGTH,
+)
 from assistant.constants import ProposalActionType as Type
 from assistant.domain.agent_draft import AgentDraft, parse_agent_draft
 from projects.constants import PROJECT_DESCRIPTION_MAX_LENGTH, PROJECT_NAME_MAX_LENGTH
@@ -31,11 +37,13 @@ FILES_ONLY = {
     Type.ADD_TAG,
     Type.REMOVE_TAG,
     Type.DELETE_FILES,
+    Type.REPROCESS_FILES,
 }
 GRAPH_IN_CHATS = {Type.ADD_GRAPH_TO_CHATS, Type.REMOVE_GRAPH_FROM_CHATS}
 CHATS_ONLY = {
     Type.DELETE_CONVERSATIONS,
     Type.SEARCH_FILES_IN_CHATS,
+    Type.SET_MAX_TOKENS,
     *GRAPH_IN_CHATS,
 }
 PROJECT_MEMBERSHIP = {Type.ADD_TO_PROJECT, Type.REMOVE_FROM_PROJECT}
@@ -55,6 +63,7 @@ class PlannedAction:
     file_ids: Tuple[int, ...]
     conversation_ids: Tuple[str, ...]
     agent: Optional[AgentDraft] = None
+    max_tokens: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +148,17 @@ def _action(entry: Any, label: str, errors: List[str]) -> Optional[PlannedAction
             conversation_ids=(),
             agent=agent,
         )
+    max_tokens = None
+    if kind == Type.SET_MAX_TOKENS:
+        max_tokens = entry.get("max_tokens")
+        if (
+            type(max_tokens) is not int
+            or not MIN_REPLY_TOKENS <= max_tokens <= MAX_REPLY_TOKENS
+        ):
+            errors.append(
+                f"{label} needs max_tokens from {MIN_REPLY_TOKENS} to {MAX_REPLY_TOKENS}."
+            )
+            return None
     description = ""
     if kind == Type.CREATE_PROJECT:
         description = str(entry.get("description") or "").strip()
@@ -149,6 +169,7 @@ def _action(entry: Any, label: str, errors: List[str]) -> Optional[PlannedAction
         description=description,
         file_ids=file_ids,
         conversation_ids=conversation_ids,
+        max_tokens=max_tokens,
     )
 
 

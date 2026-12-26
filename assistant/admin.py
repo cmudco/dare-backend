@@ -34,7 +34,7 @@ class AssistantMessageInline(admin.TabularInline):
 @admin.register(AssistantThread)
 class AssistantThreadAdmin(admin.ModelAdmin):
     list_display = ("id", "user", "created_at", "closed_at")
-    raw_id_fields = ("user",)
+    raw_id_fields = ("user", "notification")
     inlines = [AssistantMessageInline]
 
 

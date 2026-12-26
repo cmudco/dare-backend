@@ -1,8 +1,8 @@
 """Socket.IO transport for the platform assistant.
 
 Client → server:
-    send_message {message, path}   ack {ok} or {error}
-    stop_generation {}             cancels the in-flight answer
+    send_message {threadId, message, path}   ack {ok} or {error}
+    stop_generation {}                       cancels the in-flight answer
 
 Server → client, all on the ``assistant`` event, discriminated by ``type``:
     assistant_turn_started {question, reply}
@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional
 
 import socketio
 from asgiref.sync import sync_to_async
-from djangorestframework_camel_case.util import camelize
+from djangorestframework_camel_case.util import camelize, underscoreize
 
 from assessments.constants import ASSESSMENT_LOCKED_MESSAGE
 from assessments.services.participation import running_assessment_for
@@ -29,6 +29,7 @@ from assistant.api.serializers import (
 from assistant.constants import SOCKET_EVENT, SOCKET_NAMESPACE
 from assistant.services.thread_service import (
     AssistantLimitReached,
+    AssistantThreadNotFound,
     AssistantUnavailable,
 )
 from assistant.services.turn_service import AssistantTurnService
@@ -39,6 +40,7 @@ from users.sso import user_for_access_token
 logger = logging.getLogger(__name__)
 
 UNAVAILABLE_MESSAGE = "The assistant is unavailable right now. Please try again later."
+THREAD_GONE_MESSAGE = "This chat no longer exists. Start a new one."
 
 
 class AssistantNamespace(socketio.AsyncNamespace):
@@ -73,13 +75,15 @@ class AssistantNamespace(socketio.AsyncNamespace):
         if sid in self.tasks and not self.tasks[sid].done():
             return {"error": "The assistant is still answering."}
         serializer = AssistantSendSerializer(
-            data=data if isinstance(data, dict) else {}
+            data=underscoreize(data) if isinstance(data, dict) else {}
         )
         if not serializer.is_valid():
             return {"error": "Invalid message", "details": serializer.errors}
         payload = serializer.validated_data
         self.tasks[sid] = asyncio.create_task(
-            self._run_turn(sid, user, payload["message"], payload["path"])
+            self._run_turn(
+                sid, user, payload["thread_id"], payload["message"], payload["path"]
+            )
         )
         return {"ok": True}
 
@@ -89,20 +93,31 @@ class AssistantNamespace(socketio.AsyncNamespace):
             task.cancel()
         return {"ok": True}
 
-    async def _run_turn(self, sid: str, user, question: str, path: str) -> None:
+    async def _run_turn(
+        self, sid: str, user, thread_id: int, question: str, path: str
+    ) -> None:
         async def emit(payload: Dict[str, Any]) -> None:
             await sio.emit(
                 SOCKET_EVENT, camelize(payload), to=sid, namespace=SOCKET_NAMESPACE
             )
 
         try:
-            turn = await self.turns.begin(user, question, path)
+            turn = await self.turns.begin(user, thread_id, question, path)
         except AssistantLimitReached as error:
             await emit(
                 {
                     "type": "assistant_error",
                     "code": "daily_limit",
                     "message": str(error),
+                }
+            )
+            return
+        except AssistantThreadNotFound:
+            await emit(
+                {
+                    "type": "assistant_error",
+                    "code": "not_found",
+                    "message": THREAD_GONE_MESSAGE,
                 }
             )
             return

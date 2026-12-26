@@ -13,12 +13,8 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q, QuerySet
 
 from conversations.services.source_groups import share_group_files
-from notifications.constants import (
-    NotificationAction,
-    NotificationCategory,
-    NotificationDeliveryType,
-)
-from notifications.models import Notification
+from notifications.constants import NotificationCategory
+from notifications.services import notify
 from sharing.constants import (
     SHAREABLE_MODELS,
     SharingErrorCode,
@@ -475,13 +471,11 @@ class SharingService:
         )
 
         try:
-            Notification.objects.create(
-                user=recipient,
+            notify(
+                recipient.pk,
                 title=f"{shared_by.email} shared a {entity_label} with you",
                 message=notification_message,
                 category=NotificationCategory.INFO,
-                delivery_type=NotificationDeliveryType.PANEL,
-                action_type=NotificationAction.NAVIGATE,
             )
         except Exception:
             logger.exception(

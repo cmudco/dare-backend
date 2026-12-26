@@ -21,6 +21,7 @@ from rq import Worker
 from core.services.file_processing_journey import FileProcessingJourney
 from files.constants import FileProcessingStage, FileStatus
 from files.models import File, VectorIndexAttempt
+from files.services.file_news import announce_file_results
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,7 @@ def reconcile_interrupted_ingestions(
     )
     if file_ids is not None:
         candidates = candidates.filter(pk__in=file_ids)
+    owner_ids = set()
     for file in candidates.only(
         "id",
         "job_id",
@@ -103,6 +105,9 @@ def reconcile_interrupted_ingestions(
         retained, abandoned = result
         (summary.retained if retained else summary.interrupted).append(file.pk)
         summary.abandoned_attempts += abandoned
+        owner_ids.add(file.user_id)
+    for owner_id in owner_ids:
+        announce_file_results(owner_id)
     return summary
 
 

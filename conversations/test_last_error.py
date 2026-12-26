@@ -10,6 +10,7 @@ from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
 from conversations.test_tool_loop_resilience import _binding
 from core.services.dtos import LLMStreamEvent
+from notifications.models import Notification
 from users.models import User
 
 
@@ -31,6 +32,10 @@ class LastErrorTests(TransactionTestCase):
             conversation=self.chat, user=self.user, send_callback=AsyncMock()
         )
         self.coordinator._finalize_message = AsyncMock()
+        # Transactions commit here, and this must not reach a running server.
+        publish = patch("notifications.services.publish")
+        publish.start()
+        self.addCleanup(publish.stop)
 
     async def run_turn(self, **outcome):
         self.coordinator.tool_loop_service = SimpleNamespace(run=AsyncMock(**outcome))
@@ -68,6 +73,20 @@ class LastErrorTests(TransactionTestCase):
         )
         self.assertIsNone(
             await self.run_turn(return_value=ToolLoopResult(text="Here you go."))
+        )
+
+    async def test_only_an_answer_that_ran_and_failed_is_announced(self):
+        await self.run_turn(return_value=ToolLoopResult(text="Here you go."))
+        await self.coordinator.send_error(
+            ErrorCode.INSUFFICIENT_CREDITS, ErrorMessage.INSUFFICIENT_CREDITS
+        )
+        self.assertFalse(await Notification.objects.aexists())
+
+        await self.run_turn(return_value=ToolLoopResult())
+        told = await Notification.objects.aget()
+        self.assertEqual(
+            (told.user_id, told.action_url),
+            (self.user.pk, f"/conversation/{self.chat.conversation_id}"),
         )
 
     async def test_each_other_way_to_fail_says_what_happened(self):

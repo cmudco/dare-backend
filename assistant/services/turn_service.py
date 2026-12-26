@@ -36,9 +36,10 @@ class AssistantTurnService:
             ToolLoopConfig(max_rounds=MAX_TOOL_ROUNDS, max_tool_calls=MAX_TOOL_CALLS),
         )
 
-    async def begin(self, user, question: str, path: str) -> Turn:
-        """Persist the question; raises AssistantLimitReached/Unavailable."""
-        return await sync_to_async(begin_turn)(user, question, path)
+    async def begin(self, user, thread_id: int, question: str, path: str) -> Turn:
+        """Persist the question; raises AssistantLimitReached, AssistantUnavailable
+        or AssistantThreadNotFound."""
+        return await sync_to_async(begin_turn)(user, thread_id, question, path)
 
     async def complete(
         self, turn: Turn, user, path: str, emit: Callable
@@ -63,6 +64,7 @@ class AssistantTurnService:
             question=turn.question.content,
             page=page,
             history=turn.history,
+            news=turn.news,
             docs_available=knowledge is not None,
             today=timezone.localdate(),
             mode=mode,

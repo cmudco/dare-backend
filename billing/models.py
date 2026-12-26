@@ -20,6 +20,7 @@ from billing.constants import (
     TransactionTypeChoice,
     UserWalletPreferenceTypeChoice,
 )
+from billing.wallet_news import announce_debit
 from common.models import TimeStampMixin
 from conversations.models import LLM
 from core.fields import EncryptedCharField
@@ -625,6 +626,9 @@ class Transaction(TimeStampMixin):
                     )
                 Wallet.objects.filter(pk=wallet.pk).update(
                     balance=F("balance") - self.amount
+                )
+                announce_debit(
+                    self.user_id, wallet.balance, wallet.balance - self.amount
                 )
             elif self.type == TransactionTypeChoice.CREDIT:
                 Wallet.objects.filter(pk=wallet.pk).update(

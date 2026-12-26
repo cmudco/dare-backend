@@ -18,17 +18,28 @@ from users.constants import VectorDBChoice
 from .constants import FileStatus
 from .models import File
 from .services.document_map_service import DocumentMapService
+from .services.file_news import announce_file_results
 from .utils import migrate_file_to_target_storage
 
 logger = logging.getLogger(__name__)
 
 
+def _ingest(command: DocumentIngestionCommand):
+    try:
+        return DocumentIngestionService().process(command)
+    finally:
+        file = File._base_manager.filter(pk=command.file_id).only("user_id").first()
+        if file is not None:
+            announce_file_results(file.user_id)
+
+
 @job("default", timeout=env.DOCUMENT_OCR_JOB_TIMEOUT_SECONDS)
 def process_file_embeddings(file_id, chunk_size=None, overlap_size=None):
-    command = DocumentIngestionCommand.from_raw(
-        file_id, chunk_size=chunk_size, overlap_size=overlap_size
+    return _ingest(
+        DocumentIngestionCommand.from_raw(
+            file_id, chunk_size=chunk_size, overlap_size=overlap_size
+        )
     )
-    return DocumentIngestionService().process(command)
 
 
 @job
@@ -201,7 +212,7 @@ def migrate_user_files_to_syftbox(user_id: int) -> dict:
 def reprocess_document(
     file_id, job_id, action, processing_mode, previous_status, model_identifier=""
 ):
-    return DocumentIngestionService().process(
+    return _ingest(
         DocumentIngestionCommand(
             file_id=file_id,
             expected_job_id=job_id,

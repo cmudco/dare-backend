@@ -24,6 +24,8 @@ from core.helpers.admin_utils import (
     render_tooltip_span,
     truncate_text,
 )
+from notifications.constants import NotificationCategory
+from notifications.services import notify
 
 from .models import (
     LLM,
@@ -683,9 +685,20 @@ class FeedbackAdmin(admin.ModelAdmin):
                 "fields": ("emotion", "category", "message"),
             },
         ),
+        ("Answer", {"fields": ("reply",)}),
         ("Context", {"fields": ("page", "browser_info"), "classes": ("collapse",)}),
         ("Screenshot", {"fields": ("screenshot_preview",), "classes": ("collapse",)}),
     )
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if "reply" in form.changed_data and obj.reply:
+            notify(
+                obj.user_id,
+                title=_("The DARE team answered your feedback"),
+                message=obj.reply,
+                category=NotificationCategory.INFO,
+            )
 
     def user_email(self, obj):
         return obj.user.email

@@ -62,6 +62,9 @@ class ProposalActionSerializer(serializers.Serializer):
     conversations = ProposalConversationSerializer(many=True)
     # Plans recorded before agents could be proposed have no `agent` key.
     agent = ProposalAgentSerializer(allow_null=True, default=None)
+    # Nor do plans from before these two were added.
+    max_tokens = serializers.IntegerField(allow_null=True, default=None)
+    can_undo = serializers.BooleanField(default=True)
     status = serializers.ChoiceField(choices=ProposalActionStatus.choices)
     notes = serializers.ListField(child=serializers.CharField())
 
@@ -97,6 +100,7 @@ class AssistantMessageSerializer(serializers.ModelSerializer):
         model = AssistantMessage
         fields = (
             "id",
+            "thread_id",
             "role",
             "content",
             "status",
@@ -126,6 +130,7 @@ class AssistantThreadSummarySerializer(serializers.Serializer):
 
 class AssistantThreadSerializer(serializers.Serializer):
     id = serializers.IntegerField()
+    notification_id = serializers.IntegerField(allow_null=True)
     messages = AssistantMessageSerializer(many=True)
     usage = AssistantUsageSerializer()
 
@@ -141,6 +146,7 @@ class PagePathSerializer(serializers.Serializer):
 class AssistantSendSerializer(PagePathSerializer):
     """Socket ``send_message`` payload."""
 
+    thread_id = serializers.IntegerField()
     message = serializers.CharField(max_length=MESSAGE_MAX_LENGTH, trim_whitespace=True)
 
 

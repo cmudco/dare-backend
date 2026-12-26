@@ -1780,6 +1780,11 @@ class Feedback(BaseModel):
         max_length=500, help_text="Page URL where feedback was submitted."
     )
     browser_info = models.TextField(blank=True, help_text="User's browser information.")
+    reply = models.TextField(
+        blank=True,
+        default="",
+        help_text="The team's answer. Saving it sends it to the user as a notification.",
+    )
 
     active_objects = ActiveObjectsManager()
 

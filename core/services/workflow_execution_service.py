@@ -19,6 +19,7 @@ from workflows.handlers import (
 from workflows.models import WorkflowRun
 from workflows.services.execution_routing import should_execute, get_dep_results
 from workflows.services.workflow_graph import WorkflowGraph, load_graph, get_exec_waves
+from workflows.services.run_liveness import executing
 from workflows.services.workflow_run_repository import WorkflowRunRepository
 
 logger = logging.getLogger(__name__)
@@ -62,17 +63,20 @@ class WorkflowExecutionService:
             if not waves:
                 return ExecutionResult(success=False, error='No nodes found')
 
-            result = await self._run_nodes(
-                workflow_run, graph, waves, send_callback,
-                batch_file_id=effective_batch_file_id,
-                start_connected_step_node_ids=start_connected_step_node_ids,
-                turn=turn,
-                node_timeout_seconds=node_timeout_seconds,
-            )
+            status = None
+            async with executing(workflow_run.id):
+                result = await self._run_nodes(
+                    workflow_run, graph, waves, send_callback,
+                    batch_file_id=effective_batch_file_id,
+                    start_connected_step_node_ids=start_connected_step_node_ids,
+                    turn=turn,
+                    node_timeout_seconds=node_timeout_seconds,
+                )
+                if not result.pending_human_input:
+                    status = 'completed' if result.success else 'failed'
+                    await WorkflowRunRepository.finalize_run(workflow_run, status)
 
-            if not result.pending_human_input:
-                status = 'completed' if result.success else 'failed'
-                await WorkflowRunRepository.finalize_run(workflow_run, status)
+            if status is not None:
                 await self._emit(send_callback, WebSocketResponseService.format_workflow_execution_complete(
                     workflow_run_id=workflow_run.id, status=status, ended_at=timezone.now().isoformat()
                 ))

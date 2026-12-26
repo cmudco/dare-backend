@@ -246,6 +246,10 @@ class ErrorCode:
     ARTIFACT_ALREADY_COMPLETE = "artifact_already_complete"
 
 
+# An answer that ran and failed; a refused send has its own alert in the chat.
+ANSWER_ERROR_CODES = frozenset({ErrorCode.AI_RESPONSE_ERROR, ErrorCode.STREAM_ERROR})
+
+
 class ErrorMessage:
     """Standard error messages for WebSocket responses."""
 

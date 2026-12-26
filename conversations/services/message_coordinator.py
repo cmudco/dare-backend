@@ -30,6 +30,7 @@ from billing.exceptions import BotModelUnavailable, PaymentRequiredError
 from common.casing import camelize_payload
 from conversations.api.serializers import ArtifactListSerializer
 from conversations.constants import (
+    ANSWER_ERROR_CODES,
     DEFAULT_AI_SENDER_NAME,
     DEFAULT_CONVERSATION_TITLE,
     SEARCH_TOOL_RESULTS,
@@ -81,6 +82,7 @@ from conversations.services.next_step import (
     shown_while_streaming,
     take_next_step,
 )
+from conversations.services.reply_news import announce_failed_reply
 from conversations.services.source_groups import SOURCE_KEYS, add_group_files
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
@@ -204,6 +206,8 @@ class MessageCoordinator:
                 "at": timezone.now().isoformat(),
             }
         )
+        if error_code in ANSWER_ERROR_CODES:
+            await database_sync_to_async(announce_failed_reply)(self.conversation.pk)
 
     @database_sync_to_async
     def _save_last_error(self, last_error: Optional[Dict[str, str]]) -> None:

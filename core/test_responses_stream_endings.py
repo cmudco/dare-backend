@@ -7,6 +7,7 @@ from google.genai.types import FinishReason
 from core.services.dtos.stream_event_dto import StreamEventKind
 from core.services.llm_utils.stream_processors import (
     OUT_OF_TOKENS_NOTE,
+    OUT_OF_TOKENS_REASON,
     ClaudeStreamProcessor,
     GeminiStreamProcessor,
     OpenAIStreamProcessor,
@@ -108,6 +109,17 @@ class OutOfTokensAcrossProvidersTests(SimpleTestCase):
         )
 
         self.assertEqual(text, "Partial\n\n" + OUT_OF_TOKENS_NOTE)
+
+    def test_a_reply_cut_short_counts_as_a_failure(self):
+        async def collect():
+            stream = _stream(
+                _chat_chunk("Partial"), _chat_chunk(finish_reason="length")
+            )
+            process = OpenAIStreamProcessor.process_chat_completion_stream
+            return [event async for event in process(stream)]
+
+        failures = [event.failure for event in async_to_sync(collect)()]
+        self.assertEqual([f for f in failures if f], [OUT_OF_TOKENS_REASON])
 
     def test_chat_completions_normal_stop_adds_nothing(self):
         text = _collect(

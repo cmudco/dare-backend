@@ -41,6 +41,9 @@ AGENT_REASON_MAX_LENGTH = 300
 # search_my_prompts: best matches returned, and the preview of each prompt.
 PROMPT_SEARCH_RESULTS = 5
 PROMPT_PREVIEW_LENGTH = 300
+# The Max Tokens slider's range (dare-frontend src/config/modelConfig.ts).
+MIN_REPLY_TOKENS = 256
+MAX_REPLY_TOKENS = 65_536
 
 SEARCH_PLATFORM_DOCS = "search_platform_docs"
 GET_ACCOUNT_OVERVIEW = "get_account_overview"
@@ -122,7 +125,6 @@ UNSORTED_CHATS = 15
 SUGGESTION_REST_DAYS = 30
 # Suggestions the list_suggestions tool returns.
 MAX_ACCOUNT_SUGGESTIONS = 10
-LOW_WALLET_USD = 1
 # Accounts with fewer chats than this are offered each page's tour.
 NEW_ACCOUNT_CHATS = 3
 
@@ -181,12 +183,13 @@ class ProposalActionType(models.TextChoices):
         "Search chats' sources instead of reading them in full"
     )
     CREATE_AGENT = "create_agent", _("Create an agent")
+    SET_MAX_TOKENS = "set_max_tokens", _("Change how long replies in chats can be")
+    REPROCESS_FILES = "reprocess_files", _("Read files again")
 
 
 class SuggestionKind(models.TextChoices):
     """What Ask DARE can notice; users turn each kind off by its label."""
 
-    CHAT_FAILED = "chat_failed", _("A reply failed")
     HEAVY_SOURCES = "heavy_sources", _("Documents that use many tokens")
     LONG_CHAT = "long_chat", _("Chats that have grown long")
     GRAPH_FITS_CHAT = "graph_fits_chat", _("A knowledge graph that fits a chat")

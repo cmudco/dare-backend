@@ -320,6 +320,23 @@ the assessment running for this user. `assessment_ended`: the chat belongs to
 an assessment that is not running, so it takes no more turns. Both refuse
 `send_message` and `regenerate_response` before anything is saved.
 
+#### `notification`
+
+Something happened to the user's own work: files settled, a graph or workflow run ended, a reply failed, a service signed them out, the wallet ran low, feedback was answered. Every tab a signed-in user has open receives it, without subscribing.
+
+The payload is one item of `GET /api/notifications/`. The same `id` arriving again is later news about the same thing and replaces it, for example a batch moving from `progress: 40` to finished.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `number` | Notification ID |
+| `title`, `message` | `string` | What to show |
+| `category` | `string` | `success`, `info`, `warning`, `destructive` or `default` |
+| `actionUrl` | `string \| null` | A page of the app, such as `/files`, or a full URL |
+| `progress` | `number \| null` | Percent done while a job is running, otherwise `null` |
+| `effectiveStatus` | `string` | `unread`, or `read` while a job is running |
+
+Send one with `notify()` or `notify_problem()` in `notifications/services.py`, from a request, a worker or an async handler through `sync_to_async`.
+
 ## /workflow namespace
 
 ### Client → server events

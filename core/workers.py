@@ -9,6 +9,7 @@ from rq import Worker
 from core.services.ingestion_reconciliation import reconcile_interrupted_ingestions
 from files.scheduler import IngestionReconciliationScheduler
 from users.scheduler import ExpiredTokenFlushScheduler
+from workflows.scheduler import InterruptedRunScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,15 @@ class InspectableWorker(Worker):
         except Exception:
             logger.exception(
                 "Scheduling the expired token flush failed; worker continues"
+            )
+        try:
+            logger.info(
+                "Interrupted workflow run schedule: %s",
+                InterruptedRunScheduler().start(),
+            )
+        except Exception:
+            logger.exception(
+                "Scheduling the workflow run sweep failed; worker continues"
             )
         return super().work(*args, **kwargs)
 

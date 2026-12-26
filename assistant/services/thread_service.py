@@ -4,9 +4,10 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
-from django.db.models import Max, OuterRef, QuerySet, Subquery
-from django.db.models.functions import Substr
+from django.db.models import Max, OuterRef, Q, QuerySet, Subquery
+from django.db.models.functions import Coalesce, Substr
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
@@ -27,6 +28,7 @@ from assistant.models import (
 )
 from conversations.models import LLM
 from files.constants import FileStatus
+from notifications.models import Notification
 
 
 class AssistantLimitReached(Exception):
@@ -54,6 +56,7 @@ class Turn:
     question: AssistantMessage
     reply: AssistantMessage
     history: Tuple[HistoryTurn, ...]
+    news: str
     llm: LLM
     knowledge: Optional[KnowledgeScope]
 
@@ -73,18 +76,41 @@ def open_thread(user) -> AssistantThread:
         return AssistantThread.active_objects.get(user=user, closed_at__isnull=True)
 
 
+def _take_turns(user) -> None:
+    """Serialises one user's requests until the transaction ends, so that one thread
+    is open, one is about each piece of news, and the daily budget holds."""
+    get_user_model().objects.select_for_update(no_key=True).get(pk=user.pk)
+
+
 @transaction.atomic
-def start_new_thread(user) -> AssistantThread:
+def start_new_thread(user, notification=None) -> AssistantThread:
     """Close the open thread (kept for history) and open an empty one."""
+    _take_turns(user)
     AssistantThread.active_objects.filter(user=user, closed_at__isnull=True).update(
         closed_at=timezone.now()
     )
-    return AssistantThread.active_objects.create(user=user)
+    return AssistantThread.active_objects.create(user=user, notification=notification)
+
+
+@transaction.atomic
+def open_news_thread(user, notification_id: int) -> AssistantThread:
+    """The user's chat about one piece of news, so coming back to it asks nothing
+    again. It becomes the open thread."""
+    notification = Notification.active_objects.filter(
+        Q(user=user) | Q(user=None), pk=notification_id
+    ).first()
+    if notification is None:
+        raise AssistantThreadNotFound()
+    _take_turns(user)
+    thread = notification.assistant_threads.filter(user=user, is_deleted=False).first()
+    if thread is None:
+        return start_new_thread(user, notification)
+    return reopen_thread(user, thread.pk)
 
 
 def thread_history(user) -> QuerySet:
     """The user's conversations that have messages, most recently active first,
-    titled by their first question."""
+    titled by the news they are about or else by their first question."""
     messages = AssistantMessage.active_objects.filter(thread=OuterRef("pk"))
     first_question = (
         messages.filter(role=AssistantRole.USER)
@@ -95,7 +121,11 @@ def thread_history(user) -> QuerySet:
         AssistantThread.active_objects.filter(user=user)
         .annotate(
             last_message_at=Max("messages__created_at"),
-            title=Substr(Subquery(first_question), 1, THREAD_TITLE_LENGTH),
+            title=Substr(
+                Coalesce("notification__title", Subquery(first_question)),
+                1,
+                THREAD_TITLE_LENGTH,
+            ),
         )
         .filter(last_message_at__isnull=False)
         .order_by("-last_message_at")[:THREAD_HISTORY_LIMIT]
@@ -105,30 +135,29 @@ def thread_history(user) -> QuerySet:
 @transaction.atomic
 def reopen_thread(user, thread_id: int) -> AssistantThread:
     """Make one of the user's past threads the open one; new messages go there."""
-    # Locking every thread of the user serialises concurrent switches, which
-    # would otherwise race on the one-open-thread constraint.
-    threads = {
-        thread.pk: thread
-        for thread in AssistantThread.active_objects.select_for_update().filter(
-            user=user
-        )
-    }
-    thread = threads.get(thread_id)
+    _take_turns(user)
+    threads = AssistantThread.active_objects.filter(user=user)
+    thread = threads.filter(pk=thread_id).first()
     if thread is None:
         raise AssistantThreadNotFound()
     if thread.closed_at is None:
         return thread
-    now = timezone.now()
-    for other in threads.values():
-        if other.closed_at is None:
-            other.closed_at = now
-            other.save(update_fields=["closed_at", "updated_at"])
+    threads.filter(closed_at=None).update(closed_at=timezone.now())
     thread.closed_at = None
     thread.save(update_fields=["closed_at", "updated_at"])
     return thread
 
 
 def recent_messages(thread: AssistantThread) -> List[AssistantMessage]:
+    """The thread as a browser that has just opened it sees it.
+
+    An answer ends with the connection that asked for it, so one still streaming
+    was cut off, for example by a restart. Should another tab be receiving it,
+    finishing it there sets its real status.
+    """
+    AssistantMessage.active_objects.filter(
+        thread=thread, status=AssistantMessageStatus.STREAMING
+    ).update(status=AssistantMessageStatus.FAILED)
     newest = (
         AssistantMessage.active_objects.filter(thread=thread)
         .prefetch_related("proposals")
@@ -184,14 +213,19 @@ def assistant_llm() -> LLM:
     return llm
 
 
-def begin_turn(user, question: str, page_path: str) -> Turn:
-    """Record the question and an empty streaming reply, within budget."""
+def begin_turn(user, thread_id: int, question: str, page_path: str) -> Turn:
+    """Record the question and an empty streaming reply, within budget.
+
+    The chat is named, not assumed to be the open one: another tab may have opened
+    a different one since.
+    """
     llm = assistant_llm()
     knowledge = knowledge_scope()
     with transaction.atomic():
-        thread = open_thread(user)
-        # Serialise a user's concurrent sends so the budget check holds.
-        AssistantThread.objects.select_for_update().get(pk=thread.pk)
+        _take_turns(user)
+        thread = AssistantThread.active_objects.filter(user=user, pk=thread_id).first()
+        if thread is None:
+            raise AssistantThreadNotFound()
         if messages_used_today(user) >= settings.ASSISTANT_DAILY_MESSAGE_LIMIT:
             raise AssistantLimitReached(
                 _("You have used today's assistant messages. Try again tomorrow.")
@@ -210,8 +244,23 @@ def begin_turn(user, question: str, page_path: str) -> Turn:
             llm=llm,
         )
     return Turn(
-        question=asked, reply=reply, history=history, llm=llm, knowledge=knowledge
+        question=asked,
+        reply=reply,
+        history=history,
+        news=_news(thread.notification),
+        llm=llm,
+        knowledge=knowledge,
     )
+
+
+def _news(notification: Optional[Notification]) -> str:
+    """The news a thread is about, as the user read it."""
+    if notification is None:
+        return ""
+    lines = [notification.title, notification.message]
+    if notification.action_url:
+        lines.append(f"Page: {notification.action_url}")
+    return "\n".join(lines)
 
 
 def _history(thread: AssistantThread) -> Tuple[HistoryTurn, ...]:

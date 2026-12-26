@@ -76,6 +76,14 @@ class AssistantThread(BaseModel):
         blank=True,
         help_text=_("When the user started a new chat; null for the open thread."),
     )
+    notification = models.ForeignKey(
+        "notifications.Notification",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assistant_threads",
+        help_text=_("The news the chat is about, when it was opened from one."),
+    )
 
     objects = models.Manager()
     active_objects = ActiveObjectsManager()

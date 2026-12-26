@@ -107,7 +107,15 @@ class DocumentOcrApprovalService:
             file.status = FileStatus.PROCESSING
             file.processing_stage = FileProcessingStage.ENRICHING
             file.error_message = None
-            file.save(update_fields=["status", "processing_stage", "error_message"])
+            file.owner_awaits_result = True
+            file.save(
+                update_fields=[
+                    "status",
+                    "processing_stage",
+                    "error_message",
+                    "owner_awaits_result",
+                ]
+            )
 
         try:
             from files.tasks import process_file_embeddings
@@ -150,4 +158,5 @@ class DocumentOcrApprovalService:
                 ),
                 processing_stage=FileProcessingStage.COMPLETE,
                 error_message=None,
+                owner_awaits_result=False,
             )
