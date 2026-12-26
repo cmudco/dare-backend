@@ -25,6 +25,7 @@ app_paths = [
     path("account/", include("users.account_urls")),
     path("", include("files.urls", namespace="files")),
     path("", include("conversations.urls", namespace="conversations")),
+    path("", include("skills.urls", namespace="skills")),
     path("", include("prompts.urls", namespace="prompts")),
     path("", include("agents.urls", namespace="agents")),
     path("", include("workflows.urls", namespace="workflows")),

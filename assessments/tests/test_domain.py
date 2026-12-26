@@ -58,6 +58,7 @@ class RouteTests(SimpleTestCase):
         for path in (
             "/api/artifacts/7/content/",
             "/api/conversations/ABC123/artifacts/",
+            "/api/skills/",
         ):
             self.assertFalse(is_route_open(path, NOTHING_EXTRA), path)
             self.assertTrue(is_route_open(path, allowed), path)

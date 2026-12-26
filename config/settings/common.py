@@ -69,6 +69,7 @@ LOCAL_APPS = [
     "core",
     "conversations",
     "artifacts",
+    "skills",
     "prompts",
     "agents",
     "workflows",
