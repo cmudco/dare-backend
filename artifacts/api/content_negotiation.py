@@ -1,4 +1,4 @@
-"""Content negotiation helpers for conversation API views."""
+"""Content negotiation helpers for artifact API views."""
 
 from rest_framework.negotiation import DefaultContentNegotiation
 

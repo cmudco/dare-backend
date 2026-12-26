@@ -11,10 +11,10 @@ from django.test import SimpleTestCase, TestCase
 from PIL import Image
 from rest_framework.test import APIClient
 
+from artifacts.services.pdf_generator import generate_pptx_pdf_bytes
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
 from core.services.pdf_renderer import render_pdf
-from dare_tools.services.artifact_pdf_generator import generate_pptx_pdf_bytes
 from users.models import User
 from workflows.models import Workflow, WorkflowRun, WorkflowRunStep
 

@@ -12,7 +12,7 @@ from typing import Any, Dict, List
 from djangorestframework_camel_case.util import camelize
 from rest_framework import serializers
 
-from conversations.models import Artifact
+from artifacts.models import Artifact
 from files.api.serializers import FileSerializer
 from users.constants import VectorDBChoice
 from workflows.models import (WorkflowStepSnippet, WorkflowStepToolCall,

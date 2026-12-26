@@ -11,7 +11,8 @@ from django.urls import resolve
 from redis.exceptions import RedisError
 
 from agents.models import Agent
-from conversations.models import LLM, Artifact, Conversation, EnsemblePreset, Message
+from artifacts.models import Artifact
+from conversations.models import LLM, Conversation, EnsemblePreset, Message
 from feature_flags.models import FeatureFlag
 from files.constants import FileStatus
 from files.models import File, Folder, Tag

@@ -7,10 +7,12 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.test import TestCase
 
-from conversations.constants import ArtifactType, SenderType
-from conversations.models import Artifact, Conversation, Message
-from conversations.services.artifact_service import create_artifact_sync
-from conversations.services.artifact_tool_executor import artifact_tool_executor
+from artifacts.constants import ArtifactType
+from artifacts.models import Artifact
+from artifacts.services.artifact_service import create_artifact_sync
+from artifacts.services.artifact_tool_executor import artifact_tool_executor
+from conversations.constants import SenderType
+from conversations.models import Conversation, Message
 from core.services.tool_loop.binding import ArtifactHost
 from workflows.models import (
     StepNodeData,

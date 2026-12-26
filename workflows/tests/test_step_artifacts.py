@@ -7,10 +7,11 @@ from asgiref.sync import async_to_sync
 from django.contrib.contenttypes.models import ContentType
 from django.test import SimpleTestCase, TestCase
 
-from conversations.constants import ArtifactType, RagMode
-from conversations.models import Artifact, ArtifactGroup, Conversation, Message
-from conversations.services.artifact_tool_executor import \
-    artifact_tool_executor
+from artifacts.constants import ArtifactType
+from artifacts.models import Artifact, ArtifactGroup
+from artifacts.services.artifact_tool_executor import artifact_tool_executor
+from conversations.constants import RagMode
+from conversations.models import Conversation, Message
 from conversations.services.tool_execution_service import (
     ToolExecutionContext, ToolExecutionService)
 from core.services.dtos.builder import (ARTIFACT_MIN_MAX_TOKENS,

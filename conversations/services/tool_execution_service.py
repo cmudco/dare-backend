@@ -31,6 +31,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tupl
 from asgiref.sync import sync_to_async
 from channels.db import database_sync_to_async
 
+from artifacts.services.artifact_tool_executor import artifact_tool_executor
 from assistant.constants import ACCOUNT_TOOLS, SEARCH_PLATFORM_DOCS
 from assistant.services.account_tools import execute_account_tool
 from conversations.constants import (
@@ -40,8 +41,6 @@ from conversations.constants import (
     ToolCallStatus,
 )
 from conversations.models import Conversation, Message
-from conversations.services.artifact_tool_executor import \
-    artifact_tool_executor
 from conversations.services.tool_result_search import search_tool_results
 from core.services.dtos import ToolCallRequest, ToolCallResult
 from core.services.provider_tool_requests import (

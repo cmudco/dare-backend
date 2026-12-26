@@ -1,7 +1,7 @@
 from django.test import SimpleTestCase
 
-from conversations.constants import ArtifactType
-from conversations.domain.snippet_artifacts import snippet_artifact_shape
+from artifacts.constants import ArtifactType
+from artifacts.domain.snippets import snippet_artifact_shape
 
 
 class SnippetArtifactShapeTests(SimpleTestCase):

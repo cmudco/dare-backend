@@ -24,17 +24,17 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from redis.exceptions import RedisError
 
+from artifacts.api.serializers import ArtifactListSerializer
+from artifacts.models import Artifact
 from assessments.services.lock import gate_turn
 from billing.constants import LITELLM_SPEND_LIMIT_REACHED
 from billing.exceptions import BotModelUnavailable, PaymentRequiredError
 from common.casing import camelize_payload
-from conversations.api.serializers import ArtifactListSerializer
 from conversations.constants import (
     ANSWER_ERROR_CODES,
     DEFAULT_AI_SENDER_NAME,
     DEFAULT_CONVERSATION_TITLE,
     SEARCH_TOOL_RESULTS,
-    ArtifactStatus,
     ErrorCode,
     ErrorMessage,
     SenderType,
@@ -43,7 +43,6 @@ from conversations.constants import (
 )
 from conversations.models import (
     LLM,
-    Artifact,
     Conversation,
     Message,
     MessageToolCall,

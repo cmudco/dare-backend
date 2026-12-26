@@ -68,6 +68,7 @@ LOCAL_APPS = [
     "files",
     "core",
     "conversations",
+    "artifacts",
     "prompts",
     "agents",
     "workflows",
@@ -384,6 +385,11 @@ LOGGING = {
             "propagate": False,
         },
         "conversations": {
+            "handlers": ["console"],
+            "level": "DEBUG",
+            "propagate": False,
+        },
+        "artifacts": {
             "handlers": ["console"],
             "level": "DEBUG",
             "propagate": False,

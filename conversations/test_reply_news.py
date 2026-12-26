@@ -5,8 +5,10 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
-from conversations.constants import ArtifactType, SenderType
-from conversations.models import Artifact, Conversation, Message
+from artifacts.constants import ArtifactType
+from artifacts.models import Artifact
+from conversations.constants import SenderType
+from conversations.models import Conversation, Message
 from conversations.services.reply_news import (
     announce_approval_needed,
     announce_finished_reply,

@@ -6,8 +6,9 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APITestCase
 
+from artifacts.models import Artifact
 from conversations.constants import SenderType
-from conversations.models import Artifact, Conversation, Message
+from conversations.models import Conversation, Message
 from dare_tools.models import DareTool
 from files.models import File, Folder, Tag
 from mcp.models import MCPServer

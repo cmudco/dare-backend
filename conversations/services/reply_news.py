@@ -4,13 +4,14 @@ from typing import Iterable, List
 
 from django.utils.translation import gettext as _
 
+from artifacts.models import Artifact
 from conversations.constants import (
     DEFAULT_CONVERSATION_TITLE,
     TOOL_APPROVAL_TIMEOUT_SECONDS,
     ConversationSource,
     ProviderTool,
 )
-from conversations.models import Artifact, Conversation, Message
+from conversations.models import Conversation, Message
 from conversations.socket_server import is_watched
 from core.services.tool_loop.policy import ProposedCall
 from mcp.models import MCPServer

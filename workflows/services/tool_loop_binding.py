@@ -18,8 +18,8 @@ from typing import Any, Dict, Optional, Tuple
 from channels.db import database_sync_to_async
 from django.utils import timezone
 
+from artifacts.models import ArtifactGroup
 from conversations.constants import ToolCallOrigin, ToolCallStatus
-from conversations.models import ArtifactGroup
 from core.services.llm_helpers.retrieval_targets import WorkflowRetrievalTarget
 from core.services.tool_loop.binding import ArtifactHost
 from core.services.tool_loop.persistence import serialize_persisted_result

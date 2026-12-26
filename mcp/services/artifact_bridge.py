@@ -11,10 +11,11 @@ from urllib.parse import urlsplit
 import httpx
 from asgiref.sync import sync_to_async
 
-from conversations.constants import ArtifactType
-from conversations.models import Artifact, Message
-from conversations.services.artifact_service import (create_artifact,
-                                                     create_artifact_version)
+from artifacts.constants import ArtifactType
+from artifacts.models import Artifact
+from artifacts.services.artifact_service import (create_artifact,
+                                                 create_artifact_version)
+from conversations.models import Message
 from core.helpers.public_http import AsyncPublicHTTPTransport
 from core.services.tool_loop.binding import ArtifactHost
 from mcp.models import MCPServer

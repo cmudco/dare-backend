@@ -17,12 +17,13 @@ from channels.db import database_sync_to_async
 from django.db.models import Prefetch
 from django.db.models.functions import Left, Length
 
+from artifacts.models import Artifact
 from conversations.constants import (
     MAX_TOOL_ROUNDS,
     TOOL_RESULT_HISTORY_MAX_CHARS,
     SenderType,
 )
-from conversations.models import Artifact, Conversation, Message, MessageToolCall
+from conversations.models import Conversation, Message, MessageToolCall
 from core.services.provider_tool_requests import REQUESTED_TOOLS
 
 from .db_helpers import convert_file_to_base64_dict

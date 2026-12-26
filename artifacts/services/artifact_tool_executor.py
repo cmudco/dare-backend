@@ -8,11 +8,10 @@ from typing import Any, Callable, Dict, Optional
 
 from asgiref.sync import sync_to_async
 
-from conversations.constants import (ARTIFACT_CONTENT_TYPES, ArtifactStatus,
-                                     ArtifactType)
-from conversations.models import Artifact
-from conversations.services.artifact_service import (create_artifact,
-                                                     host_artifacts)
+from artifacts.constants import (ARTIFACT_CONTENT_TYPES, ArtifactStatus,
+                                 ArtifactType)
+from artifacts.models import Artifact
+from artifacts.services.artifact_service import create_artifact, host_artifacts
 from core.services.llm_utils.diagram_tool import json_to_mermaid
 from core.services.tool_loop.binding import ArtifactHost
 from dare_tools.services.registry import (execute_create_docx,

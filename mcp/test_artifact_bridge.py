@@ -3,8 +3,9 @@
 from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase, TestCase
 
-from conversations.constants import ArtifactType
-from conversations.models import Artifact, Conversation, Message
+from artifacts.constants import ArtifactType
+from artifacts.models import Artifact
+from conversations.models import Conversation, Message
 from mcp.services.artifact_bridge import (
     _create_version,
     _detect_pdf_url,

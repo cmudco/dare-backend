@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 
-from conversations.constants import (
+from artifacts.constants import (
     ARTIFACT_CONTENT_TYPES,
     SNIPPET_ARTIFACT_LANGUAGES,
     ArtifactType,

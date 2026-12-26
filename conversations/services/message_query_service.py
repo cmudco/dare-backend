@@ -1,7 +1,7 @@
 from django.db.models import Prefetch, QuerySet
 
+from artifacts.models import Artifact
 from conversations.models import (
-    Artifact,
     Conversation,
     Message,
     MessageToolCall,
