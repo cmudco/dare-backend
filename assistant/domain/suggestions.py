@@ -18,7 +18,6 @@ from assistant.constants import (
     HEAVY_PROMPT_MIN_REPLIES,
     HEAVY_PROMPT_TOKENS,
     LONG_CHAT_MESSAGES,
-    LOW_WALLET_USD,
     NEW_ACCOUNT_CHATS,
     UNSORTED_CHATS,
     UNSORTED_FILES,
@@ -27,6 +26,7 @@ from assistant.constants import (
     SuggestionKind,
     SuggestionLevel,
 )
+from billing.constants import LOW_WALLET_USD
 from projects.constants import PROJECT_NAME_MAX_LENGTH
 
 
@@ -78,19 +78,6 @@ def explained_only(suggestion: Suggestion) -> Suggestion:
 
 def _thousands(tokens: int) -> str:
     return f"{round(tokens / 1000)}k"
-
-
-def chat_failed(conversation_id: str, error: Dict[str, str]) -> Suggestion:
-    return Suggestion(
-        kind=SuggestionKind.CHAT_FAILED,
-        subject=f"{conversation_id}:{error['at']}",
-        level=SuggestionLevel.IMPORTANT,
-        title=_("Your last message didn't get an answer"),
-        detail=_("I can explain what went wrong and how to fix it."),
-        action=_ask(
-            _("See why"), _("Why did my last reply fail, and how do I fix it?")
-        ),
-    )
 
 
 def heavy_sources(
@@ -220,7 +207,9 @@ def files_failed(count: int, latest: Optional[datetime]) -> Optional[Suggestion]
             "{count} files couldn't be processed",
             count,
         ).format(count=count),
-        detail=_("Chats can't use that content yet. I can tell you why and what to do."),
+        detail=_(
+            "Chats can't use that content yet. I can tell you why and what to do."
+        ),
         action=_ask(
             _("See why"), _("Which of my files failed, and how do I fix them?")
         ),

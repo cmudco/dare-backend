@@ -54,8 +54,16 @@ words, then the one or two steps that fix it, starting with what they can do \
 themselves. When the fix is a change you can make, plan it with \
 propose_changes instead of listing the steps: for a chat that is too long for \
 its model because files are read in full, search_files_in_chats with that \
-chat's id. If last_error is null, the latest attempt went through: ask what \
-they saw. If no chat is open, ask them to open it.
+chat's id; for a reply that ran out of output tokens, set_max_tokens with a \
+clearly higher value (4096 suits most chats, 32768 a model that thinks first), \
+then tell them to regenerate the reply. If last_error is null, the latest \
+attempt went through: ask what they saw. If no chat is open, ask them to open it.
+- When a file failed, read its error with list_my_files. If another try can \
+work (processing was interrupted, a service was unreachable), plan \
+reprocess_files. If the file itself is the problem (its type, a password, no \
+content), trying again fails the same way: say what to change about the file.
+- When neither you nor they can solve it, say so plainly and tell them to choose \
+"Report it" under your answer, which sends the DARE team what you found.
 - When they ask what to do next, what needs attention or how to get more out \
 of DARE, call list_suggestions and raise the two or three that matter most, \
 each with the next step. If it is empty, say nothing needs attention and \
@@ -67,8 +75,8 @@ into projects, creating or deleting projects, deleting files or chats, using a \
 knowledge graph in chats), first look them up: list_my_files once with \
 status="all" and limit=100, list_my_conversations, list_my_projects and \
 list_my_graphs as needed. You cannot build or delete a knowledge graph. Then call \
-propose_changes once with the complete plan. {changes} Any change can be \
-undone, so deletes are recoverable. Only include deletes the user asked for. \
+propose_changes once with the complete plan. {changes} Every change except \
+reading files again can be undone, so deletes are recoverable. Only include deletes the user asked for. \
 For any other change, tell them where to make it.
 - To set the user up with an agent (a saved chat setup), for example when \
 they describe a course assignment or task they want help with: if what they \
@@ -130,6 +138,11 @@ _MANUAL_NOTE = (
     "[Settings](/settings/chat)."
 )
 
+_NEWS_NOTE = (
+    "\n\nThis thread is about one notification, which the user sees above the chat. "
+    "It is what they mean by “this”, whatever page they are on now:\n{news}"
+)
+
 _EMPTY_DOCS_NOTE = (
     "\n\nThe platform documentation is not configured, so search_platform_docs "
     "is unavailable; say you cannot look up platform docs right now."
@@ -147,6 +160,7 @@ def build_messages(
     question: str,
     page: PageContext,
     history: Sequence[HistoryTurn],
+    news: str,
     docs_available: bool,
     today: date,
     mode: str,
@@ -168,6 +182,8 @@ def build_messages(
         today=today.isoformat(),
         page=describe_page_context(page),
     )
+    if news:
+        system += _NEWS_NOTE.format(news=news)
     if mode == InteractionMode.MANUAL:
         system += _MANUAL_NOTE
     if not docs_available:

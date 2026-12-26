@@ -22,6 +22,8 @@ from assistant.constants import (
     LIST_MY_RESEARCH,
     LIST_MY_WORKFLOWS,
     LIST_SUGGESTIONS,
+    MAX_REPLY_TOKENS,
+    MIN_REPLY_TOKENS,
     PLAN_MAX_ACTIONS,
     PROPOSE_CHANGES,
     SEARCH_MY_PROMPTS,
@@ -110,7 +112,8 @@ def get_conversation_schema() -> Dict:
         "model and the model of the latest reply (with the full line-up when a "
         "panel or council answered), interaction mode, retrieval (RAG) mode, "
         "attached files, folders and knowledge graphs, enabled tools, connected "
-        "services, message count, and last_error: why the latest attempt to "
+        "services, message count, max_tokens (the longest a reply may be, "
+        "thinking included), and last_error: why the latest attempt to "
         "answer failed, or null when it went through.",
         {
             "conversation_id": {
@@ -336,8 +339,9 @@ def propose_changes_schema() -> Dict:
         PROPOSE_CHANGES,
         "Plan changes to the user's files, chats, projects and agents, and to "
         "the knowledge graphs their chats use. The plan "
-        "is shown to the user as a card where each change can be applied and "
-        "undone; the result says whether it was applied. Use only ids from "
+        "is shown to the user as a card where each change can be applied and, "
+        "except reprocess_files, undone; the result says whether it was applied. "
+        "Use only ids from "
         "list_my_files and list_my_conversations, and project, folder, tag and graph "
         "names that exist (add_* and create_project may use new names). "
         "Deletes are recoverable with Undo. Send one complete plan.\n"
@@ -356,6 +360,9 @@ def propose_changes_schema() -> Dict:
         "to the project's chats.\n"
         "- search_files_in_chats: conversation_ids. Their documents read in full are "
         "searched instead, which sends far fewer tokens.\n"
+        "- set_max_tokens: conversation_ids, max_tokens. How long a reply in those "
+        "chats may be, thinking included.\n"
+        "- reprocess_files: file_ids. Reads the stored files again from the start.\n"
         "- create_agent: name=agent name, agent={options (1-3 models, each "
         "with why), enable_web_search, web_search_why, optional prompt "
         "{prompt_id, why}, description}. The user picks the model on the card.",
@@ -387,6 +394,12 @@ def propose_changes_schema() -> Dict:
                         "conversation_ids": {
                             "type": "array",
                             "items": {"type": "string"},
+                        },
+                        "max_tokens": {
+                            "type": "integer",
+                            "minimum": MIN_REPLY_TOKENS,
+                            "maximum": MAX_REPLY_TOKENS,
+                            "description": "set_max_tokens only.",
                         },
                         "agent": _AGENT_SCHEMA,
                     },

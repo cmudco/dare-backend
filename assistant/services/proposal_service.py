@@ -147,6 +147,10 @@ def _reference_errors(user, actions, file_names, chat_titles, roster) -> List[st
             errors.append(f'The tag name "{action.name}" is taken; pick another.')
         if action.type in GRAPH_IN_CHATS:
             errors.extend(_graph_errors(user, action.name))
+        if action.type == Type.REPROCESS_FILES and not is_flag_enabled_for_user(
+            user, ENABLE_RAG
+        ):
+            errors.append("Document sources are turned off for this user.")
         if action.agent is not None:
             errors.extend(draft_errors(action.agent, roster, user))
     return errors
@@ -175,6 +179,8 @@ def _stored(
         or (bool(find_new) and find_new(user, action.name) is None),
         "description": action.description,
         "agent": stored_agent(action.agent, roster, user) if action.agent else None,
+        "max_tokens": action.max_tokens,
+        "can_undo": _undo_of(action.type) is not None,
         "files": [{"id": i, "name": file_names[i]} for i in action.file_ids],
         "conversations": [
             {"id": i, "title": chat_titles[i]} for i in action.conversation_ids
@@ -183,6 +189,11 @@ def _stored(
         "notes": [],
         "journal": None,
     }
+
+
+def _undo_of(action_type: str):
+    _, undo = HANDLERS[action_type]
+    return undo
 
 
 def _locked(user, proposal_id: int) -> AssistantProposal:
@@ -254,7 +265,9 @@ def undo_actions(
     for action in reversed(
         _selected(proposal, action_ids, ProposalActionStatus.APPLIED)
     ):
-        _, undo = HANDLERS[action["type"]]
+        undo = _undo_of(action["type"])
+        if undo is None:
+            continue
         journal = action["journal"]
         notes = undo(user, journal) if journal else ["Nothing to undo."]
         action.update(status=ProposalActionStatus.PENDING, journal=None, notes=notes)

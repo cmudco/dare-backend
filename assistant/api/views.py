@@ -34,6 +34,7 @@ from assistant.services.suggestion_service import (
 )
 from assistant.services.thread_service import (
     AssistantThreadNotFound,
+    open_news_thread,
     open_thread,
     recent_messages,
     reopen_thread,
@@ -47,6 +48,7 @@ def _thread_payload(thread, user) -> dict:
     return AssistantThreadSerializer(
         {
             "id": thread.id,
+            "notification_id": thread.notification_id,
             "messages": recent_messages(thread),
             "usage": usage(user),
         }
@@ -95,6 +97,19 @@ class AssistantOpenThreadView(APIView):
     def post(self, request, thread_id: int):
         try:
             thread = reopen_thread(request.user, thread_id)
+        except AssistantThreadNotFound:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return Response(_thread_payload(thread, request.user))
+
+
+class AssistantNewsThreadView(APIView):
+    """Switch to the conversation about one notification, new on the first visit."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, notification_id: int):
+        try:
+            thread = open_news_thread(request.user, notification_id)
         except AssistantThreadNotFound:
             return Response(status=status.HTTP_404_NOT_FOUND)
         return Response(_thread_payload(thread, request.user))

@@ -2,7 +2,8 @@
 
 Every ``apply`` returns a journal of exactly what it changed (skipping what
 was already in place) plus notes for the user; ``undo`` reverts only what its
-journal recorded, so applying and undoing can go back and forth safely.
+journal recorded, so applying and undoing can go back and forth safely. An
+action whose ``undo`` is None is applied for good.
 Deletes are soft: the rows stay and undo restores them.
 """
 
@@ -23,7 +24,13 @@ from conversations.services.source_groups import (
     remove_graph_from_chats,
     search_instead_of_reading,
 )
+from files.constants import DocumentReprocessingAction
 from files.models import File, Folder, Tag
+from files.services.document_reprocessing_service import (
+    DocumentReprocessingCommand,
+    DocumentReprocessingService,
+    ReprocessingUnavailable,
+)
 from files.services.trash_service import move_to_trash, restore_files
 from knowledge_graph.models import KnowledgeGraph
 from projects.models import PersonalProject
@@ -309,6 +316,46 @@ def _undo_search_files_in_chats(user, journal: Journal) -> Notes:
     return []
 
 
+# --- Fixes --------------------------------------------------------------------
+
+
+def _apply_set_max_tokens(user, action: Action) -> Tuple[Journal, Notes]:
+    chats = live_chats(user, _chat_ids(action))
+    before = [list(row) for row in chats.values_list("pk", "max_tokens")]
+    chats.update(max_tokens=action["max_tokens"])
+    journal = {"max_tokens": action["max_tokens"], "before": before}
+    return journal, _gone_notes(action, 0, len(before))
+
+
+def _undo_set_max_tokens(user, journal: Journal) -> Notes:
+    for pk, before in journal["before"]:
+        # A value the user has picked since stays.
+        Conversation._base_manager.filter(
+            user=user, pk=pk, max_tokens=journal["max_tokens"]
+        ).update(max_tokens=before)
+    return []
+
+
+def _apply_reprocess_files(user, action: Action) -> Tuple[Journal, Notes]:
+    files = list(live_files(user, _file_ids(action)))
+    notes = _gone_notes(action, len(files))
+    started = []
+    for file in files:
+        command = DocumentReprocessingCommand(
+            file.pk,
+            user.pk,
+            action=DocumentReprocessingAction.REPARSE,
+            processing_mode=file.processing_mode,
+        )
+        try:
+            DocumentReprocessingService().start(command)
+        except ReprocessingUnavailable as error:
+            notes.append(f"{file.name}: {error}")
+        else:
+            started.append(file.pk)
+    return {"started": started}, notes
+
+
 # --- Agents ------------------------------------------------------------------
 
 
@@ -473,7 +520,8 @@ def _undo_delete_project(user, journal: Journal) -> Notes:
 HANDLERS: Dict[
     str,
     Tuple[
-        Callable[[Any, Action], Tuple[Journal, Notes]], Callable[[Any, Journal], Notes]
+        Callable[[Any, Action], Tuple[Journal, Notes]],
+        Optional[Callable[[Any, Journal], Notes]],
     ],
 ] = {
     Type.ADD_TO_FOLDER: (_apply_add_to_folder, _undo_add_to_folder),
@@ -502,4 +550,6 @@ HANDLERS: Dict[
         _undo_search_files_in_chats,
     ),
     Type.CREATE_AGENT: (_apply_create_agent, _undo_create_agent),
+    Type.SET_MAX_TOKENS: (_apply_set_max_tokens, _undo_set_max_tokens),
+    Type.REPROCESS_FILES: (_apply_reprocess_files, None),
 }

@@ -3,6 +3,7 @@ from django.urls import path
 from assistant.api.views import (
     AnswerSuggestionView,
     ApplyProposalView,
+    AssistantNewsThreadView,
     AssistantNewThreadView,
     AssistantOpenThreadView,
     AssistantThreadHistoryView,
@@ -24,6 +25,11 @@ urlpatterns = [
         "assistant/threads/<int:thread_id>/open/",
         AssistantOpenThreadView.as_view(),
         name="open-thread",
+    ),
+    path(
+        "assistant/threads/news/<int:notification_id>/",
+        AssistantNewsThreadView.as_view(),
+        name="open-news-thread",
     ),
     path(
         "assistant/proposals/<int:proposal_id>/apply/",

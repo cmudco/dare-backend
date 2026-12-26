@@ -44,7 +44,7 @@ from assistant.services.proposal_service import propose_in_mode
 from assistant.services.thread_service import open_thread
 from billing.constants import UserWalletPreferenceTypeChoice
 from billing.models import UserWalletPreference, Wallet
-from conversations.constants import ConversationSource, ErrorCode, SenderType
+from conversations.constants import ConversationSource, SenderType
 from conversations.models import Conversation, Message
 from conversations.services.interaction_policy import assistant_mode
 from conversations.services.source_groups import searchable_instead
@@ -60,9 +60,6 @@ from research.models import ResearchProject
 from users.constants import InteractionMode, ProactiveHelp
 from workflows.constants import WorkflowKind, WorkflowRunStepStatus
 from workflows.models import WorkflowRun
-
-# A refused send has its own alert; these are attempts that ran and failed.
-_ANSWER_ERRORS = {ErrorCode.AI_RESPONSE_ERROR, ErrorCode.STREAM_ERROR}
 
 # Everything a chat can have picked as a source.
 _SOURCE_FIELDS = (
@@ -229,8 +226,6 @@ def _open_chat(scope: Scope) -> Iterator[Optional[Suggestion]]:
     chat = _chats(scope.user).filter(conversation_id=scope.page.conversation_id).first()
     if chat is None:
         return
-    if chat.last_error and chat.last_error["code"] in _ANSWER_ERRORS:
-        yield texts.chat_failed(chat.conversation_id, chat.last_error)
     yield from _chat_size(chat)
     if scope.flags.get(ENABLE_RAG):
         yield from _fitting_graphs(chat)
@@ -358,25 +353,30 @@ def _files_unsorted(scope: Scope) -> Iterator[Optional[Suggestion]]:
 # --- Knowledge graphs, research and workflows ------------------------------------
 
 
-def _graphs(scope: Scope) -> Iterator[Optional[Suggestion]]:
+def _graphs_stopped(scope: Scope) -> Iterator[Suggestion]:
     if not scope.flags.get(ENABLE_RAG):
         return
     for graph in KnowledgeGraph.objects.filter(
         user=scope.user,
-        status__in=(
-            GraphStatus.FAILED,
-            GraphStatus.AWAITING_APPROVAL,
-            GraphStatus.READY,
-        ),
+        status__in=(GraphStatus.FAILED, GraphStatus.AWAITING_APPROVAL),
+    ):
+        raised = (
+            texts.graph_failed
+            if graph.status == GraphStatus.FAILED
+            else texts.graph_awaits_approval
+        )
+        yield raised(graph.id, graph.job_id, graph.name)
+
+
+def _graphs_outdated(scope: Scope) -> Iterator[Suggestion]:
+    if not scope.flags.get(ENABLE_RAG):
+        return
+    for graph in KnowledgeGraph.objects.filter(
+        user=scope.user, status=GraphStatus.READY
     ).prefetch_related("unread_files"):
-        if graph.status == GraphStatus.FAILED:
-            yield texts.graph_failed(graph.id, graph.job_id, graph.name)
-        elif graph.status == GraphStatus.AWAITING_APPROVAL:
-            yield texts.graph_awaits_approval(graph.id, graph.job_id, graph.name)
-        else:
-            unread = [file.id for file in graph.unread_files.all()]
-            if unread:
-                yield texts.graph_outdated(graph.id, graph.name, unread)
+        unread = [file.id for file in graph.unread_files.all()]
+        if unread:
+            yield texts.graph_outdated(graph.id, graph.name, unread)
 
 
 def _research_to_review(scope: Scope) -> Iterator[Suggestion]:
@@ -444,31 +444,23 @@ def _page_tour(scope: Scope) -> Iterator[Optional[Suggestion]]:
 
 ACCOUNT_RULES: Tuple[Rule, ...] = (
     _files_failed,
-    _graphs,
+    _graphs_stopped,
     _workflows_failed,
     _wallet_low,
+    _graphs_outdated,
     _research_to_review,
     _repeated_setup,
     _files_unsorted,
     _chats_unsorted,
 )
 
-# What each page raises; any other page only offers its tour.
+# What each page raises; any other page only offers its tour. Failures are not
+# here: the user gets a notification the moment one happens.
 PAGE_RULES: Dict[str, Tuple[Rule, ...]] = {
-    "conversation": (_open_chat, _wallet_low),
-    "dashboard": (
-        _files_failed,
-        _graphs,
-        _workflows_failed,
-        _wallet_low,
-        _research_to_review,
-        _repeated_setup,
-        _page_tour,
-    ),
+    "conversation": (_open_chat,),
+    "dashboard": (_research_to_review, _repeated_setup, _page_tour),
     "projects": (_repeated_setup, _chats_unsorted, _page_tour),
-    "files": (_files_failed, _files_unsorted, _page_tour),
-    "knowledge_graphs": (_graphs, _page_tour),
-    "workflows": (_workflows_failed, _page_tour),
+    "files": (_files_unsorted, _page_tour),
+    "knowledge_graphs": (_graphs_outdated, _page_tour),
     "research": (_research_to_review, _page_tour),
-    "billing": (_wallet_low, _page_tour),
 }
