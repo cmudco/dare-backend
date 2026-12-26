@@ -6,7 +6,12 @@ from django.utils import timezone
 
 from workflows.constants import BatchRunStatus, WorkflowRunStepStatus
 from workflows.models import BatchRun, WorkflowRun, WorkflowRunStep
-from workflows.services.run_news import announce_batch, announce_end, announce_waiting
+from workflows.services.run_news import (
+    announce_batch,
+    announce_end,
+    announce_waiting,
+    waiting_over,
+)
 
 
 def end_batch(batch: BatchRun) -> None:
@@ -89,8 +94,12 @@ class RunStatusManager:
             .exclude(status=status)
             .update(status=status, updated_at=timezone.now())
         )
-        if changed and status == WorkflowRunStepStatus.PENDING_HUMAN_INPUT:
+        if not changed:
+            return
+        if status == WorkflowRunStepStatus.PENDING_HUMAN_INPUT:
             announce_waiting(run_id)
+        else:
+            waiting_over(run_id)
 
     @classmethod
     def _derive_status(cls, *, step_statuses: Iterable[str], is_partial: bool) -> str:

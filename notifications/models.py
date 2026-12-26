@@ -83,6 +83,25 @@ class Notification(BaseModel):
         help_text=_("Percent done while a long job is still running, otherwise null")
     )
 
+    action_label = models.CharField(
+        max_length=40,
+        blank=True,
+        default="",
+        help_text=_(
+            "The step only the user can take, as its button says it. Empty when "
+            "nothing is asked of them, or when Ask DARE has to find out what."
+        )
+    )
+
+    project = models.ForeignKey(
+        "projects.PersonalProject",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="notifications",
+        help_text=_("The project this is about, when it is about exactly one.")
+    )
+
     source = models.CharField(
         max_length=20,
         choices=AuthSourceChoice.choices,

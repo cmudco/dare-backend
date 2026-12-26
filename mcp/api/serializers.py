@@ -7,6 +7,7 @@ from rest_framework import serializers
 from core.helpers.public_http import is_public_url
 from mcp.constants import MCPAuthType, MCPTransport
 from mcp.models import MCPServer, UserMCPConnection, MCPToolExecution
+from mcp.services.connection_news import connection_changed
 from mcp.services.credential_service import MCPCredentialService
 from mcp.services.server_access import visible_servers
 
@@ -302,6 +303,7 @@ class UserMCPConnectionCreateSerializer(serializers.Serializer):
                 'is_deleted',
                 'updated_at',
             ])
+            connection_changed(connection)
 
         return connection
 

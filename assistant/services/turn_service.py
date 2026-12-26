@@ -1,7 +1,7 @@
 """Runs one platform-assistant turn through the shared tool loop."""
 
 import logging
-from typing import Callable
+from typing import Callable, Optional
 
 from asgiref.sync import sync_to_async
 from django.utils import timezone
@@ -18,7 +18,12 @@ from assistant.domain.page_context import resolve_page_context
 from assistant.domain.prompt import build_messages
 from assistant.models import AssistantMessage
 from assistant.services.account_tools import tools_for
-from assistant.services.thread_service import Turn, begin_turn, finish_turn
+from assistant.services.thread_service import (
+    Turn,
+    begin_turn,
+    finish_turn,
+    prompt_text,
+)
 from assistant.services.tool_loop_binding import AssistantToolLoopBinding
 from conversations.services.interaction_policy import assistant_mode
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
@@ -36,10 +41,19 @@ class AssistantTurnService:
             ToolLoopConfig(max_rounds=MAX_TOOL_ROUNDS, max_tool_calls=MAX_TOOL_CALLS),
         )
 
-    async def begin(self, user, thread_id: int, question: str, path: str) -> Turn:
+    async def begin(
+        self,
+        user,
+        thread_id: int,
+        question: str,
+        path: str,
+        notification_id: Optional[int] = None,
+    ) -> Turn:
         """Persist the question; raises AssistantLimitReached, AssistantUnavailable
         or AssistantThreadNotFound."""
-        return await sync_to_async(begin_turn)(user, thread_id, question, path)
+        return await sync_to_async(begin_turn)(
+            user, thread_id, question, path, notification_id
+        )
 
     async def complete(
         self, turn: Turn, user, path: str, emit: Callable
@@ -61,10 +75,10 @@ class AssistantTurnService:
                 max_context_snippets=DOCS_SEARCH_TOP_K,
             )
         messages = build_messages(
-            question=turn.question.content,
+            question=prompt_text(turn.question),
             page=page,
             history=turn.history,
-            news=turn.news,
+            project=(turn.project.id, turn.project.name) if turn.project else None,
             docs_available=knowledge is not None,
             today=timezone.localdate(),
             mode=mode,

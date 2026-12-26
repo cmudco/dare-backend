@@ -11,9 +11,14 @@ from billing.caps import SpendLimit
 from billing.models import MemberLimitAlert
 from notifications.constants import NotificationCategory
 from notifications.services import notify as send_news
+from notifications.services import occurrence, settle
 from users.models import AccessCodeGroup, User
 
 GROUP_WALLET_PATH = "/group-wallet"
+
+
+def _name(alert: MemberLimitAlert) -> str:
+    return f"member-limit:{alert.pk}"
 
 
 def alert_owner_limit_reached(
@@ -24,12 +29,12 @@ def alert_owner_limit_reached(
     if owner is None:
         return
     with transaction.atomic():
-        created = MemberLimitAlert.objects.get_or_create(
+        alert, created = MemberLimitAlert.objects.get_or_create(
             group=group,
             member=member,
             resolved_at__isnull=True,
             defaults={"limit": spend_limit.limit},
-        )[1]
+        )
         if not created:
             return
         send_news(
@@ -45,6 +50,8 @@ def alert_owner_limit_reached(
             ),
             category=NotificationCategory.WARNING,
             path=GROUP_WALLET_PATH,
+            action_label=_("Raise limit"),
+            key=occurrence(_name(alert)),
         )
 
 
@@ -59,6 +66,8 @@ def close_limit_alert(
         closed = MemberLimitAlert.objects.filter(
             pk=alert.pk, resolved_at__isnull=True
         ).update(resolved_at=timezone.now())
+        if alert.group.group_owner_id is not None:
+            settle(alert.group.group_owner_id, _name(alert))
         if not closed or not notify:
             return
         group = alert.group.access_code

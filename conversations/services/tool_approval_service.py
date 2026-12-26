@@ -9,8 +9,10 @@ from conversations.constants import ToolApprovalDecision, ToolCallStatus
 from conversations.models import Conversation, MessageToolCall
 from conversations.services import generation_registry
 from conversations.services.interaction_policy import close_requests
+from conversations.services.reply_news import approval_settled
 from core.services.provider_tool_requests import REQUESTED_TOOLS
 from core.services.tool_loop.policy import ToolRefusal
+from notifications.services import announce
 
 
 class ToolApprovalClosed(Exception):
@@ -60,6 +62,7 @@ def answer_tool_approvals(
                 always.append(call.tool_name)
         if always:
             _approve_in_chat(conversation, always)
+        announce(approval_settled, conversation.user_id, [message_id])
     return calls
 
 

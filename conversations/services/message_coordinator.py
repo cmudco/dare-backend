@@ -82,7 +82,11 @@ from conversations.services.next_step import (
     shown_while_streaming,
     take_next_step,
 )
-from conversations.services.reply_news import announce_failed_reply
+from conversations.services.reply_news import (
+    announce_failed_reply,
+    announce_finished_reply,
+    approval_settled,
+)
 from conversations.services.source_groups import SOURCE_KEYS, add_group_files
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
@@ -111,6 +115,7 @@ from dare_tools.services.retrieval_tool_executor import RetrievalScope
 from feature_flags.constants import ENABLE_RAG
 from feature_flags.services import is_flag_enabled_for_user
 from memory.tasks import run_memory_writer
+from notifications.services import announce
 from users.constants import AuthSourceChoice
 from users.utils import should_run_learning_progress
 
@@ -207,7 +212,9 @@ class MessageCoordinator:
             }
         )
         if error_code in ANSWER_ERROR_CODES:
-            await database_sync_to_async(announce_failed_reply)(self.conversation.pk)
+            await database_sync_to_async(announce)(
+                announce_failed_reply, self.conversation.pk
+            )
 
     @database_sync_to_async
     def _save_last_error(self, last_error: Optional[Dict[str, str]]) -> None:
@@ -936,6 +943,10 @@ class MessageCoordinator:
                 status=call.status,
                 error=call.error,
             )
+        if self.user:
+            await database_sync_to_async(announce)(
+                approval_settled, self.user.id, message_ids
+            )
 
     async def _mark_interrupted(self, reply: Message) -> None:
         updated = await database_sync_to_async(
@@ -1145,6 +1156,11 @@ class MessageCoordinator:
                     regenerate=regenerate,
                 )
 
+                if not result.provider_failure:
+                    await database_sync_to_async(announce)(
+                        announce_finished_reply, message_obj
+                    )
+
                 # Write only new, memory-enabled turns from authenticated users.
                 if (
                     not regenerate
@@ -1318,6 +1334,9 @@ class MessageCoordinator:
                     regenerate=regenerate,
                     generated_image_data=generated_image_data,
                     generated_transcription_data=generated_transcription_data,
+                )
+                await database_sync_to_async(announce)(
+                    announce_finished_reply, message_obj
                 )
 
         except Exception as e:

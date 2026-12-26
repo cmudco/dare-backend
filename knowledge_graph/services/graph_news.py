@@ -5,7 +5,16 @@ from django.utils.translation import gettext as _
 from knowledge_graph.constants import GraphStatus
 from knowledge_graph.models import KnowledgeGraph
 from notifications.constants import NotificationCategory
-from notifications.services import notify, notify_problem
+from notifications.services import notify, notify_problem, occurrence, settle
+
+
+def _name(graph: KnowledgeGraph) -> str:
+    return f"graph:{graph.pk}"
+
+
+def graph_moves_on(graph: KnowledgeGraph) -> None:
+    """Work on it starts again, so what it last asked or said is over."""
+    settle(graph.user_id, _name(graph))
 
 
 def announce_graph(graph: KnowledgeGraph) -> None:
@@ -13,11 +22,13 @@ def announce_graph(graph: KnowledgeGraph) -> None:
     path = f"/knowledge-graphs/{graph.pk}"
     if graph.status == GraphStatus.FAILED:
         title = _("Your graph “{name}” stopped").format(name=graph.name)
-        notify_problem(graph.user_id, title, path=path)
+        notify_problem(graph.user_id, title, path=path, key=occurrence(_name(graph)))
         return
+    action_label = ""
     if graph.status == GraphStatus.AWAITING_APPROVAL:
         title = _("Your graph “{name}” is waiting for you")
         message = _("Check the cost and approve it to read the relationships.")
+        action_label = _("Review cost")
         category = NotificationCategory.INFO
     else:
         title = _("Your graph “{name}” is ready")
@@ -33,4 +44,6 @@ def announce_graph(graph: KnowledgeGraph) -> None:
         message=message,
         category=category,
         path=path,
+        action_label=action_label,
+        key=occurrence(_name(graph)),
     )

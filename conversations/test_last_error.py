@@ -75,7 +75,8 @@ class LastErrorTests(TransactionTestCase):
             await self.run_turn(return_value=ToolLoopResult(text="Here you go."))
         )
 
-    async def test_only_an_answer_that_ran_and_failed_is_announced(self):
+    @patch("conversations.services.reply_news.is_watched", return_value=True)
+    async def test_in_the_chat_only_an_answer_that_ran_and_failed_is_news(self, _):
         await self.run_turn(return_value=ToolLoopResult(text="Here you go."))
         await self.coordinator.send_error(
             ErrorCode.INSUFFICIENT_CREDITS, ErrorMessage.INSUFFICIENT_CREDITS

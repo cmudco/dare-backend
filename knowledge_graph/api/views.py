@@ -28,6 +28,7 @@ from knowledge_graph.api.serializers import (
 from knowledge_graph.constants import MAX_RELATION_LABELS, GraphStatus, LabelSource
 from knowledge_graph.models import EntityCluster, KnowledgeGraph, RelationLabel
 from knowledge_graph.services.cluster_service import EntityClusterService
+from knowledge_graph.services.graph_news import graph_moves_on
 from knowledge_graph.services.graph_view_service import (
     MAX_NAMES_PAGE,
     PAGE_SIZES,
@@ -129,7 +130,9 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
         return Response(GraphViewService.summary(graph))
 
     def destroy(self, request, pk=None):
-        delete_graph(self._graph(pk))
+        graph = self._graph(pk)
+        graph_moves_on(graph)
+        delete_graph(graph)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=["get"], url_path="view")
@@ -223,6 +226,7 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
         job = enqueue(job_function, graph.id, *job_args)
         graph.job_id = job.id
         graph.save(update_fields=["job_id", "updated_at"])
+        graph_moves_on(graph)
         return Response(GraphViewService.summary(graph))
 
     @action(detail=True, methods=["post"], url_path="discover")

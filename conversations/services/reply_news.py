@@ -1,24 +1,131 @@
-"""Tells a user that an answer they were waiting for did not come through."""
+"""Tells a user how the answers in their chats are getting on."""
+
+from typing import Iterable, List
 
 from django.utils.translation import gettext as _
 
-from conversations.constants import DEFAULT_CONVERSATION_TITLE, ConversationSource
-from conversations.models import Conversation
-from notifications.services import notify_problem
+from conversations.constants import (
+    DEFAULT_CONVERSATION_TITLE,
+    TOOL_APPROVAL_TIMEOUT_SECONDS,
+    ConversationSource,
+    ProviderTool,
+)
+from conversations.models import Artifact, Conversation, Message
+from conversations.socket_server import is_watched
+from core.services.tool_loop.policy import ProposedCall
+from mcp.models import MCPServer
+from notifications.constants import NotificationCategory
+from notifications.services import notify, notify_problem, occurrence, settle
+
+
+def _own_chat(conversation_pk: int) -> Conversation | None:
+    return Conversation.active_objects.filter(
+        pk=conversation_pk, source=ConversationSource.DARE, user__isnull=False
+    ).first()
+
+
+def _has_title(chat: Conversation) -> bool:
+    return bool(chat.title) and chat.title != DEFAULT_CONVERSATION_TITLE
+
+
+def _place(chat: Conversation) -> dict:
+    return {
+        "path": f"/conversation/{chat.conversation_id}",
+        "project_id": chat.project_id,
+    }
 
 
 def announce_failed_reply(conversation_pk: int) -> None:
-    chat = Conversation.active_objects.filter(
-        pk=conversation_pk, source=ConversationSource.DARE, user__isnull=False
-    ).first()
+    chat = _own_chat(conversation_pk)
     if chat is None:
         return
     notify_problem(
         chat.user_id,
         (
             _("Your reply in “{title}” didn't finish").format(title=chat.title)
-            if chat.title and chat.title != DEFAULT_CONVERSATION_TITLE
+            if _has_title(chat)
             else _("Your reply didn't finish")
         ),
-        path=f"/conversation/{chat.conversation_id}",
+        **_place(chat),
     )
+
+
+def announce_finished_reply(message: Message) -> None:
+    """Only to a user who is not looking at the chat."""
+    chat = _own_chat(message.conversation_id)
+    if chat is None or is_watched(chat.conversation_id):
+        return
+    made = Artifact.active_objects.filter(message=message).order_by("id").first()
+    if made is not None:
+        title = _("{kind} “{title}” is ready").format(
+            kind=made.get_artifact_type_display(), title=made.title
+        )
+    elif message.deliberation is not None:
+        title = _("Your {ensemble} has an answer").format(
+            ensemble=message.deliberation["depth"]
+        )
+    else:
+        title = _("Your reply is ready")
+    notify(
+        chat.user_id,
+        title=title,
+        message=(
+            _("In “{title}”.").format(title=chat.title)
+            if _has_title(chat)
+            else _("Read it in the chat.")
+        ),
+        category=NotificationCategory.SUCCESS,
+        **_place(chat),
+    )
+
+
+def _approval(message_id: int) -> str:
+    return f"approval:{message_id}"
+
+
+def _tools(calls: List[ProposedCall]) -> str:
+    """The services and provider tools the calls would use, as the user knows them."""
+    servers = dict(
+        MCPServer.active_objects.filter(
+            slug__in=[call.server_slug for call in calls if call.server_slug]
+        ).values_list("slug", "name")
+    )
+    names = [
+        (
+            str(ProviderTool(call.asks_for).label)
+            if call.asks_for
+            else servers.get(call.server_slug, call.name)
+        )
+        for call in calls
+    ]
+    return ", ".join(dict.fromkeys(names))
+
+
+def announce_approval_needed(
+    chat: Conversation, message_id: int, calls: List[ProposedCall]
+) -> None:
+    """Only to a user who is not looking at the chat, where the card is."""
+    if is_watched(chat.conversation_id):
+        return
+    notify(
+        chat.user_id,
+        title=_("OK to use {tools}?").format(tools=_tools(calls)),
+        message=_(
+            "{chat} waits {minutes} minutes for your answer, then goes on without it."
+        ).format(
+            chat=(
+                _("“{title}”").format(title=chat.title)
+                if _has_title(chat)
+                else _("Your chat")
+            ),
+            minutes=TOOL_APPROVAL_TIMEOUT_SECONDS // 60,
+        ),
+        category=NotificationCategory.INFO,
+        action_label=_("Review it"),
+        key=occurrence(_approval(message_id)),
+        **_place(chat),
+    )
+
+
+def approval_settled(user_id: int, message_ids: Iterable[int]) -> None:
+    settle(user_id, *map(_approval, message_ids))

@@ -93,7 +93,15 @@ class ProposalActionIdsSerializer(serializers.Serializer):
     )
 
 
+class QuotedNewsSerializer(serializers.Serializer):
+    """The news a question is about."""
+
+    id = serializers.IntegerField()
+    title = serializers.CharField()
+
+
 class AssistantMessageSerializer(serializers.ModelSerializer):
+    news = QuotedNewsSerializer(source="notification", allow_null=True, read_only=True)
     proposals = AssistantProposalSerializer(many=True, read_only=True)
 
     class Meta:
@@ -101,6 +109,7 @@ class AssistantMessageSerializer(serializers.ModelSerializer):
         fields = (
             "id",
             "thread_id",
+            "news",
             "role",
             "content",
             "status",
@@ -117,20 +126,16 @@ class AssistantUsageSerializer(serializers.Serializer):
 
 
 class AssistantThreadSummarySerializer(serializers.Serializer):
-    """One past conversation in the history menu."""
+    """A chat the user started, or a project channel they have used."""
 
     id = serializers.IntegerField()
+    project_id = serializers.IntegerField(allow_null=True)
     title = serializers.CharField(allow_null=True)
     last_message_at = serializers.DateTimeField()
-    is_open = serializers.SerializerMethodField()
-
-    def get_is_open(self, thread) -> bool:
-        return thread.closed_at is None
 
 
 class AssistantThreadSerializer(serializers.Serializer):
     id = serializers.IntegerField()
-    notification_id = serializers.IntegerField(allow_null=True)
     messages = AssistantMessageSerializer(many=True)
     usage = AssistantUsageSerializer()
 
@@ -148,6 +153,7 @@ class AssistantSendSerializer(PagePathSerializer):
 
     thread_id = serializers.IntegerField()
     message = serializers.CharField(max_length=MESSAGE_MAX_LENGTH, trim_whitespace=True)
+    notification_id = serializers.IntegerField(allow_null=True, default=None)
 
 
 class SuggestionActionSerializer(serializers.Serializer):
