@@ -41,7 +41,7 @@ from assistant.models import (
 )
 from assistant.services.proposal_actions import find_project, live_files
 from assistant.services.proposal_service import propose_in_mode
-from assistant.services.thread_service import open_thread
+from assistant.services.thread_service import today_thread
 from billing.constants import UserWalletPreferenceTypeChoice
 from billing.models import UserWalletPreference, Wallet
 from conversations.constants import ConversationSource, SenderType
@@ -161,10 +161,10 @@ def unmute(user, kind: str) -> None:
 
 @transaction.atomic
 def prepare_change(user, path: str, kind: str, subject: str) -> AssistantMessage:
-    """Write the suggestion's change into the open thread as a card, applied at
+    """Write the suggestion's change into Today as a card, applied at
     once in Automated mode. The plan is rebuilt here, never taken from the client.
     """
-    thread = open_thread(user)
+    thread = today_thread(user)
     # Serialises repeated clicks: the second finds the suggestion answered.
     AssistantThread.objects.select_for_update().get(pk=thread.pk)
     suggestion = next(

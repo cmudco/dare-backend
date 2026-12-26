@@ -33,8 +33,8 @@ from assistant.services.thread_service import (
     begin_turn,
     finish_turn,
     knowledge_scope,
-    open_news_thread,
-    open_thread,
+    project_thread,
+    today_thread,
 )
 from assistant.services.turn_service import AssistantTurnService
 from conversations.constants import ToolCallStatus
@@ -52,21 +52,27 @@ from feature_flags.constants import ENABLE_RAG
 from feature_flags.models import FeatureFlag
 from files.constants import FileStatus
 from files.models import File, Folder, Tag
+from notifications.constants import NotificationStatus
 from notifications.models import Notification
 from projects.models import PersonalProject
 from users.constants import InteractionMode
 
 User = get_user_model()
 
-THREAD_URL = "/api/assistant/thread/"
-NEW_THREAD_URL = "/api/assistant/thread/new/"
-THREADS_URL = "/api/assistant/threads/"
+TODAY_URL = "/api/assistant/today/"
+CHATS_URL = "/api/assistant/chats/"
 
 
 @override_settings(ASSISTANT_MODEL_IDENTIFIER="assistant-test-model")
-def ask(user, question, path):
-    """A question in the user's open thread."""
-    return begin_turn(user, open_thread(user).pk, question, path)
+def ask(user, question, path="/files", thread_id=None, news=None):
+    """A question in the user's main thread, or in the named one."""
+    return begin_turn(
+        user,
+        thread_id or today_thread(user).pk,
+        question,
+        path,
+        news.pk if news else None,
+    )
 
 
 class AssistantTestCase(TestCase):
@@ -117,116 +123,74 @@ class PageContextTests(TestCase):
         self.assertIsNone(context.project_id)
 
 
-class ThreadApiTests(AssistantTestCase):
+class ThreadTests(AssistantTestCase):
     def test_requires_authentication(self):
-        self.assertEqual(APIClient().get(THREAD_URL).status_code, 401)
+        self.assertEqual(APIClient().get(TODAY_URL).status_code, 401)
 
-    def test_get_opens_one_thread_and_reuses_it(self):
-        first = self.client.get(THREAD_URL).json()
-        second = self.client.get(THREAD_URL).json()
-        self.assertEqual(first["id"], second["id"])
-        self.assertEqual(first["messages"], [])
-        self.assertEqual(first["usage"]["usedToday"], 0)
+    def test_today_a_project_and_a_new_chat_are_separate_and_lasting(self):
+        project = PersonalProject.objects.create(user=self.user, name="Thesis")
+        project_url = f"/api/assistant/projects/{project.pk}/"
 
-    def test_new_thread_closes_the_open_one(self):
-        old_id = self.client.get(THREAD_URL).json()["id"]
-        response = self.client.post(NEW_THREAD_URL)
-        self.assertEqual(response.status_code, 201)
-        self.assertNotEqual(response.json()["id"], old_id)
-        self.assertIsNotNone(AssistantThread.objects.get(pk=old_id).closed_at)
-        self.assertEqual(
-            self.client.get(THREAD_URL).json()["id"], response.json()["id"]
+        def threads():
+            return [
+                self.client.get(url).json()["id"] for url in (TODAY_URL, project_url)
+            ]
+
+        today, channel = threads()
+        chat = self.client.post(CHATS_URL).json()["id"]
+
+        self.assertEqual(len({today, channel, chat}), 3)
+        self.assertEqual(threads(), [today, channel])
+
+    def test_conversations_besides_today_are_listed_titled_by_first_question(self):
+        ask(self.user, "In Today", "/files")
+        used, unused = (
+            PersonalProject.objects.create(user=self.user, name=name)
+            for name in ("Used", "Unused")
         )
+        project_thread(self.user, unused.pk)
+        ask(self.user, "In a project", thread_id=project_thread(self.user, used.pk).pk)
+        for questions in (["How do I organise my files?", "And folders?"], ["Hi"]):
+            chat = self.client.post(CHATS_URL).json()["id"]
+            for question in questions:
+                ask(self.user, question, thread_id=chat)
+        self.client.post(CHATS_URL)
 
-    def test_threads_are_per_user(self):
-        mine = self.client.get(THREAD_URL).json()["id"]
-        ask(self.user, "private question", "/files")
-        other_client = APIClient()
-        other_client.force_authenticate(self.other)
-        theirs = other_client.get(THREAD_URL).json()
-        self.assertNotEqual(theirs["id"], mine)
-        self.assertEqual(theirs["messages"], [])
-
-
-class ThreadHistoryTests(AssistantTestCase):
-    def ask(self, question, user=None):
-        ask(user or self.user, question, "/files")
-
-    def test_history_lists_conversations_with_messages_titled_by_first_question(self):
-        self.ask("How do I organise my files?")
-        self.ask("And folders?")
-        first = self.client.get(THREAD_URL).json()["id"]
-        self.client.post(NEW_THREAD_URL)
-        self.ask("Set up an agent for my course")
-        self.client.post(NEW_THREAD_URL)
-
-        history = self.client.get(THREADS_URL).json()
+        listed = [
+            (chat["title"], chat["projectId"])
+            for chat in self.client.get(CHATS_URL).json()
+        ]
 
         self.assertEqual(
-            [thread["title"] for thread in history],
-            ["Set up an agent for my course", "How do I organise my files?"],
-        )
-        self.assertEqual(history[1]["id"], first)
-        self.assertFalse(any(thread["isOpen"] for thread in history))
-
-    def test_opening_a_past_conversation_makes_new_questions_land_there(self):
-        self.ask("First conversation")
-        first = self.client.get(THREAD_URL).json()["id"]
-        self.client.post(NEW_THREAD_URL)
-        self.ask("Second conversation")
-
-        opened = self.client.post(f"{THREADS_URL}{first}/open/").json()
-
-        self.assertEqual(opened["id"], first)
-        self.assertEqual(opened["messages"][0]["content"], "First conversation")
-        self.ask("Follow-up")
-        self.assertEqual(self.client.get(THREAD_URL).json()["id"], first)
-        self.assertEqual(
-            AssistantThread.objects.filter(user=self.user, closed_at=None).count(), 1
+            listed,
+            [
+                ("Hi", None),
+                ("How do I organise my files?", None),
+                ("In a project", used.pk),
+            ],
         )
 
-    def open_news(self, news):
-        return self.client.post(f"{THREADS_URL}news/{news.pk}/")
-
-    def test_each_news_item_keeps_its_own_conversation(self):
-        failed, ready = (
-            Notification.objects.create(user=self.user, title=title, message="")
-            for title in ("“Budget.xlsx” isn't ready", "Your graph is ready")
-        )
-        first = self.open_news(failed).json()
-        self.ask("What happened?")
-        second = self.open_news(ready).json()
-        self.assertNotEqual(second["id"], first["id"])
-        self.assertEqual(second["messages"], [])
-
-        back = self.open_news(failed).json()
-
-        self.assertEqual((back["id"], back["notificationId"]), (first["id"], failed.pk))
-        self.assertEqual(back["messages"][0]["content"], "What happened?")
-        self.assertEqual(
-            [thread["title"] for thread in self.client.get(THREADS_URL).json()],
-            [failed.title],
-        )
-
-    def test_another_users_news_cannot_be_opened_and_everyones_is_kept_apart(self):
-        theirs = Notification.objects.create(user=self.other, title="T", message="")
-        self.assertEqual(self.open_news(theirs).status_code, 404)
-        shared = Notification.objects.create(title="Maintenance", message="Tonight")
-        mine = self.open_news(shared).json()["id"]
-        self.client.force_authenticate(self.other)
-        self.assertNotEqual(self.open_news(shared).json()["id"], mine)
-
-    def test_a_question_stays_in_its_chat_when_another_tab_opens_a_different_one(self):
-        first = self.client.get(THREAD_URL).json()["id"]
-        self.client.post(NEW_THREAD_URL)
-        turn = begin_turn(self.user, first, "Why?", "/files")
-        self.assertEqual(turn.question.thread_id, first)
+    def test_threads_projects_and_news_are_only_there_for_their_user(self):
+        theirs = today_thread(self.other).pk
+        project = PersonalProject.objects.create(user=self.other, name="Theirs")
+        news = Notification.objects.create(user=self.other, title="T", message="")
+        for url in (f"threads/{theirs}/", f"projects/{project.pk}/"):
+            self.assertEqual(self.client.get(f"/api/assistant/{url}").status_code, 404)
         with self.assertRaises(AssistantThreadNotFound):
-            begin_turn(self.other, first, "Why?", "/files")
+            ask(self.user, "Why?", thread_id=theirs)
+        with self.assertRaises(AssistantThreadNotFound):
+            ask(self.user, "Why?", news=news)
+
+    def test_asking_about_news_deals_with_it(self):
+        news = Notification.objects.create(user=self.user, title="T", message="")
+        turn = ask(self.user, "Why?", news=news)
+        news.refresh_from_db()
+        self.assertEqual(news.status, NotificationStatus.READ)
+        self.assertEqual(turn.question.notification, news)
 
     def test_an_answer_cut_off_by_a_restart_does_not_stay_under_way(self):
         turn = ask(self.user, "Where are my files?", "/files")
-        shown = self.client.get(THREAD_URL).json()["messages"][-1]
+        shown = self.client.get(TODAY_URL).json()["messages"][-1]
         self.assertEqual(shown["status"], AssistantMessageStatus.FAILED)
         finish_turn(
             turn.reply,
@@ -235,19 +199,8 @@ class ThreadHistoryTests(AssistantTestCase):
             token_usage=None,
             tool_calls=[],
         )
-        shown = self.client.get(THREAD_URL).json()["messages"][-1]
+        shown = self.client.get(TODAY_URL).json()["messages"][-1]
         self.assertEqual(shown["status"], AssistantMessageStatus.COMPLETED)
-
-    def test_another_users_conversation_cannot_be_listed_or_opened(self):
-        self.ask("Mine")
-        self.ask("Theirs", user=self.other)
-        theirs = AssistantThread.objects.get(user=self.other).id
-
-        titles = [thread["title"] for thread in self.client.get(THREADS_URL).json()]
-        response = self.client.post(f"{THREADS_URL}{theirs}/open/")
-
-        self.assertEqual(titles, ["Mine"])
-        self.assertEqual(response.status_code, 404)
 
 
 class BudgetTests(AssistantTestCase):
@@ -344,15 +297,25 @@ class TurnServiceTests(AssistantTestCase):
         self.assertEqual(reply.status, AssistantMessageStatus.COMPLETED)
         self.assertEqual((reply.input_tokens, reply.output_tokens), (9, 3))
 
-    def test_a_thread_about_news_tells_the_model_what_it_is_about(self):
+    def test_the_model_is_told_the_news_and_the_project_a_question_is_about(self):
         news = Notification.objects.create(
-            user=self.user, title="Your graph is ready", message="", action_url="/x"
+            user=self.user, title="Your graph is ready", message="Go.", action_url="/x"
         )
-        open_news_thread(self.user, news.pk)
-        call, _reply = self.run_turn(ToolLoopResult(text="Ask it anything."))
-        system_prompt = call.kwargs["messages"][0]["content"]
-        self.assertIn("Your graph is ready", system_prompt)
-        self.assertIn("Page: /x", system_prompt)
+        project = PersonalProject.objects.create(user=self.user, name="Thesis")
+        channel = project_thread(self.user, project.pk).pk
+        service = AssistantTurnService()
+        service.tool_loop.run = AsyncMock(return_value=ToolLoopResult(text="Ask it."))
+        for question, about in (("What now?", news), ("And then?", None)):
+            turn = ask(self.user, question, "/", channel, about)
+            async_to_sync(service.complete)(turn, self.user, "/", AsyncMock())
+
+        system, *said = service.tool_loop.run.call_args.kwargs["messages"]
+
+        self.assertIn(f"“Thesis” (id {project.pk})", system["content"])
+        self.assertEqual(
+            said[0]["content"], "> Your graph is ready\n> Go.\n> Page: /x\n\nWhat now?"
+        )
+        self.assertEqual(said[-1]["content"], "And then?")
 
     def test_docs_search_is_withheld_until_docs_are_ingested(self):
         call, _reply = self.run_turn(ToolLoopResult(text="I can't look that up."))

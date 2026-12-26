@@ -1,7 +1,7 @@
 """Socket.IO transport for the platform assistant.
 
 Client → server:
-    send_message {threadId, message, path}   ack {ok} or {error}
+    send_message {threadId, message, path, notificationId?}   ack {ok} or {error}
     stop_generation {}                       cancels the in-flight answer
 
 Server → client, all on the ``assistant`` event, discriminated by ``type``:
@@ -40,7 +40,7 @@ from users.sso import user_for_access_token
 logger = logging.getLogger(__name__)
 
 UNAVAILABLE_MESSAGE = "The assistant is unavailable right now. Please try again later."
-THREAD_GONE_MESSAGE = "This chat no longer exists. Start a new one."
+THREAD_GONE_MESSAGE = "This is no longer there. Ask again in a new chat."
 
 
 class AssistantNamespace(socketio.AsyncNamespace):
@@ -82,7 +82,12 @@ class AssistantNamespace(socketio.AsyncNamespace):
         payload = serializer.validated_data
         self.tasks[sid] = asyncio.create_task(
             self._run_turn(
-                sid, user, payload["thread_id"], payload["message"], payload["path"]
+                sid,
+                user,
+                payload["thread_id"],
+                payload["message"],
+                payload["path"],
+                payload["notification_id"],
             )
         )
         return {"ok": True}
@@ -94,7 +99,13 @@ class AssistantNamespace(socketio.AsyncNamespace):
         return {"ok": True}
 
     async def _run_turn(
-        self, sid: str, user, thread_id: int, question: str, path: str
+        self,
+        sid: str,
+        user,
+        thread_id: int,
+        question: str,
+        path: str,
+        notification_id: Optional[int],
     ) -> None:
         async def emit(payload: Dict[str, Any]) -> None:
             await sio.emit(
@@ -102,7 +113,9 @@ class AssistantNamespace(socketio.AsyncNamespace):
             )
 
         try:
-            turn = await self.turns.begin(user, thread_id, question, path)
+            turn = await self.turns.begin(
+                user, thread_id, question, path, notification_id
+            )
         except AssistantLimitReached as error:
             await emit(
                 {

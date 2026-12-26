@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from assistant.constants import AssistantRole
 from assistant.domain.page_context import PAGES, PageContext, describe_page_context
@@ -102,6 +102,8 @@ documentation of the tools they use. Leave artifacts and other settings at \
 their defaults.
   4. Call propose_changes with one create_agent action, then in two or three \
 sentences {agent_next}, and to choose the agent from the Prompts menu in a new chat.
+- A question that opens with lines starting with > is about that notification. \
+It is what they mean by “this”, whatever page they are on now.
 - When the user asks for a tour, tutorial or walkthrough, or to be shown \
 around a page, call start_page_tour.
 - Earlier answers in this thread may be about another chat or page, or come \
@@ -138,9 +140,10 @@ _MANUAL_NOTE = (
     "[Settings](/settings/chat)."
 )
 
-_NEWS_NOTE = (
-    "\n\nThis thread is about one notification, which the user sees above the chat. "
-    "It is what they mean by “this”, whatever page they are on now:\n{news}"
+_PROJECT_NOTE = (
+    "\n\nThis chat is the channel of the user's project “{name}” (id {id}). Unless "
+    "they say otherwise, that project is what they mean: call get_project with its "
+    "id when its files, chats, workflows or settings matter."
 )
 
 _EMPTY_DOCS_NOTE = (
@@ -155,12 +158,19 @@ class HistoryTurn:
     content: str
 
 
+def about_news(question: str, *, title: str, message: str, path: str) -> str:
+    """A question as the model reads it: the news it is about, then the question."""
+    lines = [title, *message.splitlines(), *([f"Page: {path}"] if path else [])]
+    quoted = "\n".join(f"> {line}" for line in lines)
+    return f"{quoted}\n\n{question}"
+
+
 def build_messages(
     *,
     question: str,
     page: PageContext,
     history: Sequence[HistoryTurn],
-    news: str,
+    project: Optional[Tuple[int, str]],
     docs_available: bool,
     today: date,
     mode: str,
@@ -182,8 +192,9 @@ def build_messages(
         today=today.isoformat(),
         page=describe_page_context(page),
     )
-    if news:
-        system += _NEWS_NOTE.format(news=news)
+    if project is not None:
+        project_id, name = project
+        system += _PROJECT_NOTE.format(id=project_id, name=name)
     if mode == InteractionMode.MANUAL:
         system += _MANUAL_NOTE
     if not docs_available:
