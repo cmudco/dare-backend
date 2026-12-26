@@ -45,6 +45,8 @@ from core.services.vision_model_service import (
 )
 from core.storage.constants import StorageBackendChoice
 from feature_flags.permissions import IsOcrEnabled, IsRagEnabled
+from users.constants import AuthSourceChoice
+from users.utils import detect_platform_from_request
 
 from ..constants import FileStatus
 from ..models import DocumentChunk, File, FileShare, Folder, Tag
@@ -114,6 +116,11 @@ User = get_user_model()
 VIEWABLE_FILE_STATUSES = (FileStatus.PROCESSED, FileStatus.NEEDS_OCR)
 
 
+def _added_in_dare(request) -> bool:
+    """Socratic Bots uploads here too, and tells its users itself."""
+    return detect_platform_from_request(request) == AuthSourceChoice.DARE
+
+
 class FileViewSet(viewsets.ModelViewSet):
     serializer_class = FileSerializer
     permission_classes = [IsAuthenticated, IsOwner]
@@ -177,6 +184,7 @@ class FileViewSet(viewsets.ModelViewSet):
                 overlap_size=overlap_size,
                 processing_mode=options.validated_data["processing_mode"],
                 folder=folder,
+                tell_owner=_added_in_dare(request),
             )
             serializer = self.get_serializer(file_instances, many=True)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -1310,7 +1318,12 @@ class FolderViewSet(viewsets.ModelViewSet):
 
         try:
             folder, file_instances = FileUploadService.upload_folder_with_files(
-                folder_name, uploaded_files, file_names, request.user, tag_ids
+                folder_name,
+                uploaded_files,
+                file_names,
+                request.user,
+                tag_ids,
+                tell_owner=_added_in_dare(request),
             )
             serializer = self.get_serializer(folder)
             return Response(serializer.data, status=status.HTTP_201_CREATED)

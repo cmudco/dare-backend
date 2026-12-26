@@ -2,8 +2,21 @@ from __future__ import annotations
 
 from typing import Iterable
 
-from workflows.constants import WorkflowRunStepStatus
-from workflows.models import WorkflowRun, WorkflowRunStep
+from django.utils import timezone
+
+from workflows.constants import BatchRunStatus, WorkflowRunStepStatus
+from workflows.models import BatchRun, WorkflowRun, WorkflowRunStep
+from workflows.services.run_news import announce_batch, announce_end, announce_waiting
+
+
+def end_batch(batch: BatchRun) -> None:
+    """Every file is done, one way or the other."""
+    batch.status = (
+        BatchRunStatus.FAILED if batch.failed_count else BatchRunStatus.COMPLETED
+    )
+    batch.ended_at = timezone.now()
+    batch.save(update_fields=['status', 'ended_at'])
+    announce_batch(batch)
 
 
 class RunStatusManager:
@@ -29,7 +42,7 @@ class RunStatusManager:
             flat=True,
         )
         status = cls._derive_status(step_statuses=step_statuses, is_partial=run.is_partial)
-        WorkflowRun.objects.filter(id=run_id).update(status=status)
+        cls._save(run_id, status)
         if isinstance(run_or_id, WorkflowRun):
             run_or_id.status = status
         return status
@@ -47,11 +60,37 @@ class RunStatusManager:
         ).update(**updates)
         status = cls.recompute(run_or_id)
         if status != WorkflowRunStepStatus.FAILED:
-            WorkflowRun.objects.filter(id=run_id).update(status=WorkflowRunStepStatus.FAILED)
+            cls._save(run_id, WorkflowRunStepStatus.FAILED)
             if isinstance(run_or_id, WorkflowRun):
                 run_or_id.status = WorkflowRunStepStatus.FAILED
             return WorkflowRunStepStatus.FAILED
         return status
+
+    @classmethod
+    def end(
+        cls, run: WorkflowRun, *, failed: bool, error_message: str | None = None
+    ) -> None:
+        """The run is over. Its status alone never says so: a step can fail, or all
+        known steps be done, while others are still to come."""
+        if failed:
+            cls.mark_failed(run, error_message=error_message)
+        else:
+            cls.recompute(run)
+        ended = WorkflowRun.objects.filter(id=run.id, ended_at=None).update(
+            ended_at=timezone.now()
+        )
+        if ended:
+            announce_end(run.id)
+
+    @staticmethod
+    def _save(run_id: int, status: str) -> None:
+        changed = (
+            WorkflowRun.objects.filter(id=run_id)
+            .exclude(status=status)
+            .update(status=status, updated_at=timezone.now())
+        )
+        if changed and status == WorkflowRunStepStatus.PENDING_HUMAN_INPUT:
+            announce_waiting(run_id)
 
     @classmethod
     def _derive_status(cls, *, step_statuses: Iterable[str], is_partial: bool) -> str:

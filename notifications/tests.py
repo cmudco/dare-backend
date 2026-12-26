@@ -1,9 +1,12 @@
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from notifications.constants import NotificationStatus
+from notifications.constants import NotificationCategory, NotificationStatus
 from notifications.models import Notification
+from notifications.services import notify
 
 User = get_user_model()
 
@@ -51,3 +54,127 @@ class NotificationHistoryTests(TestCase):
             {notification["id"] for notification in response.data["results"]},
             {self.unread.pk, self.read.pk},
         )
+
+    def test_only_what_the_user_was_shown_is_marked_as_read(self):
+        other = User.objects.create_user(email="other@example.com", password="password")
+        arrived_since, not_theirs = (
+            Notification.objects.create(user=user, title="Later", message="Later")
+            for user in (self.user, other)
+        )
+        response = self.client.post(
+            "/api/notifications/mark-all-read/",
+            {"ids": [self.unread.pk, not_theirs.pk]},
+            format="json",
+        )
+
+        self.assertEqual(response.data["updated_count"], 1)
+        for notification, status in (
+            (self.unread, NotificationStatus.READ),
+            (arrived_since, NotificationStatus.UNREAD),
+            (not_theirs, NotificationStatus.UNREAD),
+        ):
+            notification.refresh_from_db()
+            self.assertEqual(notification.status, status)
+
+    def test_only_what_is_named_is_cleared(self):
+        self.client.delete(
+            "/api/notifications/clear-all/", {"ids": [self.read.pk]}, format="json"
+        )
+        response = self.client.get("/api/notifications/?include_read=true")
+        self.assertEqual(
+            [item["id"] for item in response.data["results"]], [self.unread.pk]
+        )
+
+    def test_clearing_the_list_leaves_everyone_elses_system_news(self):
+        other = User.objects.create_user(email="other@example.com", password="password")
+        Notification.objects.create(title="Maintenance", message="Tonight")
+
+        self.client.delete("/api/notifications/clear-all/")
+
+        self.assertEqual(self.client.get("/api/notifications/").data["results"], [])
+        self.client.force_authenticate(other)
+        self.assertEqual(
+            [
+                item["title"]
+                for item in self.client.get("/api/notifications/").data["results"]
+            ],
+            ["Maintenance"],
+        )
+
+
+class NotifyTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(email="news@example.com", password="x")
+
+    def send(self, **news):
+        news = {
+            "title": "“Papers” is running",
+            "message": "1 of 4 files done.",
+            "category": NotificationCategory.INFO,
+            "path": "/workflows/7/edit",
+            **news,
+        }
+        with (
+            patch("notifications.services.publish") as publish,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            notify(self.user.pk, **news)
+        return publish
+
+    def test_the_browser_gets_what_the_rest_api_returns(self):
+        publish = self.send(progress=25)
+        (event, payload), target = publish.call_args
+        self.assertEqual(
+            (event, target["room"]), ("notification", f"user_{self.user.pk}")
+        )
+        client = APIClient()
+        client.force_authenticate(self.user)
+        listed = client.get("/api/notifications/?include_read=true").json()["results"]
+        self.assertEqual(listed, [payload])
+        self.assertEqual(
+            (payload["actionUrl"], payload["progress"]), ("/workflows/7/edit", 25)
+        )
+
+    def test_later_news_about_the_same_thing_replaces_the_earlier(self):
+        self.send(key="batch:1", progress=25)
+        running = Notification.objects.get()
+        # Work under way does not count as unread.
+        self.assertEqual(running.status, NotificationStatus.READ)
+
+        self.send(key="batch:1", title="“Papers” is finished", progress=None)
+        finished = Notification.objects.get()
+        self.assertEqual(
+            (finished.pk, finished.title, finished.status),
+            (running.pk, "“Papers” is finished", NotificationStatus.UNREAD),
+        )
+
+    def test_the_same_news_twice_is_sent_once(self):
+        self.send(key="service:1").assert_called_once()
+        self.send(key="service:1").assert_not_called()
+        # Without a key every call is an occurrence of its own.
+        self.send().assert_called_once()
+        self.send().assert_called_once()
+
+    def test_a_user_can_only_write_to_their_own_list(self):
+        other = User.objects.create_user(email="other@example.com", password="x")
+        client = APIClient()
+        client.force_authenticate(self.user)
+        news = {"title": "x", "message": "x", "user": other.pk}
+        self.assertEqual(client.post("/api/notifications/", news).status_code, 201)
+        self.assertEqual(Notification.objects.get().user, self.user)
+
+    def test_a_client_cannot_store_a_script_as_a_link(self):
+        client = APIClient()
+        client.force_authenticate(self.user)
+        for url, expected in (("javascript:alert(1)", 400), ("https://cmu.edu", 201)):
+            response = client.post(
+                "/api/notifications/",
+                {
+                    "title": "x",
+                    "message": "x",
+                    "actionType": "navigate",
+                    "actionUrl": url,
+                },
+                format="json",
+            )
+            self.assertEqual(response.status_code, expected, url)

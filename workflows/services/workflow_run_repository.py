@@ -2,7 +2,6 @@
 Workflow Run Repository
 
 Single entry point for all WorkflowRun database operations.
-Replaces the loose module-level functions from workflow_run_service.py.
 
 All methods are @staticmethod with @sync_to_async — stateless DB access
 grouped by responsibility: access, creation, and query.
@@ -23,6 +22,7 @@ from workflows.models import (
 from workflows.constants import WorkflowRunStepStatus
 from workflows.handlers.base import NodeExecutionResult
 from workflows.handlers.utils.constants import NodeType
+from workflows.services.interrupted_runs import close_interrupted_runs
 from workflows.services.run_ordering import get_workflow_run_order_map
 from workflows.services.run_status import RunStatusManager
 
@@ -30,8 +30,6 @@ from workflows.services.run_status import RunStatusManager
 User = get_user_model()
 logger = logging.getLogger(__name__)
 
-# Stale run thresholds (in minutes)
-STALE_RUN_THRESHOLD_MINUTES = 30
 STALE_PARTIAL_RUN_THRESHOLD_MINUTES = 120
 
 
@@ -259,35 +257,17 @@ class WorkflowRunRepository:
     @sync_to_async
     def get_latest_run(workflow_id: int, user) -> Optional[WorkflowRun]:
         """
-        Get the latest workflow run for a workflow with prefetched data.
-        Also cleans up stale runs stuck in "running" status.
+        Get the latest workflow run for a workflow with prefetched data,
+        after closing any that a restart cut off.
         """
         try:
             workflow = Workflow.objects.get(id=workflow_id, user=user)
-
-            latest_run = WorkflowRun.objects.filter(
+            close_interrupted_runs(workflow.id)
+            return WorkflowRun.objects.filter(
                 workflow=workflow
             ).prefetch_related(
                 'steps__step_node'
             ).order_by('-created_at').first()
-
-            if not latest_run:
-                return None
-
-            if latest_run.status == WorkflowRunStepStatus.RUNNING:
-                stale_threshold = timezone.now() - timedelta(
-                    minutes=STALE_RUN_THRESHOLD_MINUTES
-                )
-                if latest_run.started_at and latest_run.started_at < stale_threshold:
-                    logger.warning(
-                        f"Cleaning up stale run {latest_run.id} for workflow {workflow_id} "
-                        f"(started at {latest_run.started_at})"
-                    )
-                    RunStatusManager.mark_failed(latest_run)
-                    latest_run.ended_at = timezone.now()
-                    latest_run.save(update_fields=['status', 'ended_at'])
-
-            return latest_run
 
         except Workflow.DoesNotExist:
             logger.warning(f"Workflow not found: id={workflow_id}, user={user.id}")
@@ -370,12 +350,7 @@ class WorkflowRunRepository:
     @sync_to_async
     def finalize_run(workflow_run: WorkflowRun, status: str) -> None:
         """Mark run as completed or failed and set ended_at."""
-        ended_at = timezone.now()
-        if status == 'failed':
-            RunStatusManager.mark_failed(workflow_run)
-        else:
-            RunStatusManager.recompute(workflow_run)
-        WorkflowRun.objects.filter(id=workflow_run.id).update(ended_at=ended_at)
+        RunStatusManager.end(workflow_run, failed=status == 'failed')
 
     @staticmethod
     @sync_to_async
@@ -396,10 +371,7 @@ class WorkflowRunRepository:
     @sync_to_async
     def mark_run_failed(workflow_run: WorkflowRun, error_message: str = '') -> None:
         """Mark a run as failed with optional error message."""
-        RunStatusManager.mark_failed(workflow_run, error_message=error_message)
-        WorkflowRun.objects.filter(id=workflow_run.id).update(
-            ended_at=timezone.now()
-        )
+        RunStatusManager.end(workflow_run, failed=True, error_message=error_message)
 
     @staticmethod
     @sync_to_async

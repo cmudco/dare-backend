@@ -150,6 +150,12 @@ class File(BaseModel):
         help_text="Lease start for recovering interrupted ingestion attempts.",
     )
 
+    owner_awaits_result = models.BooleanField(
+        default=False,
+        editable=False,
+        help_text="The owner started this processing and was not told how it went yet.",
+    )
+
     @property
     def vector_index_key(self):
         # A generation is one opaque token: a legacy numeric file-id filter

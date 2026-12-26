@@ -70,6 +70,7 @@ from knowledge_graph.models import (
     RelationLabel,
 )
 from knowledge_graph.services.cluster_service import EntityClusterService
+from knowledge_graph.services.graph_news import announce_graph
 
 logger = logging.getLogger(__name__)
 
@@ -749,15 +750,21 @@ class RelationBuildService:
         graph = KnowledgeGraph.objects.get(pk=graph_id)
         EntityClusterService.sync_user(graph.user)
         EntityClusterService.refresh_labels(graph.user)
-        KnowledgeGraph.objects.filter(pk=graph_id).update(
-            status=GraphStatus.READY_FREE, error=""
-        )
+        cls._come_to_rest(graph_id, GraphStatus.READY_FREE)
 
     @staticmethod
-    def mark_failed(graph_id: int, message: str) -> None:
-        KnowledgeGraph.objects.filter(pk=graph_id).update(
-            status=GraphStatus.FAILED, error=message[:300]
-        )
+    def _come_to_rest(graph_id: int, status: str, error: str = "", **fields) -> None:
+        """A job is over: save how it ended and tell the owner."""
+        graphs = KnowledgeGraph.objects.filter(pk=graph_id)
+        graphs.update(status=status, error=error, **fields)
+        graph = graphs.first()
+        # The owner may have deleted the graph while the job ran.
+        if graph is not None:
+            announce_graph(graph)
+
+    @classmethod
+    def mark_failed(cls, graph_id: int, message: str) -> None:
+        cls._come_to_rest(graph_id, GraphStatus.FAILED, message[:300])
 
     @staticmethod
     def resting_status(graph: KnowledgeGraph) -> str:
@@ -791,9 +798,7 @@ class RelationBuildService:
             logger.warning("Label discovery failed for graph %s: %s", graph_id, error)
             cls.mark_failed(graph_id, "The background model could not run.")
             return
-        KnowledgeGraph.objects.filter(pk=graph_id).update(
-            status=GraphStatus.AWAITING_APPROVAL, error=""
-        )
+        cls._come_to_rest(graph_id, GraphStatus.AWAITING_APPROVAL)
 
     @classmethod
     def run_build(
@@ -811,6 +816,4 @@ class RelationBuildService:
             if skipped
             else ""
         )
-        KnowledgeGraph.objects.filter(pk=graph_id).update(
-            status=GraphStatus.READY, error=note, built_at=timezone.now()
-        )
+        cls._come_to_rest(graph_id, GraphStatus.READY, note, built_at=timezone.now())

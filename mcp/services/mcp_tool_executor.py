@@ -14,7 +14,8 @@ from asgiref.sync import sync_to_async
 
 from mcp.models import MCPServer, UserMCPConnection, MCPToolExecution
 from mcp.constants import ExecutionStatus, MCPAuthType
-from mcp.services.mcp_client import MCPClientError
+from mcp.services.connection_news import announce_signed_out
+from mcp.services.mcp_client import MCPAuthError, MCPClientError
 from mcp.services.mcp_manager import mcp_manager, MCPManagerError
 from mcp.services.credential_service import MCPCredentialService
 from mcp.services.oauth_service import mcp_oauth_service, MCPOAuthError
@@ -199,6 +200,8 @@ class MCPToolExecutor:
             return result
 
         except MCPManagerError as e:
+            if isinstance(e.__cause__, MCPAuthError):
+                await sync_to_async(announce_signed_out)(connection)
             raise MCPToolExecutorError(str(e))
 
     async def is_read_only(self, user, server_slug: str, tool_name: str) -> bool:
@@ -207,7 +210,7 @@ class MCPToolExecutor:
         Known means an admin marked the whole server so, or the server
         labels this tool with MCP's ``readOnlyHint``. Anything else is unknown.
         """
-        server = await self._get_server_by_slug(server_slug)
+        server = await self._get_server_by_slug(user, server_slug)
         if server is None:
             return False
         if server.read_only:
@@ -329,6 +332,10 @@ class MCPToolExecutor:
         # Get tools from cache or subprocess
         try:
             mcp_tools = await mcp_manager.get_available_tools(server, credentials)
+        except MCPAuthError:
+            logger.info(f"[MCPToolExecutor] {server.slug} rejected the user's sign-in")
+            await sync_to_async(announce_signed_out)(connection)
+            return []
         except MCPManagerError as e:
             logger.warning(f"[MCPToolExecutor] Failed to get tools from {server.slug}: {e}")
             return []

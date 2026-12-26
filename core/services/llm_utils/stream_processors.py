@@ -42,13 +42,16 @@ OUT_OF_TOKENS_NOTE = (
     "_The response stopped because the model ran out of output tokens. "
     "Raise Max Tokens in this chat's settings and try again._"
 )
+OUT_OF_TOKENS_REASON = (
+    "The model ran out of output tokens: the reply reached this chat's Max Tokens."
+)
 logger = logging.getLogger(__name__)
 
 
 def _out_of_tokens_event(wrote_text: bool) -> LLMStreamEvent:
     """The note shown when a provider stops at the output-token limit."""
-    return LLMStreamEvent.text_delta(
-        ("\n\n" if wrote_text else "") + OUT_OF_TOKENS_NOTE
+    return LLMStreamEvent.cut_short(
+        ("\n\n" if wrote_text else "") + OUT_OF_TOKENS_NOTE, OUT_OF_TOKENS_REASON
     )
 
 

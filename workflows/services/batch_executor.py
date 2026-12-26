@@ -7,24 +7,22 @@ and runs individual workflow executions as concurrent asyncio tasks.
 
 import asyncio
 import logging
-from datetime import timedelta
 from typing import Dict, Any, Optional, List
 
 from asgiref.sync import sync_to_async
 from django.db.models import F
-from django.utils import timezone
 
 from conversations.services.websocket_response_service import WebSocketResponseService
 from core.services.workflow_execution_service import WorkflowExecutionService
 from files.constants import FileStatus
 from files.models import File
-from workflows.constants import BatchRunStatus, WorkflowRunStepStatus
+from workflows.constants import WorkflowRunStepStatus
 from workflows.models import BatchRun, WorkflowRun
+from workflows.services.interrupted_runs import close_interrupted_runs
 from workflows.services.live_executor import create_send_callback
-from workflows.services.workflow_run_repository import (
-    WorkflowRunRepository,
-    STALE_RUN_THRESHOLD_MINUTES,
-)
+from workflows.services.run_news import announce_batch
+from workflows.services.run_status import end_batch
+from workflows.services.workflow_run_repository import WorkflowRunRepository
 
 
 logger = logging.getLogger(__name__)
@@ -70,6 +68,7 @@ class BatchExecutor:
                 total_files=len(valid_files)
             )
         )()
+        await sync_to_async(announce_batch)(batch_run)
 
         room_name = f'workflow_user_{user.id}'
         await self.sio.emit(
@@ -102,6 +101,7 @@ class BatchExecutor:
     ) -> Optional[Dict[str, Any]]:
         """Return summary of latest batch run for a workflow (if any)."""
         def _fetch_summary():
+            close_interrupted_runs(workflow_id)
             batch_run = (
                 BatchRun.objects.filter(workflow_id=workflow_id, user=user)
                 .order_by('-created_at')
@@ -109,22 +109,6 @@ class BatchExecutor:
             )
             if not batch_run:
                 return None
-
-            # Clean up stale batch runs stuck in "running" state
-            if batch_run.status == BatchRunStatus.RUNNING:
-                stale_threshold = timezone.now() - timedelta(
-                    minutes=STALE_RUN_THRESHOLD_MINUTES
-                )
-                if batch_run.created_at < stale_threshold:
-                    logger.warning(
-                        f"Cleaning up stale batch run {batch_run.id} for workflow {workflow_id} "
-                        f"(created at {batch_run.created_at})"
-                    )
-                    BatchRun.objects.filter(id=batch_run.id).update(
-                        status=BatchRunStatus.FAILED,
-                        ended_at=timezone.now()
-                    )
-                    batch_run.refresh_from_db()
 
             runs = (
                 WorkflowRun.objects.filter(batch_run=batch_run)
@@ -262,35 +246,28 @@ class BatchExecutor:
         await self._finalize(batch_run_id, user.id)
 
     async def _finalize(self, batch_run_id: int, user_id: int) -> None:
-        """Finalize the batch run once all files have completed or failed."""
+        """Tell the user how far the batch is, and close it after its last file."""
         def _check_and_finalize():
             batch_run = BatchRun.objects.filter(id=batch_run_id).first()
             if not batch_run:
                 return None
             if batch_run.completed_count + batch_run.failed_count < batch_run.total_files:
+                announce_batch(batch_run)
                 return None
-            status = (
-                BatchRunStatus.FAILED
-                if batch_run.failed_count > 0
-                else BatchRunStatus.COMPLETED
-            )
-            BatchRun.objects.filter(id=batch_run_id).update(
-                status=status, ended_at=timezone.now()
-            )
-            return (status, batch_run.completed_count, batch_run.failed_count, batch_run.total_files)
+            end_batch(batch_run)
+            return batch_run
 
-        result = await sync_to_async(_check_and_finalize)()
-        if result is None:
+        batch_run = await sync_to_async(_check_and_finalize)()
+        if batch_run is None:
             return
 
-        _status, completed, failed, total = result
         await self.sio.emit(
             'workflow_event',
             WebSocketResponseService.format_batch_complete(
                 batch_id=batch_run_id,
-                completed_count=completed,
-                failed_count=failed,
-                total_files=total
+                completed_count=batch_run.completed_count,
+                failed_count=batch_run.failed_count,
+                total_files=batch_run.total_files
             ),
             room=f'workflow_user_{user_id}',
             namespace=self.namespace

@@ -55,7 +55,7 @@ class LLMStreamEvent:
     provider_thinking_block: Optional[Dict[str, Any]] = None
     provider_content_block: Optional[Dict[str, Any]] = None
     provider_block_index: Optional[int] = None
-    # Set when ``text`` reports that the provider failed, in place of an answer.
+    # Set when ``text`` says why there is no answer, or only part of one.
     failure: Optional[str] = None
 
     @classmethod
@@ -68,6 +68,11 @@ class LLMStreamEvent:
         return cls(
             kind=StreamEventKind.TEXT_DELTA, text=f"Error: {message}", failure=message
         )
+
+    @classmethod
+    def cut_short(cls, note: str, reason: str) -> "LLMStreamEvent":
+        """The reply ended before the model was done: ``note`` closes its text."""
+        return cls(kind=StreamEventKind.TEXT_DELTA, text=note, failure=reason)
 
     @classmethod
     def thinking_delta(cls, summary: str) -> "LLMStreamEvent":

@@ -1,29 +1,17 @@
 """Persist and broadcast the post-reply writer result."""
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-import socketio
-
-from conversations.socket_server import redis_url
+from conversations.socket_server import publish
 
 logger = logging.getLogger(__name__)
-
-_client: Optional[socketio.RedisManager] = None
-
-
-def _emitter() -> socketio.RedisManager:
-    """One write-only manager per worker process, made on first use."""
-    global _client
-    if _client is None:
-        _client = socketio.RedisManager(redis_url, write_only=True)
-    return _client
 
 
 def announce_write(conversation_id, message_id, summary: Dict[str, Any]) -> None:
     """Push the writer verdict into the conversation room."""
     try:
-        _emitter().emit(
+        publish(
             "message",
             {
                 "type": "memory_written",
@@ -32,7 +20,6 @@ def announce_write(conversation_id, message_id, summary: Dict[str, Any]) -> None
                 **summary,
             },
             room=f"conversation_{conversation_id}",
-            namespace="/chat",
         )
     except Exception:
         logger.warning(

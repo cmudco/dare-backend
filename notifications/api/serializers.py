@@ -25,6 +25,7 @@ class NotificationListSerializer(serializers.ModelSerializer):
             'effective_status',
             'action_type',
             'action_url',
+            'progress',
             'is_banner_notification',
             'is_expired',
             'created_at',
@@ -118,6 +119,8 @@ class NotificationCreateSerializer(serializers.ModelSerializer):
     """
     Serializer for creating notifications
     """
+    # The model also holds app paths; a client may only send a web address.
+    action_url = serializers.URLField(required=False, allow_blank=True, allow_null=True)
 
     class Meta:
         model = Notification
@@ -173,3 +176,7 @@ class NotificationUpdateSerializer(serializers.ModelSerializer):
         
         # Return the instance (it will be re-serialized with current user context)
         return instance
+
+
+class NotificationIdsSerializer(serializers.Serializer):
+    ids = serializers.ListField(child=serializers.IntegerField(), required=False)

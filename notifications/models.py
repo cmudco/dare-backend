@@ -60,10 +60,27 @@ class Notification(BaseModel):
         help_text=_("Action that can be performed on this notification")
     )
 
-    action_url = models.URLField(
+    action_url = models.CharField(
+        max_length=500,
         blank=True,
         null=True,
-        help_text=_("URL to navigate to when notification is clicked")
+        help_text=_("Where a click leads: a page of the app such as /files, or a full URL")
+    )
+
+    key = models.CharField(
+        max_length=120,
+        blank=True,
+        default="",
+        help_text=_(
+            "The exact occurrence this is about, so later news about it updates "
+            "this notification. Empty for news that is never updated."
+        )
+    )
+
+    progress = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        help_text=_("Percent done while a long job is still running, otherwise null")
     )
 
     source = models.CharField(
@@ -99,6 +116,13 @@ class Notification(BaseModel):
             models.Index(fields=['category']),
             models.Index(fields=['source']),
             models.Index(fields=['created_at']),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'key'],
+                condition=~models.Q(key=""),
+                name='unique_notification_key_per_user',
+            ),
         ]
 
     def __str__(self):

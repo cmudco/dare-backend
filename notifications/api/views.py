@@ -7,14 +7,22 @@ from rest_framework.response import Response
 
 from common.pagination import CustomPageNumberPagination
 from notifications.models import Notification, UserNotificationReadStatus
-from notifications.constants import NotificationStatus
+from notifications.constants import NotificationDeliveryType, NotificationStatus
 from users.utils import detect_platform_from_request
 from .serializers import (
     NotificationListSerializer,
     NotificationDetailSerializer,
     NotificationCreateSerializer,
+    NotificationIdsSerializer,
     NotificationUpdateSerializer,
 )
+
+
+class NotificationPagination(CustomPageNumberPagination):
+    """Everything a client counts and lists comes from the first page."""
+
+    page_size = 50
+    max_page_size = 50
 
 
 class NotificationViewSet(viewsets.ModelViewSet):
@@ -22,7 +30,7 @@ class NotificationViewSet(viewsets.ModelViewSet):
     ViewSet for managing notifications - supports CRUD operations
     Users can see their own notifications + system notifications
     """
-    pagination_class = CustomPageNumberPagination
+    pagination_class = NotificationPagination
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
@@ -110,13 +118,13 @@ class NotificationViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         """
-        Create notification - if no user specified, it becomes a system notification
-        Only allow admins to create system notifications
+        Staff may notify anyone, or everyone by naming no user. Anyone else
+        can only write to their own list.
         """
-        if not serializer.validated_data.get('user') and not self.request.user.is_staff:
-            serializer.validated_data['user'] = self.request.user
-
-        serializer.save()
+        if self.request.user.is_staff:
+            serializer.save()
+        else:
+            serializer.save(user=self.request.user)
 
     @action(detail=False, methods=['get'], url_path='stats')
     def get_stats(self, request):
@@ -190,20 +198,29 @@ class NotificationViewSet(viewsets.ModelViewSet):
 
         return Response(stats)
 
+    def _chosen(self, request):
+        """What the user can see, or of that only the ``ids`` the request names."""
+        serializer = NotificationIdsSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        notifications = Notification.active_objects.filter(
+            Q(user=request.user) | Q(user__isnull=True)
+        )
+        if 'ids' in serializer.validated_data:
+            return notifications.filter(pk__in=serializer.validated_data['ids'])
+        return notifications
+
     @action(detail=False, methods=['post'], url_path='mark-all-read')
     def mark_all_as_read(self, request):
         """
-        Mark all unread notifications as read for the current user
+        Mark all unread notifications as read for the current user, or only those
+        named in ``ids``
         """
         user = request.user
         updated_count = 0
 
-        # Get all notifications visible to this user
-        notifications = Notification.active_objects.filter(
-            Q(user=user) | Q(user__isnull=True)
-        ).select_related('user').prefetch_related('user_read_statuses')
-
-        for notification in notifications:
+        for notification in self._chosen(request).select_related(
+            'user'
+        ).prefetch_related('user_read_statuses'):
             effective_status = notification.get_status_for_user(user)
             if effective_status == NotificationStatus.UNREAD:
                 notification.mark_as_read_for_user(user)
@@ -217,13 +234,25 @@ class NotificationViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['delete'], url_path='clear-all')
     def clear_all_notifications(self, request):
         """
-        Soft delete all notifications visible to the current user (including system notifications)
+        Clear the current user's list, or only what is named in ``ids``. A system
+        notification is everyone's, so it is archived for this user only.
         """
         user = request.user
+        chosen = self._chosen(request).filter(
+            delivery_type=NotificationDeliveryType.PANEL
+        )
 
-        updated_count = Notification.active_objects.filter(
-            Q(user=user) | Q(user__isnull=True)
-        ).update(is_deleted=True, updated_at=timezone.now())
+        updated_count = chosen.filter(user=user).update(
+            is_deleted=True, updated_at=timezone.now()
+        )
+        archived = UserNotificationReadStatus.objects.filter(
+            user=user, status=NotificationStatus.ARCHIVED
+        )
+        for notification in chosen.filter(user=None).exclude(
+            pk__in=archived.values('notification')
+        ):
+            notification.archive_for_user(user)
+            updated_count += 1
 
         return Response({
             'message': f'Cleared {updated_count} notifications',

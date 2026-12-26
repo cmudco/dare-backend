@@ -34,6 +34,7 @@ def copy_file_to_user(original: File, user, content: bytes) -> File:
         media_type=original.media_type,
         status=FileStatus.PROCESSED if original.is_media else FileStatus.PROCESSING,
         vector_db_source=None if original.is_media else user.vector_db,
+        owner_awaits_result=not original.is_media,
     )
     copy.file.save(
         os.path.basename(original.file.name), ContentFile(content), save=False

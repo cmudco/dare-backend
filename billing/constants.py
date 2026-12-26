@@ -50,3 +50,6 @@ DEFAULT_REFILL_PERIOD_DAYS = 30
 
 # Periods a user can narrow their usage to; any other value covers all time.
 USAGE_PERIOD_DAYS = {"7d": 7, "30d": 30, "90d": 90}
+
+# A DARE wallet below this is worth telling its owner about.
+LOW_WALLET_USD = 1

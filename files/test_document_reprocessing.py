@@ -3,12 +3,14 @@ from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from rest_framework.test import APITestCase
+from rest_framework.test import APITestCase, APITransactionTestCase
 
 from core.services.document_ingestion_service import (
     DocumentIngestionCommand,
     DocumentIngestionService,
 )
+from feature_flags.constants import ENABLE_RAG
+from feature_flags.models import FeatureFlag
 from files.constants import (
     DocumentProcessingMode,
     DocumentReprocessingAction,
@@ -42,15 +44,16 @@ class DocumentReprocessingTests(APITestCase):
         self, select_model, enqueue
     ):
         before = self.user.vision_model
-        response = self.client.post(
-            self.url,
-            {
-                "action": "reparse",
-                "processingMode": "advanced",
-                "modelIdentifier": "alternate-vision",
-            },
-            format="json",
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                self.url,
+                {
+                    "action": "reparse",
+                    "processingMode": "advanced",
+                    "modelIdentifier": "alternate-vision",
+                },
+                format="json",
+            )
         self.assertEqual(response.status_code, 202, response.data)
         select_model.assert_called_once_with(self.user, "alternate-vision")
         self.assertEqual(
@@ -83,9 +86,12 @@ class DocumentReprocessingTests(APITestCase):
 
     @patch("files.services.document_reprocessing_service.enqueue")
     def test_queue_and_duplicate_request(self, enqueue):
-        response = self.client.post(
-            self.url, {"action": "reparse", "processingMode": "advanced"}, format="json"
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                self.url,
+                {"action": "reparse", "processingMode": "advanced"},
+                format="json",
+            )
         self.assertEqual(response.status_code, 202, response.data)
         self.file.refresh_from_db()
         self.assertEqual(self.file.status, FileStatus.PROCESSING)
@@ -101,20 +107,6 @@ class DocumentReprocessingTests(APITestCase):
             409,
         )
         self.assertEqual(enqueue.call_count, 1)
-
-    @patch(
-        "files.services.document_reprocessing_service.enqueue",
-        side_effect=RuntimeError("queue down"),
-    )
-    def test_queue_failure_restores_file(self, enqueue):
-        response = self.client.post(
-            self.url, {"action": "reparse", "processingMode": "advanced"}, format="json"
-        )
-        self.assertEqual(response.status_code, 503)
-        self.file.refresh_from_db()
-        self.assertEqual(self.file.status, FileStatus.PROCESSED)
-        self.assertEqual(self.file.extracted_text, "Original text")
-        self.assertIsNone(self.file.job_id)
 
     def test_validation_and_owner_boundaries(self):
         for data in (
@@ -248,3 +240,37 @@ class DocumentReprocessingTests(APITestCase):
         self.file.refresh_from_db()
         self.assertEqual(self.file.index_generation, "original-index")
         self.assertEqual(self.file.extracted_text, "Original text")
+
+
+class ReprocessingQueueFailureTests(APITransactionTestCase):
+    """The job is queued on commit, so this needs one that really happens."""
+
+    @patch(
+        "files.services.document_reprocessing_service.enqueue",
+        side_effect=RuntimeError("queue down"),
+    )
+    def test_queue_failure_restores_file(self, enqueue):
+        FeatureFlag.objects.update_or_create(
+            key=ENABLE_RAG, defaults={"default_enabled": True}
+        )
+        user = get_user_model().objects.create_user(
+            email="queue-down@example.com", password="test"
+        )
+        self.client.force_authenticate(user)
+        file = File.active_objects.create(
+            user=user,
+            name="notes.txt",
+            file="files/notes.txt",
+            status=FileStatus.PROCESSED,
+            extracted_text="Original text",
+        )
+        response = self.client.post(
+            f"/api/files/{file.pk}/reprocess/",
+            {"action": "reparse", "processingMode": "advanced"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 503)
+        file.refresh_from_db()
+        self.assertEqual(file.status, FileStatus.PROCESSED)
+        self.assertEqual(file.extracted_text, "Original text")
+        self.assertIsNone(file.job_id)

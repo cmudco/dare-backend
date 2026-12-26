@@ -25,6 +25,11 @@ class MCPConnectionError(MCPClientError):
     pass
 
 
+class MCPAuthError(MCPConnectionError):
+    """Raised when the MCP server no longer accepts the user's sign-in."""
+    pass
+
+
 class MCPTimeoutError(MCPClientError):
     """Raised when MCP operation times out."""
     pass

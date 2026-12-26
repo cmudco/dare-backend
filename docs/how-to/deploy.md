@@ -213,6 +213,8 @@ Run these long-lived processes:
   on a single FIFO worker for per-user ordering; never run two.
 - **Scheduler.** One `python manage.py rqscheduler` process, so scheduled jobs fire. Workers
   register the recurring ingestion sweep at startup (`INGESTION_RECONCILE_INTERVAL_SECONDS`).
+  They also register the sweep that ends workflow runs a restart of the API cut off, every
+  five minutes.
 
 Sample systemd units; adapt the paths to your host.
 

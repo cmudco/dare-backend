@@ -26,6 +26,8 @@ from knowledge_graph.services.relation_service import (
     apply_label_operations,
 )
 from knowledge_graph.services.walk_loader import load_walk_graph, resolve_query_entities
+from notifications.constants import NotificationCategory
+from notifications.models import Notification
 
 User = get_user_model()
 
@@ -360,6 +362,24 @@ class RelationBuildTests(TestCase):
         self.graph.refresh_from_db()
         self.assertEqual(self.graph.status, GraphStatus.FAILED)
         self.assertEqual(self.graph.relations.count(), before)
+
+    def test_the_owner_hears_how_each_job_ended(self):
+        with patch(
+            "knowledge_graph.services.relation_service.DecisionsService",
+            return_value=self.fake_client(),
+        ):
+            RelationBuildService.run_build(self.graph.pk)
+        with patch.object(RelationBuildService, "discover_labels"):
+            RelationBuildService.run_discovery(self.graph.pk)
+        RelationBuildService.mark_failed(self.graph.pk, "The worker stopped.")
+        self.assertEqual(
+            list(Notification.objects.order_by("pk").values_list("title", "category")),
+            [
+                ("Your graph “g” is ready", NotificationCategory.SUCCESS),
+                ("Your graph “g” is waiting for you", NotificationCategory.INFO),
+                ("Your graph “g” stopped", NotificationCategory.WARNING),
+            ],
+        )
 
     def test_build_stores_only_stated_relations_with_direction(self):
         with patch(
