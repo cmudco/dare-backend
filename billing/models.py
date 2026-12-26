@@ -20,7 +20,7 @@ from billing.constants import (
     TransactionTypeChoice,
     UserWalletPreferenceTypeChoice,
 )
-from billing.wallet_news import announce_debit
+from billing.wallet_news import announce_debit, wallet_filled
 from common.models import TimeStampMixin
 from conversations.models import LLM
 from core.fields import EncryptedCharField
@@ -634,6 +634,7 @@ class Transaction(TimeStampMixin):
                 Wallet.objects.filter(pk=wallet.pk).update(
                     balance=F("balance") + self.amount
                 )
+                wallet_filled(self.user_id, wallet.balance + self.amount)
 
             super().save(*args, **kwargs)
 

@@ -33,6 +33,7 @@ from conversations.constants import (
     ToolCallStatus,
 )
 from conversations.models import Conversation, MessageToolCall
+from conversations.services.reply_news import announce_approval_needed
 from core.services.provider_tool_requests import REQUESTED_TOOLS
 from core.services.tool_loop.events import ToolEventEmitter
 from core.services.tool_loop.policy import (
@@ -43,6 +44,7 @@ from core.services.tool_loop.policy import (
 )
 from mcp.models import MCPServer
 from mcp.services.mcp_tool_executor import mcp_tool_executor
+from notifications.services import announce
 from users.constants import AuthSourceChoice, InteractionMode
 from users.models import User
 
@@ -274,6 +276,10 @@ class ChatToolPolicy(_ModePolicy):
             asyncio.get_running_loop().time() + TOOL_APPROVAL_TIMEOUT_SECONDS
         )
         rows = {call.id: await self._open_request(call) for call in calls}
+        if calls:
+            await database_sync_to_async(announce)(
+                announce_approval_needed, self._conversation, self._message.id, calls
+            )
         for call in calls:
             await self._emitter.tool_call_awaiting_approval(
                 call.id,

@@ -16,6 +16,7 @@ from conversations.services.source_groups import share_group_files
 from notifications.constants import NotificationCategory
 from notifications.services import notify
 from sharing.constants import (
+    SHARED_ITEMS_PATHS,
     SHAREABLE_MODELS,
     SharingErrorCode,
     SharingErrorMessage,
@@ -476,6 +477,7 @@ class SharingService:
                 title=f"{shared_by.email} shared a {entity_label} with you",
                 message=notification_message,
                 category=NotificationCategory.INFO,
+                path=SHARED_ITEMS_PATHS[entity_type],
             )
         except Exception:
             logger.exception(

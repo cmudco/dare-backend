@@ -3,7 +3,8 @@
 from django.utils.translation import gettext as _
 
 from notifications.constants import NotificationCategory
-from notifications.services import notify, notify_problem
+from notifications.services import notify, notify_problem, occurrence, settle
+from projects.services.project_service import project_holding
 from workflows.constants import (
     DEFAULT_FORK_TITLE,
     BatchRunStatus,
@@ -13,8 +14,12 @@ from workflows.constants import (
 from workflows.models import BatchRun, Workflow, WorkflowRun
 
 
-def _path(workflow_id: int) -> str:
-    return f"/workflows/{workflow_id}/edit"
+def _place(workflow: Workflow) -> dict:
+    """Where the workflow is found, and the project it belongs to."""
+    return {
+        "path": f"/workflows/{workflow.pk}/edit",
+        "project_id": project_holding(workflow.user_id, "workflows", [workflow.pk]),
+    }
 
 
 def _name(workflow: Workflow) -> str:
@@ -40,12 +45,12 @@ def announce_end(run_id: int) -> None:
     run = _own_run(run_id)
     if run is None:
         return
-    path, title = _path(run.workflow_id), _name(run.workflow)
+    place, title = _place(run.workflow), _name(run.workflow)
     if run.status == WorkflowRunStepStatus.FAILED:
         notify_problem(
             run.user_id,
             _("Your workflow “{title}” stopped").format(title=title),
-            path=path,
+            **place,
         )
         return
     notify(
@@ -53,7 +58,7 @@ def announce_end(run_id: int) -> None:
         title=_("Your workflow “{title}” is finished").format(title=title),
         message=_("Its results are ready to read."),
         category=NotificationCategory.SUCCESS,
-        path=path,
+        **place,
     )
 
 
@@ -68,15 +73,26 @@ def announce_waiting(run_id: int) -> None:
         ),
         message=_("Choose how it should go on."),
         category=NotificationCategory.INFO,
-        path=_path(run.workflow_id),
+        action_label=_("Choose"),
+        key=occurrence(_waiting(run_id)),
+        **_place(run.workflow),
     )
+
+
+def _waiting(run_id: int) -> str:
+    return f"run-waiting:{run_id}"
+
+
+def waiting_over(run_id: int) -> None:
+    user_id = WorkflowRun.objects.values_list("user_id", flat=True).get(pk=run_id)
+    settle(user_id, _waiting(run_id))
 
 
 def announce_batch(batch: BatchRun) -> None:
     """One notification for the whole batch, brought up to date as files finish."""
     title, total = _name(batch.workflow), batch.total_files
     done = batch.completed_count + batch.failed_count
-    place = {"path": _path(batch.workflow_id), "key": f"batch:{batch.pk}"}
+    place = {**_place(batch.workflow), "key": f"batch:{batch.pk}"}
     if batch.status == BatchRunStatus.RUNNING:
         notify(
             batch.user_id,

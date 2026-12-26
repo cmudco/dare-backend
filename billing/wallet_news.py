@@ -6,7 +6,10 @@ from django.utils.translation import gettext as _
 
 from billing.constants import LOW_WALLET_USD
 from notifications.constants import NotificationCategory
-from notifications.services import notify
+from notifications.services import notify, occurrence, settle
+
+
+LOW_WALLET = "low-wallet"
 
 
 def announce_debit(user_id: int, before: Decimal, after: Decimal) -> None:
@@ -23,4 +26,11 @@ def announce_debit(user_id: int, before: Decimal, after: Decimal) -> None:
         ),
         category=NotificationCategory.WARNING,
         path="/billing",
+        action_label=_("Open wallet"),
+        key=occurrence(LOW_WALLET),
     )
+
+
+def wallet_filled(user_id: int, balance: Decimal) -> None:
+    if balance >= LOW_WALLET_USD:
+        settle(user_id, LOW_WALLET)

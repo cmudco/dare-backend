@@ -7,6 +7,7 @@ from rest_framework.response import Response
 
 from common.pagination import CustomPageNumberPagination
 from notifications.models import Notification, UserNotificationReadStatus
+from notifications.services import mark_read
 from notifications.constants import NotificationDeliveryType, NotificationStatus
 from users.utils import detect_platform_from_request
 from .serializers import (
@@ -226,7 +227,7 @@ class NotificationViewSet(viewsets.ModelViewSet):
         ).prefetch_related('user_read_statuses'):
             effective_status = notification.get_status_for_user(user)
             if effective_status == NotificationStatus.UNREAD:
-                notification.mark_as_read_for_user(user)
+                mark_read(user, notification)
                 updated_count += 1
 
         return Response({

@@ -22,6 +22,7 @@ from notifications.constants import (
     NotificationDeliveryType,
 )
 from notifications.models import Notification
+from notifications.services import push
 from users.constants import AuthSourceChoice
 from users.models import User
 from workflows.models import (
@@ -281,6 +282,13 @@ class LLMDeletionService:
         except SocraticBooksRequestError as exc:
             raise LLMDeletionIntegrationError(str(exc)) from exc
 
+    @staticmethod
+    def _send(notifications: list[Notification]) -> None:
+        for notification in Notification.objects.bulk_create(notifications):
+            # Socratic Bots has no live connection to its users.
+            if notification.source == AuthSourceChoice.DARE:
+                push(notification)
+
     @classmethod
     def _create_notifications(
         cls,
@@ -310,6 +318,7 @@ class LLMDeletionService:
                     category=NotificationCategory.WARNING,
                     action_type=NotificationAction.NAVIGATE,
                     action_url=f"/workflows/{workflow.pk}/edit",
+                    action_label=_("Choose a model"),
                     source=AuthSourceChoice.DARE,
                 )
             )
@@ -331,6 +340,7 @@ class LLMDeletionService:
                     category=NotificationCategory.WARNING,
                     action_type=NotificationAction.NAVIGATE,
                     action_url="/templates/agents",
+                    action_label=_("Choose a model"),
                     source=AuthSourceChoice.DARE,
                 )
             )
@@ -370,7 +380,7 @@ class LLMDeletionService:
             )
             notified_socratic_bots += 1
 
-        Notification.objects.bulk_create(notifications)
+        cls._send(notifications)
         return (
             len(snapshot.workflows),
             len(snapshot.agents),
@@ -422,6 +432,7 @@ class LLMDeletionService:
                     category=NotificationCategory.WARNING,
                     action_type=NotificationAction.NAVIGATE,
                     action_url=f"/workflows/{workflow.pk}/edit",
+                    action_label=_("Choose a model"),
                     source=AuthSourceChoice.DARE,
                 )
             )
@@ -449,6 +460,7 @@ class LLMDeletionService:
                     category=NotificationCategory.WARNING,
                     action_type=NotificationAction.NAVIGATE,
                     action_url="/templates/agents",
+                    action_label=_("Choose a model"),
                     source=AuthSourceChoice.DARE,
                 )
             )
@@ -493,7 +505,7 @@ class LLMDeletionService:
             )
             notified_socratic_bots += 1
 
-        Notification.objects.bulk_create(notifications)
+        cls._send(notifications)
         return (
             len(snapshot.workflows),
             len(snapshot.agents),

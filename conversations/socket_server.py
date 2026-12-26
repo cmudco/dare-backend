@@ -55,6 +55,12 @@ def publish(
     _publisher().emit(event, data, room=room, namespace=namespace)
 
 
+def is_watched(conversation_id: str) -> bool:
+    """Whether a browser has the chat open, as far as this server process knows."""
+    room = f"conversation_{conversation_id}"
+    return any(True for _ in sio.manager.get_participants("/chat", room))
+
+
 def register_namespaces():
     """
     Register all Socket.IO namespaces.

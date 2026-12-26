@@ -14,7 +14,7 @@ from asgiref.sync import sync_to_async
 
 from mcp.models import MCPServer, UserMCPConnection, MCPToolExecution
 from mcp.constants import ExecutionStatus, MCPAuthType
-from mcp.services.connection_news import announce_signed_out
+from mcp.services.connection_news import announce_signed_out, announce_unreachable
 from mcp.services.mcp_client import MCPAuthError, MCPClientError
 from mcp.services.mcp_manager import mcp_manager, MCPManagerError
 from mcp.services.credential_service import MCPCredentialService
@@ -336,8 +336,9 @@ class MCPToolExecutor:
             logger.info(f"[MCPToolExecutor] {server.slug} rejected the user's sign-in")
             await sync_to_async(announce_signed_out)(connection)
             return []
-        except MCPManagerError as e:
+        except (MCPManagerError, MCPClientError) as e:
             logger.warning(f"[MCPToolExecutor] Failed to get tools from {server.slug}: {e}")
+            await sync_to_async(announce_unreachable)(connection)
             return []
 
         # Convert to OpenAI format with server prefix

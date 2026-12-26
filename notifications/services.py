@@ -1,8 +1,12 @@
 """The one way DARE tells a user that something happened to their work."""
 
-from functools import partial
+from functools import reduce, wraps
+from operator import or_
+from typing import Callable
+from uuid import uuid4
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
@@ -28,12 +32,15 @@ def notify(
     path: str = "",
     key: str = "",
     progress: int | None = None,
+    action_label: str = "",
+    project_id: int | None = None,
 ) -> None:
     """Add news to the user's bell and show it in every tab they have open.
 
     ``key`` names the exact occurrence. Later news with the same key replaces what
     was said, and saying the same thing again does nothing, so callers need not
-    know whether they already told the user.
+    know whether they already told the user. ``action_label`` names the step that
+    only the user can take at ``path``; the news then stays up until they do.
     """
     news = {
         "title": title[:255],
@@ -41,6 +48,8 @@ def notify(
         "category": category,
         "action_type": NotificationAction.NAVIGATE if path else NotificationAction.NONE,
         "action_url": path or None,
+        "action_label": action_label,
+        "project_id": project_id,
         "progress": progress,
         # Work under way is worth showing, not worth counting as unread.
         "status": (
@@ -59,10 +68,17 @@ def notify(
             )
             if not created and not _replace(notification, news):
                 return
-        transaction.on_commit(partial(_push, notification), robust=True)
+        push(notification)
 
 
-def notify_problem(user_id: int, title: str, *, path: str, key: str = "") -> None:
+def notify_problem(
+    user_id: int,
+    title: str,
+    *,
+    path: str,
+    key: str = "",
+    project_id: int | None = None,
+) -> None:
     """Say what went wrong; why, and what to do about it, is for Ask DARE."""
     notify(
         user_id,
@@ -71,7 +87,41 @@ def notify_problem(user_id: int, title: str, *, path: str, key: str = "") -> Non
         category=NotificationCategory.WARNING,
         path=path,
         key=key,
+        project_id=project_id,
     )
+
+
+def mark_read(user, notification: Notification) -> None:
+    """The user has read or dealt with it, in every tab they have open."""
+    notification.mark_as_read_for_user(user)
+    if notification.user_id is not None:
+        push(notification)
+
+
+def occurrence(name: str) -> str:
+    """A key for something that can happen again; ``settle`` ends them all by name."""
+    return f"{name}:{uuid4().hex}"
+
+
+def settle(user_id: int, *names: str) -> None:
+    """What these asked of the user is done or no longer possible: stop asking."""
+    asked = reduce(or_, (Q(key__startswith=f"{name}:") for name in names), Q(pk__in=[]))
+    for news in Notification.objects.filter(
+        asked, user_id=user_id, status=NotificationStatus.UNREAD
+    ):
+        news.mark_as_read()
+        push(news)
+
+
+def announce(tell: Callable, *args) -> None:
+    """Tell the user from the middle of other work, which goes on if that fails."""
+
+    # Not a partial: Django names the function when it logs what went wrong.
+    @wraps(tell)
+    def run() -> None:
+        tell(*args)
+
+    transaction.on_commit(run, robust=True)
 
 
 def _replace(notification: Notification, news: dict) -> bool:
@@ -89,7 +139,12 @@ def _replace(notification: Notification, news: dict) -> bool:
     return True
 
 
-def _push(notification: Notification) -> None:
+def push(notification: Notification) -> None:
+    """Show it in every tab its user has open, once it is saved."""
+    announce(_emit, notification)
+
+
+def _emit(notification: Notification) -> None:
     publish(
         SOCKET_EVENT,
         camelize_payload(NotificationListSerializer(notification).data),

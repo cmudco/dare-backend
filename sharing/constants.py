@@ -11,6 +11,14 @@ SHAREABLE_MODELS = {
     "project": ("projects", "personalproject"),
 }
 
+# Where the recipient finds what was shared with them.
+SHARED_ITEMS_PATHS = {
+    "conversation": "/conversation?tab=shared",
+    "workflow": "/workflows?tab=shared",
+    "prompt": "/templates/prompts?tab=shared",
+    "project": "/projects?tab=shared",
+}
+
 
 class SharingErrorCode:
     """Error codes for sharing API responses."""

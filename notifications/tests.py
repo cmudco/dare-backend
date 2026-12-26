@@ -6,7 +6,7 @@ from rest_framework.test import APIClient
 
 from notifications.constants import NotificationCategory, NotificationStatus
 from notifications.models import Notification
-from notifications.services import notify
+from notifications.services import announce, notify, occurrence, settle
 
 User = get_user_model()
 
@@ -118,6 +118,32 @@ class NotifyTests(TestCase):
         self.assertEqual(
             (payload["actionUrl"], payload["progress"]), ("/workflows/7/edit", 25)
         )
+
+    def test_news_that_cannot_be_sent_does_not_break_what_it_is_about(self):
+        with (
+            patch("notifications.services.publish", side_effect=ConnectionError),
+            self.assertLogs("django.test", "ERROR"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            notify(self.user.pk, title="T", message="", category="info")
+            announce(settle, self.user.pk)
+        self.assertEqual(Notification.objects.count(), 1)
+
+    def test_what_is_settled_stops_asking_in_every_tab(self):
+        self.send(key=occurrence("approval:1"), action_label="Review it")
+        with (
+            patch("notifications.services.publish") as publish,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            settle(self.user.pk, "approval:12", "approval:1")
+            settle(self.user.pk, "approval:1")
+        publish.assert_called_once()
+        payload = publish.call_args.args[1]
+        client = APIClient()
+        client.force_authenticate(self.user)
+        listed = client.get("/api/notifications/?include_read=true").json()["results"]
+        self.assertEqual(listed, [payload])
+        self.assertEqual(payload["status"], NotificationStatus.READ)
 
     def test_later_news_about_the_same_thing_replaces_the_earlier(self):
         self.send(key="batch:1", progress=25)

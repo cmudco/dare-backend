@@ -1,7 +1,7 @@
 """Use cases for personal projects: listing, new-chat defaults, deletion, memory scope."""
 
 from dataclasses import dataclass
-from typing import Iterable, Optional, Tuple
+from typing import Collection, Iterable, Optional, Tuple
 
 from django.db import transaction
 from django.db.models import Count, Max, Q, QuerySet
@@ -189,6 +189,18 @@ def set_project_instructions(project: PersonalProject, instructions: str) -> Non
                 is_default=False,
             )
     project.save(update_fields=["prompt", "updated_at"])
+
+
+def project_holding(user_id: int, relation: str, ids: Collection[int]) -> Optional[int]:
+    """The project that holds all of these files or workflows, if just one does."""
+    held = Count(relation, filter=Q(**{f"{relation}__in": ids}), distinct=True)
+    found = (
+        PersonalProject.active_objects.filter(user_id=user_id)
+        .annotate(held=held)
+        .filter(held=len(ids))
+        .values_list("pk", flat=True)[:2]
+    )
+    return found[0] if len(found) == 1 else None
 
 
 def touch_project(project: PersonalProject) -> None:
