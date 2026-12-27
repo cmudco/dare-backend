@@ -1,68 +1,47 @@
 from rest_framework import serializers
 
+from artifacts.domain.kinds import KINDS
 from artifacts.models import Artifact
 
 
 class ArtifactSerializer(serializers.ModelSerializer):
-    """
-    Clean artifact serializer for DARE tool outputs (charts, diagrams).
+    """One version of an artifact, the same in REST, socket events, chat history and
+    workflow results.
 
-    Removed legacy fields: outline, language, estimated_sections, current_section,
-    progress, sections_remaining, word_count, latest_checkpoint.
+    ``content`` is null for a PDF, which is large, and for the older versions in a chat.
+    The detail view of a chat has it: ``context={"complete": True}``. Workflows have no
+    such view, so their older versions keep it, and a PDF comes from
+    ``/api/artifacts/<id>/download/``.
     """
 
     conversation_id = serializers.CharField(
-        source="conversation.conversation_id", read_only=True
+        source="conversation.conversation_id", read_only=True, allow_null=True
     )
-    message_id = serializers.PrimaryKeyRelatedField(source="message", read_only=True)
-
-    # Versioning fields
-    parent_artifact_id = serializers.PrimaryKeyRelatedField(
-        source="parent_artifact",
-        read_only=True,
-    )
-    artifact_group_id = serializers.PrimaryKeyRelatedField(
-        source="artifact_group",
-        read_only=True,
-    )
-    version_history = serializers.SerializerMethodField()
+    content = serializers.SerializerMethodField()
 
     class Meta:
         model = Artifact
         fields = [
             "id",
-            "conversation_id",
-            "message_id",
-            "artifact_type",
+            "group_id",
+            "kind",
             "title",
-            "content",
-            "filename",
-            "content_type",
-            "source_tool",
-            "status",
-            "metadata",
-            # Versioning
             "version",
-            "parent_artifact_id",
-            "artifact_group_id",
-            "version_history",
-            # Timestamps
             "created_at",
-            "updated_at",
+            "content",
+            "language",
+            "message_id",
+            "position",
+            "conversation_id",
         ]
         read_only_fields = fields
 
-    def get_version_history(self, obj):
-        """Get list of versions in this artifact's group."""
-        if not obj.artifact_group:
-            return []
-        versions = obj.artifact_group.versions.filter(is_active=True).order_by(
-            "version"
-        )
-        return [
-            {"id": v.id, "version": v.version, "createdAt": v.created_at.isoformat()}
-            for v in versions
-        ]
+    def get_content(self, artifact: Artifact) -> str | None:
+        if self.context.get("complete"):
+            return artifact.content
+        older_in_chat = artifact.conversation_id and not artifact.is_newest
+        sent_along = KINDS[artifact.kind].in_lists and not older_in_chat
+        return artifact.content if sent_along else None
 
 
 class SnippetArtifactRequestSerializer(serializers.Serializer):
@@ -71,44 +50,3 @@ class SnippetArtifactRequestSerializer(serializers.Serializer):
     message_id = serializers.IntegerField()
     language = serializers.CharField(max_length=40, allow_blank=True)
     content = serializers.CharField(max_length=200_000, trim_whitespace=False)
-
-
-class ArtifactListSerializer(serializers.ModelSerializer):
-    """
-    Lightweight artifact serializer for lists (content loaded on demand).
-
-    Used in conversation history and artifact lists.
-    """
-
-    conversation_id = serializers.CharField(
-        source="conversation.conversation_id", read_only=True
-    )
-
-    # Versioning fields
-    parent_artifact_id = serializers.PrimaryKeyRelatedField(
-        source="parent_artifact",
-        read_only=True,
-    )
-    artifact_group_id = serializers.PrimaryKeyRelatedField(
-        source="artifact_group",
-        read_only=True,
-    )
-
-    class Meta:
-        model = Artifact
-        fields = [
-            "id",
-            "conversation_id",
-            "artifact_type",
-            "title",
-            "filename",
-            "content_type",
-            "source_tool",
-            "status",
-            # Versioning
-            "version",
-            "parent_artifact_id",
-            "artifact_group_id",
-            "created_at",
-        ]
-        read_only_fields = fields

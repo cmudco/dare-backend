@@ -117,7 +117,7 @@ def get_conversation_history(
                 ),
             ),
             "web_search_sources",
-            "artifacts__artifact_group__latest_version",
+            "artifacts__group__latest_version",
         )
         .order_by("-created_at")
     )
@@ -269,9 +269,7 @@ def _append_artifact_context(
     """Attach the latest version of each of the message's artifact groups."""
     artifacts = msg.artifacts.filter(is_deleted=False)
     for artifact in artifacts:
-        group = artifact.artifact_group
-        if not group:
-            continue
+        group = artifact.group
         group_id = group.id
 
         # Skip if we've already included the latest version from this group
@@ -292,7 +290,7 @@ def _append_artifact_context(
         content = f"{content}\n\n{artifact_context}"
         logger.info(
             f"[get_conversation_history] Including artifact #{latest_artifact.id} "
-            f"(type={latest_artifact.artifact_type}, v{latest_artifact.version}, group={group_id}) "
+            f"(kind={latest_artifact.kind}, v{latest_artifact.version}, group={group_id}) "
             f"as LATEST version in message {msg.id}"
         )
     return content
@@ -321,7 +319,7 @@ def _format_artifact_for_history(artifact: "Artifact") -> str:
         )
 
     return f"""[Artifact #{artifact.id}] {artifact.title}
-Type: {artifact.artifact_type} | Version: v{artifact.version} | Group: {artifact.artifact_group_id}
+Type: {artifact.kind} | Version: v{artifact.version} | Group: {artifact.group_id}
 --- Content ---
 {content_to_include}
 --- End Content ---"""

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 from asgiref.sync import async_to_sync
 from django.utils import timezone
 
-from artifacts.constants import ArtifactType
+from artifacts.constants import ArtifactKind
 from artifacts.services.artifact_service import create_artifact_sync
 from assessments.constants import ASSESSMENT_LOCKED_CODE, AssessmentFeature, TurnRefusal
 from assessments.services.lock import gate_turn
@@ -183,9 +183,7 @@ class ConversationScopeTests(AssessmentTestCase):
                 message=None,
                 title="Trail map",
                 content="Yosemite Falls",
-                artifact_type=ArtifactType.DOCUMENT,
-                filename="trail-map.md",
-                content_type="text/markdown",
+                kind=ArtifactKind.MARKDOWN,
                 source_tool="create_docx",
             )
             with self.subTest(chat=chat.title):

@@ -114,14 +114,42 @@ All server-to-client events in the `/chat` namespace are sent as a single `messa
 
 #### `message` (type: `conversation_history`)
 
-Sent immediately after `subscribe_conversation`. Contains full message history.
+Sent immediately after `subscribe_conversation`. Contains full message history and every
+version of the chat's artifacts, newest first.
 
 ```typescript
 {
   type: 'conversation_history',
-  conversationHistory: Message[]
+  conversationHistory: Message[],
+  artifacts: Artifact[]
 }
 ```
+
+An `Artifact` is one version of something made in a chat or a workflow run. REST answers,
+workflow results and the events below carry it in this shape (`ArtifactSerializer`):
+
+```typescript
+{
+  id: number,                 // this version
+  groupId: number,            // the thing all versions belong to
+  kind: string,               // see ArtifactKind in artifacts/constants.py
+  title: string,
+  version: number,
+  createdAt: string,          // ISO 8601
+  content: string | null,     // the source; null for a PDF and for older versions in a chat: the
+                              // REST detail view has it (for a workflow's PDF, the download)
+  language: string | null,    // set for a code block that was opened as an artifact
+  messageId: number | null,   // the reply it was made in
+  position: number | null,    // how many characters of that reply came before it
+  conversationId: string | null  // null in a workflow run
+}
+```
+
+#### `message` (type: `artifact_created`, `artifact_updated`)
+
+A model or an MCP tool made an artifact, or a new version of one: `type` and the fields of
+`Artifact`. In a workflow run they come as a `workflow_event` with `workflowRunId`, `nodeId` and
+`runStepId` too.
 
 #### `message` (type: `message`)
 

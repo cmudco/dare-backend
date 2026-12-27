@@ -3,7 +3,6 @@ import json
 import logging
 from urllib.parse import quote
 
-from django.db import transaction
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import status
@@ -15,13 +14,16 @@ from rest_framework.views import APIView
 
 from artifacts.api.content_negotiation import ArtifactDownloadContentNegotiation
 from artifacts.api.serializers import (
-    ArtifactListSerializer,
     ArtifactSerializer,
     SnippetArtifactRequestSerializer,
 )
-from artifacts.constants import ArtifactStatus, ArtifactType
+from artifacts.constants import ArtifactKind
+from artifacts.domain.kinds import KINDS, file_name
 from artifacts.models import Artifact
-from artifacts.services.artifact_service import open_snippet_artifact
+from artifacts.services.artifact_service import (
+    create_artifact_version_sync,
+    open_snippet_artifact,
+)
 from artifacts.services.pdf_generator import (
     generate_docx_pdf_bytes,
     generate_pptx_pdf_bytes,
@@ -42,33 +44,9 @@ class ConversationArtifactsMixin:
 
     @action(detail=True, methods=["get"], url_path="artifacts")
     def list_artifacts(self, request, conversation_id=None):
-        """
-        List all artifacts for a conversation.
-
-        Query params:
-        - status: Filter by artifact status (planning, generating, paused, completed, error)
-        - artifact_type: Filter by type (document, code, diagram)
-        """
-        conversation = self.get_object()
-
-        queryset = (
-            Artifact.active_objects.filter(conversation=conversation)
-            .select_related("conversation", "message")
-            .order_by("-created_at")
-        )
-
-        # Optional status filter
-        status_filter = request.query_params.get("status")
-        if status_filter:
-            queryset = queryset.filter(status=status_filter)
-
-        # Optional type filter
-        type_filter = request.query_params.get("artifact_type")
-        if type_filter:
-            queryset = queryset.filter(artifact_type=type_filter)
-
-        serializer = ArtifactListSerializer(queryset, many=True)
-        return Response(serializer.data)
+        """List every version of a conversation's artifacts, newest first."""
+        artifacts = self.get_object().artifacts.select_related("group")
+        return Response(ArtifactSerializer(artifacts, many=True).data)
 
     @list_artifacts.mapping.post
     def create_snippet_artifact(self, request, conversation_id=None):
@@ -117,8 +95,8 @@ class ConversationArtifactsMixin:
                     f"(conversation_code={getattr(row.conversation, 'conversation_id', '?')}), "
                     f"but was requested under conversation_code={conversation.conversation_id} "
                     f"(id={conversation.id}); "
-                    f"artifact_group_id={row.artifact_group_id}, version={row.version}, "
-                    f"message_id={row.message_id}, parent_artifact_id={row.parent_artifact_id}"
+                    f"group_id={row.group_id}, version={row.version}, "
+                    f"message_id={row.message_id}"
                 )
             elif row.is_deleted or not row.is_active:
                 reason = (
@@ -140,7 +118,7 @@ class ConversationArtifactsMixin:
                 {"error": "Artifact not found"}, status=status.HTTP_404_NOT_FOUND
             )
 
-        serializer = ArtifactSerializer(artifact)
+        serializer = ArtifactSerializer(artifact, context={"complete": True})
         return Response(serializer.data)
 
     @action(
@@ -161,41 +139,7 @@ class ConversationArtifactsMixin:
                 {"error": "Artifact not found"}, status=status.HTTP_404_NOT_FOUND
             )
 
-        return _build_artifact_download_response(request, artifact, artifact_id)
-
-    @action(
-        detail=True,
-        methods=["get"],
-        url_path="artifacts/(?P<artifact_id>[^/.]+)/versions",
-    )
-    def artifact_versions(self, request, conversation_id=None, artifact_id=None):
-        """
-        Get version history for an artifact.
-
-        Returns all versions in the artifact's group, ordered by version number.
-        """
-        conversation = self.get_object()
-
-        try:
-            artifact = Artifact.active_objects.get(
-                id=artifact_id, conversation=conversation
-            )
-        except Artifact.DoesNotExist:
-            return Response(
-                {"error": "Artifact not found"}, status=status.HTTP_404_NOT_FOUND
-            )
-
-        # Get all versions in this artifact's group
-        if not artifact.artifact_group:
-            # Single artifact with no group - just return itself
-            versions = [artifact]
-        else:
-            versions = artifact.artifact_group.versions.filter(is_active=True).order_by(
-                "version"
-            )
-
-        serializer = ArtifactListSerializer(versions, many=True)
-        return Response(serializer.data)
+        return _download_response(request, artifact)
 
 
 def _artifacts_within_assessment(queryset, user):
@@ -242,21 +186,7 @@ class ArtifactContentView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Branch from the newest version so editing an older one never
-        # produces a duplicate version number.
-        with transaction.atomic():
-            latest = (
-                Artifact.active_objects.select_for_update()
-                .filter(artifact_group=artifact.artifact_group)
-                .order_by("-version")
-                .first()
-                if artifact.artifact_group
-                else None
-            )
-            new_artifact = (latest or artifact).create_new_version()
-            new_artifact.content = new_content
-            new_artifact.status = ArtifactStatus.COMPLETED
-            new_artifact.save(update_fields=["content", "status", "updated_at"])
+        new_artifact = create_artifact_version_sync(artifact, content=new_content)
 
         logger.info(
             f"Artifact {artifact_id} content updated via manual edit, "
@@ -268,14 +198,25 @@ class ArtifactContentView(APIView):
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 
-def _artifact_download_filename(artifact, extension: str) -> str:
-    base = artifact.filename or artifact.title or "artifact"
-    if "." in base:
-        base = base.rsplit(".", 1)[0]
-    safe_base = "".join(
-        char for char in base if char.isalnum() or char in (" ", "-", "_")
-    ).strip()
-    return f"{safe_base or 'artifact'}.{extension}"
+def _decode_data_uri(content: str) -> bytes:
+    """A PDF is kept as the finished file."""
+    _, _, encoded = content.partition("base64,")
+    if not encoded:
+        raise ValueError("PDF artifact content is not a base64 data URI")
+    return base64.b64decode(encoded)
+
+
+# What each kind can be downloaded as, the usual one first, and how that file is made.
+_DOWNLOADS = {
+    ArtifactKind.PPTX: {
+        ArtifactKind.PPTX: lambda content: generate_pptx_bytes(json.loads(content)),
+        ArtifactKind.PDF: lambda content: generate_pptx_pdf_bytes(json.loads(content)),
+    },
+    ArtifactKind.DOCX: {
+        ArtifactKind.PDF: lambda content: generate_docx_pdf_bytes(json.loads(content)),
+    },
+    ArtifactKind.PDF: {ArtifactKind.PDF: _decode_data_uri},
+}
 
 
 def _attachment_disposition(filename: str) -> str:
@@ -290,75 +231,36 @@ def _attachment_disposition(filename: str) -> str:
     )
 
 
-def _build_artifact_download_response(request, artifact, artifact_id):
-    requested_format = (request.query_params.get("format") or "").lower().strip()
-
+def _download_response(request, artifact):
     if artifact.owner != request.user:
         return Response(
             {"error": "You do not have permission to download this artifact"},
             status=status.HTTP_403_FORBIDDEN,
         )
 
-    if not requested_format:
-        requested_format = (
-            "pptx" if artifact.artifact_type == ArtifactType.PPTX else "pdf"
-        )
-
-    supported_formats = {
-        ArtifactType.PPTX: {"pptx", "pdf"},
-        ArtifactType.DOCX: {"pdf"},
-        ArtifactType.PDF: {"pdf"},
-    }
-    allowed_formats = supported_formats.get(artifact.artifact_type, set())
-    if requested_format not in allowed_formats:
+    makers = _DOWNLOADS.get(artifact.kind, {})
+    requested = (request.query_params.get("format") or "").lower().strip()
+    file_kind = requested or next(iter(makers), ArtifactKind.PDF)
+    if file_kind not in makers:
         return Response(
-            {
-                "error": (
-                    f"{requested_format or 'download'} download is not "
-                    f"supported for {artifact.artifact_type}"
-                )
-            },
+            {"error": f"{file_kind} download is not supported for {artifact.kind}"},
             status=status.HTTP_400_BAD_REQUEST,
         )
 
     try:
-        if artifact.artifact_type == ArtifactType.PDF:
-            # PDF artifacts (e.g. quillmark documents) store the finished file
-            # as a base64 data URI — decode, no regeneration step.
-            _, _, encoded = artifact.content.partition("base64,")
-            if not encoded:
-                raise ValueError("PDF artifact content is not a base64 data URI")
-            download_content = base64.b64decode(encoded)
-            content_type = "application/pdf"
-            filename = _artifact_download_filename(artifact, requested_format)
-            response = HttpResponse(download_content, content_type=content_type)
-            response["Content-Disposition"] = _attachment_disposition(filename)
-            response["Content-Length"] = len(download_content)
-            return response
-
-        config = json.loads(artifact.content)
-        if artifact.artifact_type == ArtifactType.PPTX and requested_format == "pptx":
-            download_content = generate_pptx_bytes(config)
-            content_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-        elif artifact.artifact_type == ArtifactType.PPTX:
-            download_content = generate_pptx_pdf_bytes(config)
-            content_type = "application/pdf"
-        else:
-            download_content = generate_docx_pdf_bytes(config)
-            content_type = "application/pdf"
+        file = makers[file_kind](artifact.content)
     except Exception as e:
-        logger.exception(
-            f"Error generating {requested_format} artifact {artifact_id}: {e}"
-        )
+        logger.exception(f"Error generating {file_kind} artifact {artifact.id}: {e}")
         return Response(
-            {"error": f"Failed to generate {requested_format}: {str(e)}"},
+            {"error": f"Failed to generate {file_kind}: {str(e)}"},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
-    filename = _artifact_download_filename(artifact, requested_format)
-    response = HttpResponse(download_content, content_type=content_type)
-    response["Content-Disposition"] = _attachment_disposition(filename)
-    response["Content-Length"] = len(download_content)
+    response = HttpResponse(file, content_type=KINDS[file_kind].mime_type)
+    response["Content-Disposition"] = _attachment_disposition(
+        file_name(artifact.title, file_kind)
+    )
+    response["Content-Length"] = len(file)
     return response
 
 
@@ -389,4 +291,4 @@ class ArtifactDownloadView(APIView):
             )
             raise Http404
 
-        return _build_artifact_download_response(request, artifact, artifact_id)
+        return _download_response(request, artifact)

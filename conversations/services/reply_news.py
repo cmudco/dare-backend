@@ -59,7 +59,7 @@ def announce_finished_reply(message: Message) -> None:
     made = Artifact.active_objects.filter(message=message).order_by("id").first()
     if made is not None:
         title = _("{kind} “{title}” is ready").format(
-            kind=made.get_artifact_type_display(), title=made.title
+            kind=made.get_kind_display(), title=made.title
         )
     elif message.deliberation is not None:
         title = _("Your {ensemble} has an answer").format(

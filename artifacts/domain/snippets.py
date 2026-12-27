@@ -3,11 +3,7 @@
 import re
 from dataclasses import dataclass
 
-from artifacts.constants import (
-    ARTIFACT_CONTENT_TYPES,
-    SNIPPET_ARTIFACT_LANGUAGES,
-    ArtifactType,
-)
+from artifacts.constants import SNIPPET_KINDS, ArtifactKind
 
 _REACT_IMPORT = re.compile(r"""from\s+['"]react['"]""")
 _DEFAULT_EXPORT_NAME = re.compile(r"export\s+default\s+function\s+([A-Za-z_]\w*)")
@@ -33,47 +29,36 @@ _LANGUAGE_LABELS = {
 
 @dataclass(frozen=True)
 class SnippetArtifactShape:
-    artifact_type: str
+    kind: str
     title: str
-    filename: str
-    content_type: str
     language: str
 
 
 def snippet_artifact_shape(language: str, content: str) -> SnippetArtifactShape:
     language = language.strip().lower()
-    artifact_type, extension = SNIPPET_ARTIFACT_LANGUAGES.get(
-        language, (ArtifactType.CODE, "txt")
-    )
+    kind = SNIPPET_KINDS.get(language, ArtifactKind.CODE)
     # Models often fence React components as plain JavaScript.
     if language in _SCRIPT_LANGUAGES and _REACT_IMPORT.search(content):
-        artifact_type = ArtifactType.REACT
-        extension = "tsx" if language in {"typescript", "ts"} else "jsx"
-
-    title, stem = _name_snippet(artifact_type, language, content)
+        kind = ArtifactKind.REACT
 
     return SnippetArtifactShape(
-        artifact_type=artifact_type,
-        title=title,
-        filename=f"{stem}.{extension}",
-        content_type=ARTIFACT_CONTENT_TYPES[artifact_type],
+        kind=kind,
+        title=_snippet_title(kind, language, content),
         language=language or "text",
     )
 
 
-def _name_snippet(artifact_type: str, language: str, content: str) -> tuple[str, str]:
-    """(title, filename stem) from the code itself, falling back to the language."""
+def _snippet_title(kind: str, language: str, content: str) -> str:
+    """The name the code gives itself, falling back to the language."""
     component = _DEFAULT_EXPORT_NAME.search(content)
-    if artifact_type == ArtifactType.REACT and component:
-        return component.group(1), component.group(1)
+    if kind == ArtifactKind.REACT and component:
+        return component.group(1)
     named = (
         _HTML_TITLE.search(content)
-        if artifact_type == ArtifactType.HTML
+        if kind == ArtifactKind.HTML
         else _LEADING_COMMENT.search(content)
     )
     if named:
-        title = named.group(1).strip()
-        stem = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_") or "snippet"
-        return title, stem
+        return named.group(1).strip()
     label = _LANGUAGE_LABELS.get(language, language.capitalize() or "Code")
-    return f"{label} snippet", "snippet"
+    return f"{label} snippet"

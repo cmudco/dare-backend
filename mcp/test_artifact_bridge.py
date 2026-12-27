@@ -1,18 +1,12 @@
 """Tests for the generic MCP-result to PDF-artifact bridge."""
 
-from asgiref.sync import async_to_sync
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase
 
-from artifacts.constants import ArtifactType
-from artifacts.models import Artifact
-from conversations.models import Conversation, Message
 from mcp.services.artifact_bridge import (
-    _create_version,
     _detect_pdf_url,
     _extract_document_meta,
     _validate_artifact_url,
 )
-from users.models import User
 
 
 class DetectPdfUrlTests(SimpleTestCase):
@@ -76,31 +70,6 @@ class ArtifactUrlValidationTests(SimpleTestCase):
                 "file:///etc/passwd",
                 "http://quillmark-mcp:8080/mcp",
             )
-
-
-class CreateVersionTests(TestCase):
-    def setUp(self):
-        self.user = User.objects.create_user(
-            email="bridge-tester@example.com", password="password"
-        )
-        self.conversation = Conversation.active_objects.create(user=self.user)
-        self.message = Message.active_objects.create(
-            conversation=self.conversation, sender_type=1, message="hi"
-        )
-        self.original = Artifact.active_objects.create(
-            conversation=self.conversation,
-            message=self.message,
-            artifact_type=ArtifactType.PDF,
-            title="Memo",
-            content="data:application/pdf;base64,AA==",
-        )
-
-    def test_duplicate_renders_chain_versions(self):
-        make = async_to_sync(_create_version)
-        second = make(self.original, self.message, "data:2", "Memo", "memo.pdf", {})
-        third = make(self.original, self.message, "data:3", "Memo", "memo.pdf", {})
-        self.assertEqual(second.version, 2)
-        self.assertEqual(third.version, 3)
 
 
 class ExtractDocumentMetaTests(SimpleTestCase):

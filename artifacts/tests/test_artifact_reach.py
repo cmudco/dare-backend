@@ -7,7 +7,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.test import TestCase
 
-from artifacts.constants import ArtifactType
+from artifacts.constants import ArtifactKind
 from artifacts.models import Artifact
 from artifacts.services.artifact_service import create_artifact_sync
 from artifacts.services.artifact_tool_executor import artifact_tool_executor
@@ -70,9 +70,7 @@ class ArtifactReachTests(TestCase):
             workflow_run_step=host.workflow_run_step,
             title="Trail",
             content="Trail: Mist",
-            artifact_type=ArtifactType.DOCUMENT,
-            filename="trail.md",
-            content_type="text/markdown",
+            kind=ArtifactKind.MARKDOWN,
             source_tool="create_docx",
         )
 
@@ -96,7 +94,9 @@ class ArtifactReachTests(TestCase):
                     self.assertTrue(result["success"], result)
                     updated = Artifact.active_objects.get(id=result["artifact_id"])
                     self.assertEqual(updated.content, "Trail: Upper Yosemite Fall")
-                    self.assertEqual(updated.parent_artifact, artifact)
+                    self.assertEqual(
+                        (updated.group, updated.version), (artifact.group, 2)
+                    )
                     self.assertEqual(updated.conversation, made_by.conversation)
                     self.assertEqual(updated.message, edited_by.message)
 

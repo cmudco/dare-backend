@@ -8,10 +8,12 @@ from typing import Any, Callable, Dict, Optional
 
 from asgiref.sync import sync_to_async
 
-from artifacts.constants import (ARTIFACT_CONTENT_TYPES, ArtifactStatus,
-                                 ArtifactType)
+from artifacts.constants import ArtifactKind
 from artifacts.models import Artifact
-from artifacts.services.artifact_service import create_artifact, host_artifacts
+from artifacts.services.artifact_service import (create_artifact,
+                                                 create_artifact_version_sync,
+                                                 host_artifacts)
+from artifacts.services.events import send_artifact
 from core.services.llm_utils.diagram_tool import json_to_mermaid
 from core.services.tool_loop.binding import ArtifactHost
 from dare_tools.services.registry import (execute_create_docx,
@@ -71,7 +73,7 @@ class ArtifactToolExecutor:
         send_callback: Callable,
     ) -> Dict[str, Any]:
         """
-        create_chart → Artifact with content_type='application/vnd.dare.chart+json'
+        create_chart → Artifact with kind 'chart'
         
         LLM sends flat arguments: chart_type, title, data, options
         We build the complete chart_config including Recharts-required fields.
@@ -95,9 +97,6 @@ class ArtifactToolExecutor:
             'options': options,
         }
         
-        # Sanitize title for filename
-        safe_title = self._sanitize_filename(title)
-        filename = f"{safe_title}.json"
         content = json.dumps(chart_config, indent=2)
         
         # Create artifact group and artifact
@@ -107,19 +106,13 @@ class ArtifactToolExecutor:
             workflow_run_step=host.workflow_run_step,
             title=title,
             content=content,
-            artifact_type=ArtifactType.CHART,
-            filename=filename,
-            content_type=ARTIFACT_CONTENT_TYPES['chart'],
+            kind=ArtifactKind.CHART,
             source_tool='create_chart',
             metadata={'chartType': chart_type},
         )
         
         # Emit artifact_created event
-        await self._emit_artifact_created(
-            send_callback=send_callback,
-            artifact=artifact,
-            host=host,
-        )
+        await send_artifact('artifact_created', artifact, host, send_callback)
         
         logger.info(f"Created chart artifact {artifact.id}: {title}")
         
@@ -138,7 +131,7 @@ class ArtifactToolExecutor:
         send_callback: Callable,
     ) -> Dict[str, Any]:
         """
-        create_diagram → Artifact with content_type='text/mermaid'
+        create_diagram → Artifact with kind 'diagram'
 
         Expected arguments (from LLM structured output):
             - diagram_type: Enum value from LLM (flowchart, sequence, mindmap, etc.)
@@ -155,10 +148,6 @@ class ArtifactToolExecutor:
         # The LLM provides nodes/edges, we convert to mermaid syntax
         mermaid_code = json_to_mermaid(arguments)
         
-        # Sanitize title for filename
-        safe_title = self._sanitize_filename(title)
-        filename = f"{safe_title}.mmd"
-        
         # Create artifact
         artifact = await create_artifact(
             conversation=host.conversation,
@@ -166,19 +155,13 @@ class ArtifactToolExecutor:
             workflow_run_step=host.workflow_run_step,
             title=title,
             content=mermaid_code,
-            artifact_type=ArtifactType.DIAGRAM,
-            filename=filename,
-            content_type=ARTIFACT_CONTENT_TYPES['diagram'],
+            kind=ArtifactKind.DIAGRAM,
             source_tool='create_diagram',
             metadata={'diagramType': diagram_type},
         )
         
         # Emit artifact_created event
-        await self._emit_artifact_created(
-            send_callback=send_callback,
-            artifact=artifact,
-            host=host,
-        )
+        await send_artifact('artifact_created', artifact, host, send_callback)
         
         logger.info(f"Created diagram artifact {artifact.id}: {title} (type: {diagram_type})")
 
@@ -198,7 +181,7 @@ class ArtifactToolExecutor:
         send_callback: Callable,
     ) -> Dict[str, Any]:
         """
-        create_docx → Artifact with content_type='application/vnd.dare.docx+json'
+        create_docx → Artifact with kind 'docx'
 
         Expected arguments:
             - title: Document title
@@ -212,8 +195,6 @@ class ArtifactToolExecutor:
         title = doc_config.get('title', 'Document')
         blocks = doc_config.get('blocks', [])
 
-        safe_title = self._sanitize_filename(title)
-        filename = f"{safe_title}.docx"
         content = json.dumps(doc_config, indent=2)
 
         artifact = await create_artifact(
@@ -222,18 +203,12 @@ class ArtifactToolExecutor:
             workflow_run_step=host.workflow_run_step,
             title=title,
             content=content,
-            artifact_type=ArtifactType.DOCX,
-            filename=filename,
-            content_type=ARTIFACT_CONTENT_TYPES['docx'],
+            kind=ArtifactKind.DOCX,
             source_tool='create_docx',
             metadata={'blockCount': len(blocks)},
         )
 
-        await self._emit_artifact_created(
-            send_callback=send_callback,
-            artifact=artifact,
-            host=host,
-        )
+        await send_artifact('artifact_created', artifact, host, send_callback)
 
         logger.info(f"Created docx artifact {artifact.id}: {title}")
 
@@ -251,7 +226,7 @@ class ArtifactToolExecutor:
         send_callback: Callable,
     ) -> Dict[str, Any]:
         """
-        create_pptx → Artifact with content_type='application/vnd.dare.pptx+json'
+        create_pptx → Artifact with kind 'pptx'
 
         Expected arguments:
             - title: Presentation title
@@ -266,8 +241,6 @@ class ArtifactToolExecutor:
         title = ppt_config.get('title', 'Presentation')
         slides = ppt_config.get('slides', [])
 
-        safe_title = self._sanitize_filename(title)
-        filename = f"{safe_title}.pptx"
         content = json.dumps(ppt_config, indent=2)
 
         artifact = await create_artifact(
@@ -276,18 +249,12 @@ class ArtifactToolExecutor:
             workflow_run_step=host.workflow_run_step,
             title=title,
             content=content,
-            artifact_type=ArtifactType.PPTX,
-            filename=filename,
-            content_type=ARTIFACT_CONTENT_TYPES['pptx'],
+            kind=ArtifactKind.PPTX,
             source_tool='create_pptx',
             metadata={'slideCount': len(slides)},
         )
 
-        await self._emit_artifact_created(
-            send_callback=send_callback,
-            artifact=artifact,
-            host=host,
-        )
+        await send_artifact('artifact_created', artifact, host, send_callback)
 
         logger.info(f"Created PPTX artifact {artifact.id}: {title}")
 
@@ -305,7 +272,7 @@ class ArtifactToolExecutor:
         send_callback: Callable,
     ) -> Dict[str, Any]:
         """
-        create_react_component → Artifact with content_type='application/vnd.dare.react+jsx'
+        create_react_component → Artifact with kind 'react'
 
         Creates a React component artifact that will be rendered in a sandboxed iframe
         on the frontend with React 18, Tailwind CSS, Shadcn UI, and Recharts pre-loaded.
@@ -336,10 +303,6 @@ class ArtifactToolExecutor:
                 ),
             }
 
-        # Sanitize title for filename
-        safe_title = self._sanitize_filename(title)
-        filename = f"{safe_title}.jsx"
-
         # Create artifact
         artifact = await create_artifact(
             conversation=host.conversation,
@@ -347,9 +310,7 @@ class ArtifactToolExecutor:
             workflow_run_step=host.workflow_run_step,
             title=title,
             content=code,
-            artifact_type=ArtifactType.REACT,
-            filename=filename,
-            content_type=ARTIFACT_CONTENT_TYPES['react'],
+            kind=ArtifactKind.REACT,
             source_tool='create_react_component',
             metadata={
                 'description': description,
@@ -360,11 +321,7 @@ class ArtifactToolExecutor:
         )
 
         # Emit artifact_created event
-        await self._emit_artifact_created(
-            send_callback=send_callback,
-            artifact=artifact,
-            host=host,
-        )
+        await send_artifact('artifact_created', artifact, host, send_callback)
 
         logger.info(f"Created React component artifact {artifact.id}: {title}")
 
@@ -392,34 +349,6 @@ class ArtifactToolExecutor:
 
         return any(pattern in code_stripped for pattern in patterns)
 
-    async def _emit_artifact_created(
-        self,
-        send_callback: Callable,
-        artifact: Artifact,
-        host: ArtifactHost,
-    ):
-        """Emit artifact_created WebSocket event."""
-        event_data = {
-            'type': 'artifact_created',
-            **host.event_context,
-            'artifactId': artifact.id,
-            'messageId': host.message.id if host.message else None,
-            'artifactGroupId': artifact.artifact_group_id,
-            'filename': artifact.filename,
-            'title': artifact.title,
-            'contentType': artifact.content_type,
-            'content': artifact.content,
-            'artifactType': artifact.artifact_type,
-            'version': artifact.version,
-            'metadata': artifact.metadata,
-        }
-        
-        # Handle async or sync callback
-        if callable(send_callback):
-            result = send_callback(event_data)
-            if hasattr(result, '__await__'):
-                await result
-    
     async def _execute_update_artifact(
         self,
         arguments: Dict[str, Any],
@@ -442,7 +371,6 @@ class ArtifactToolExecutor:
             return {'success': False, 'error': 'artifact_id is required'}
         
         try:
-            # Get the parent artifact and create new version
             new_artifact = await self._update_artifact_version(
                 host=host,
                 artifact_id=artifact_id,
@@ -451,12 +379,7 @@ class ArtifactToolExecutor:
             )
 
             # Emit artifact_updated event
-            await self._emit_artifact_updated(
-                send_callback=send_callback,
-                artifact=new_artifact,
-                parent_artifact_id=artifact_id,
-                host=host,
-            )
+            await send_artifact('artifact_updated', new_artifact, host, send_callback)
             
             logger.info(
                 f"Updated artifact {artifact_id} -> new version {new_artifact.id} "
@@ -483,69 +406,16 @@ class ArtifactToolExecutor:
         new_content: str,
         new_title: Optional[str],
     ) -> Artifact:
-        """
-        Create a new version of one of the host's artifacts with updated content.
-        Uses the existing create_new_version() method from the Artifact model.
-        """
-        # Get the parent artifact
-        parent_artifact = host_artifacts(host).get(id=artifact_id)
-        
-        # Create new version using the model's method
-        new_artifact = parent_artifact.create_new_version()
-
-        # Update with new content
-        new_artifact.content = new_content
-        new_artifact.message = host.message
-        new_artifact.status = ArtifactStatus.COMPLETED
-        new_artifact.source_tool = 'update_artifact'
-
-        if new_title:
-            new_artifact.title = new_title
-
-        new_artifact.save(update_fields=[
-            'content', 'message', 'status', 'source_tool', 'title', 'updated_at'
-        ])
-
-        return new_artifact
-    
-    async def _emit_artifact_updated(
-        self,
-        send_callback: Callable,
-        artifact: Artifact,
-        parent_artifact_id: int,
-        host: ArtifactHost,
-    ):
-        """Emit artifact_updated WebSocket event."""
-        event_data = {
-            'type': 'artifact_updated',
-            **host.event_context,
-            'artifactId': artifact.id,
-            'parentArtifactId': parent_artifact_id,
-            'artifactGroupId': artifact.artifact_group_id,
-            'messageId': host.message.id if host.message else None,
-            'filename': artifact.filename,
-            'title': artifact.title,
-            'contentType': artifact.content_type,
-            'content': artifact.content,
-            'artifactType': artifact.artifact_type,
-            'version': artifact.version,
-            'metadata': artifact.metadata,
+        """Create the next version of one of the host's artifacts."""
+        changes = {
+            'content': new_content,
+            'message': host.message,
+            'source_tool': 'update_artifact',
         }
-        
-        # Handle async or sync callback
-        if callable(send_callback):
-            result = send_callback(event_data)
-            if hasattr(result, '__await__'):
-                await result
-    
-    def _sanitize_filename(self, title: str) -> str:
-        """Convert title to safe filename."""
-        # Replace spaces with underscores, remove special chars
-        safe = ''.join(c if c.isalnum() or c in '-_' else '_' for c in title.lower())
-        # Remove consecutive underscores
-        while '__' in safe:
-            safe = safe.replace('__', '_')
-        return safe.strip('_') or 'artifact'
+        if new_title:
+            changes['title'] = new_title
+        artifact = host_artifacts(host).get(id=artifact_id)
+        return create_artifact_version_sync(artifact, **changes)
 
     async def _execute_update_artifact_inline(
         self,
@@ -631,13 +501,8 @@ class ArtifactToolExecutor:
                 new_title=None,  # Keep original title
             )
 
-            # Emit artifact_updated event with inline update type
-            await self._emit_artifact_updated_inline(
-                send_callback=send_callback,
-                artifact=new_artifact,
-                parent_artifact_id=artifact.id,
-                host=host,
-            )
+            # Emit artifact_updated event
+            await send_artifact('artifact_updated', new_artifact, host, send_callback)
 
             logger.info(
                 f"Inline updated artifact {artifact.id} -> new version {new_artifact.id} "
@@ -673,48 +538,9 @@ class ArtifactToolExecutor:
         """
         artifacts = host_artifacts(host)
         artifact = artifacts.filter(id=artifact_id).first()
-        if artifact is None or artifact.artifact_group_id is None:
-            return artifact
-        return (
-            artifacts.filter(artifact_group=artifact.artifact_group_id)
-            .order_by('-id')
-            .first()
-        )
-
-    async def _emit_artifact_updated_inline(
-        self,
-        send_callback: Callable,
-        artifact: Artifact,
-        parent_artifact_id: int,
-        host: ArtifactHost,
-    ):
-        """Emit artifact_updated WebSocket event with inline update type.
-
-        Includes updateType='inline' to allow frontend to differentiate
-        from full rewrites and potentially show diff animations.
-        """
-        event_data = {
-            'type': 'artifact_updated',
-            'updateType': 'inline',  # Distinguishes from full rewrite
-            **host.event_context,
-            'artifactId': artifact.id,
-            'parentArtifactId': parent_artifact_id,
-            'artifactGroupId': artifact.artifact_group_id,
-            'messageId': host.message.id if host.message else None,
-            'filename': artifact.filename,
-            'title': artifact.title,
-            'contentType': artifact.content_type,
-            'content': artifact.content,
-            'artifactType': artifact.artifact_type,
-            'version': artifact.version,
-            'metadata': artifact.metadata,
-        }
-
-        # Handle async or sync callback
-        if callable(send_callback):
-            result = send_callback(event_data)
-            if hasattr(result, '__await__'):
-                await result
+        if artifact is None:
+            return None
+        return artifacts.filter(group=artifact.group_id).order_by('-id').first()
 
 
 # Global executor instance

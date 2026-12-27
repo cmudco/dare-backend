@@ -5,8 +5,8 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 
-from artifacts.constants import ArtifactType
-from artifacts.models import Artifact
+from artifacts.constants import ArtifactKind
+from artifacts.services.artifact_service import create_artifact_sync
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
 from conversations.services.reply_news import (
@@ -43,11 +43,13 @@ class AwayFromTheChatTests(TestCase):
         for _again in range(2):
             announce_finished_reply(self.reply())
         chart = self.reply()
-        Artifact.active_objects.create(
+        create_artifact_sync(
             conversation=self.chat,
             message=chart,
-            artifact_type=ArtifactType.CHART,
             title="Park visits",
+            content="{}",
+            kind=ArtifactKind.CHART,
+            source_tool="create_chart",
         )
         announce_finished_reply(chart)
 

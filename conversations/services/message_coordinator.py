@@ -24,7 +24,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from redis.exceptions import RedisError
 
-from artifacts.api.serializers import ArtifactListSerializer
+from artifacts.api.serializers import ArtifactSerializer
 from artifacts.models import Artifact
 from assessments.services.lock import gate_turn
 from billing.constants import LITELLM_SPEND_LIMIT_REACHED
@@ -1691,22 +1691,11 @@ class MessageCoordinator:
         except Exception as e:
             logger.exception(f"Error sending conversation history: {str(e)}")
 
-    async def _fetch_conversation_artifacts(self):
-        """Fetch all artifacts for the current conversation."""
-
-        def _get_artifacts():
-
-            artifacts = (
-                Artifact.active_objects.filter(conversation=self.conversation)
-                .select_related("conversation", "artifact_group", "parent_artifact")
-                .order_by("-created_at")
-            )
-            serializer = ArtifactListSerializer(artifacts, many=True)
-            return serializer.data
-
-        artifacts_data = await database_sync_to_async(_get_artifacts)()
-        # Camelize the artifact data to match frontend expectations
-        return camelize_payload(artifacts_data)
+    @database_sync_to_async
+    def _fetch_conversation_artifacts(self):
+        """Every version of the conversation's artifacts, as the REST list has them."""
+        artifacts = self.conversation.artifacts.select_related("group")
+        return ArtifactSerializer(artifacts, many=True).data
 
     async def send_latest_learning_progress(self):
         """Send latest learning progress assessment to client (Socratic only)."""

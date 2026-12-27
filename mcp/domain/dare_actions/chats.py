@@ -224,7 +224,7 @@ ACTIONS = (
         does="The documents, charts and apps made in one chat.",
         words="conversation artifact files created output",
         inputs={"conversation_id": _THE_CHAT},
-        shows=("id", "title", "artifact_type", "status", "created_at"),
+        shows=("id", "title", "kind", "created_at"),
     ),
     Action(
         name="search_past_chats",

@@ -7,8 +7,10 @@ from asgiref.sync import async_to_sync
 from django.contrib.contenttypes.models import ContentType
 from django.test import SimpleTestCase, TestCase
 
-from artifacts.constants import ArtifactType
+from artifacts.constants import ArtifactKind
 from artifacts.models import Artifact, ArtifactGroup
+from artifacts.services.artifact_service import (create_artifact_sync,
+                                                 create_artifact_version_sync)
 from artifacts.services.artifact_tool_executor import artifact_tool_executor
 from conversations.constants import RagMode
 from conversations.models import Conversation, Message
@@ -91,7 +93,7 @@ class WorkflowArtifactExecutorTests(TestCase):
         self.assertEqual(artifact.workflow_run_step_id, self.run_step.id)
         self.assertIsNone(artifact.conversation_id)
         self.assertIsNone(artifact.message_id)
-        self.assertEqual(artifact.artifact_group.workflow_run_step_id, self.run_step.id)
+        self.assertEqual(artifact.group.workflow_run_step_id, self.run_step.id)
         self.assertEqual(artifact.owner, self.user)
 
         self.assertEqual(len(sent), 1)
@@ -127,9 +129,11 @@ class WorkflowArtifactExecutorTests(TestCase):
         self.assertEqual(artifact.conversation_id, conversation.id)
         self.assertIsNone(artifact.workflow_run_step_id)
 
-    def test_serialize_step_artifacts_matches_socket_payload_shape(self):
+    def test_a_step_lists_its_artifacts_in_the_shape_of_the_event(self):
+        sent = []
+
         async def send(payload):
-            pass
+            sent.append(payload)
 
         async_to_sync(artifact_tool_executor.execute)(
             tool_name="create_chart",
@@ -138,23 +142,29 @@ class WorkflowArtifactExecutorTests(TestCase):
             send_callback=send,
         )
 
-        serialized = serialize_step_artifacts(self.run_step)
-        self.assertEqual(len(serialized), 1)
-        artifact_data = serialized[0]
-        for key in (
-            "id",
-            "artifactGroupId",
-            "title",
-            "content",
-            "artifactType",
-            "filename",
-            "contentType",
-            "sourceTool",
-            "version",
-            "metadata",
-        ):
-            self.assertIn(key, artifact_data)
-        self.assertEqual(artifact_data["artifactType"], ArtifactType.CHART)
+        host = _workflow_host(self.run_step)
+        [listed] = serialize_step_artifacts(self.run_step)
+        self.assertEqual(
+            sent, [{"type": "artifact_created", **host.event_context, **listed}]
+        )
+        self.assertEqual(listed["kind"], ArtifactKind.CHART)
+        self.assertIsNone(listed["conversationId"])
+
+    def test_a_step_lists_older_versions_with_their_content(self):
+        first = create_artifact_sync(
+            conversation=None,
+            message=None,
+            workflow_run_step=self.run_step,
+            title="Revenue",
+            content="one",
+            kind=ArtifactKind.CHART,
+            source_tool="create_chart",
+        )
+        create_artifact_version_sync(first, content="two")
+
+        listed = serialize_step_artifacts(self.run_step)
+
+        self.assertEqual([row["content"] for row in listed], ["one", "two"])
 
 
 class WorkflowArtifactBridgeTests(TestCase):
@@ -164,7 +174,7 @@ class WorkflowArtifactBridgeTests(TestCase):
         )
         self.run_step = _make_run_step(self.user)
 
-    def test_pdf_result_creates_artifact_on_run_step(self):
+    def test_a_pdf_rendered_again_is_a_new_version_on_the_run_step(self):
         sent = []
 
         async def send(payload):
@@ -188,23 +198,30 @@ class WorkflowArtifactBridgeTests(TestCase):
                 new=AsyncMock(return_value=b"%PDF-1.4 test"),
             ),
         ):
-            outcome = async_to_sync(maybe_create_pdf_artifact)(
-                result,
-                host=_workflow_host(self.run_step),
-                arguments={"content": "subject: FY27 Memo\n$quill: cmu_memo@0.1.0"},
-                server_slug="quillmark",
-                tool_name="create_document",
-                send_callback=send,
-            )
+            for _again in range(2):
+                outcome = async_to_sync(maybe_create_pdf_artifact)(
+                    result,
+                    host=_workflow_host(self.run_step),
+                    arguments={
+                        "content": "subject: FY27 Memo\n$quill: cmu_memo@0.1.0"
+                    },
+                    server_slug="quillmark",
+                    tool_name="create_document",
+                    send_callback=send,
+                )
 
         self.assertEqual(outcome.status, BridgeStatus.CREATED)
+        self.assertEqual(outcome.artifact["filename"], "fy27_memo.pdf")
         artifact = Artifact.active_objects.get(id=outcome.artifact["artifact_id"])
         self.assertEqual(artifact.workflow_run_step_id, self.run_step.id)
         self.assertIsNone(artifact.conversation_id)
-        self.assertEqual(artifact.artifact_type, ArtifactType.PDF)
-        event = sent[0]
-        self.assertEqual(event["type"], "artifact_created")
-        self.assertEqual(event["runStepId"], self.run_step.id)
+        self.assertEqual(artifact.kind, ArtifactKind.PDF)
+        self.assertEqual(
+            [(event["type"], event["version"], event["content"]) for event in sent],
+            [("artifact_created", 1, None), ("artifact_updated", 2, None)],
+        )
+        self.assertEqual({event["groupId"] for event in sent}, {artifact.group_id})
+        self.assertEqual({event["runStepId"] for event in sent}, {self.run_step.id})
 
 
 class WorkflowArtifactReRunTests(TestCase):

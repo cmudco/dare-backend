@@ -6,7 +6,11 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APITestCase
 
-from artifacts.models import Artifact
+from artifacts.constants import ArtifactKind
+from artifacts.services.artifact_service import (
+    create_artifact_sync,
+    create_artifact_version_sync,
+)
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
 from dare_tools.models import DareTool
@@ -63,6 +67,16 @@ class ListQueryCountTests(APITestCase):
         file.tags.add(tag)
         return file
 
+    def make_artifact(self, conversation, message=None):
+        return create_artifact_sync(
+            conversation=conversation,
+            message=message,
+            title="a",
+            content="x",
+            kind=ArtifactKind.CHART,
+            source_tool="create_chart",
+        )
+
     def test_prompts_list(self):
         self.assert_flat("/api/prompts/", self.make_prompt)
 
@@ -97,10 +111,18 @@ class ListQueryCountTests(APITestCase):
                 sender_type=SenderType.AI_ASSISTANT,
                 message="hello",
             )
-            Artifact.active_objects.create(
-                conversation=conversation, message=message, title="a"
-            )
+            self.make_artifact(conversation, message)
 
         self.assert_flat(
             f"/api/conversations/{conversation.conversation_id}/messages/", build
+        )
+
+    def test_artifacts_list(self):
+        conversation = Conversation.active_objects.create(user=self.user, title="c")
+
+        def build():
+            create_artifact_version_sync(self.make_artifact(conversation))
+
+        self.assert_flat(
+            f"/api/conversations/{conversation.conversation_id}/artifacts/", build
         )

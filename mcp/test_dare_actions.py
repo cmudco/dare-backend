@@ -11,7 +11,8 @@ from django.urls import resolve
 from redis.exceptions import RedisError
 
 from agents.models import Agent
-from artifacts.models import Artifact
+from artifacts.constants import ArtifactKind
+from artifacts.services.artifact_service import create_artifact_sync
 from conversations.models import LLM, Conversation, EnsemblePreset, Message
 from feature_flags.models import FeatureFlag
 from files.constants import FileStatus
@@ -156,7 +157,14 @@ class ActionTestCase(TestCase):
         workflow = Workflow.active_objects.create(user=user)
         chat = Conversation.active_objects.create(user=user, title="Zoning")
         Message.active_objects.create(conversation=chat, message="Hello", sender_type=1)
-        Artifact.active_objects.create(conversation=chat, title="Chart")
+        create_artifact_sync(
+            conversation=chat,
+            message=None,
+            title="Chart",
+            content="{}",
+            kind=ArtifactKind.CHART,
+            source_tool="create_chart",
+        )
         return {
             "chat": chat.conversation_id,
             "file": report.pk,
