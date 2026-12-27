@@ -5,7 +5,8 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
 
-from conversations.models import Conversation
+from conversations.constants import SenderType
+from conversations.models import Conversation, Message
 from workflows.tests.test_step_artifacts import _make_run_step
 
 OLD = "0001_initial"
@@ -39,6 +40,11 @@ class LeanerArtifactMigrationTests(TransactionTestCase):
     def make_chat(self, email):
         user = get_user_model().objects.create_user(email=email)
         return Conversation.active_objects.create(user=user)
+
+    def make_reply(self, chat):
+        return Message.active_objects.create(
+            conversation=chat, sender_type=SenderType.AI_ASSISTANT, message=""
+        )
 
     def now(self, artifact):
         return self.Artifact.active_objects.get(id=artifact.id)
@@ -87,12 +93,24 @@ class LeanerArtifactMigrationTests(TransactionTestCase):
         )
         step = _make_run_step(ann.user)
         shared = self.make_group(conversation_id=ann.id)
-        anns = self.make(shared, conversation_id=ann.id, content="Ann's")
+        anns = self.make(
+            shared,
+            conversation_id=ann.id,
+            message_id=self.make_reply(ann).id,
+            content="Ann's",
+        )
         bobs = self.make(shared, conversation_id=bob.id, content="Bob's", version=2)
         bobs_next = self.make(
             shared, conversation_id=bob.id, content="Bob's next", version=3
         )
-        shared.latest_version = bobs_next
+        bobs_reply = self.make(
+            shared,
+            conversation_id=ann.id,
+            message_id=self.make_reply(bob).id,
+            content="Bob's reply",
+            version=4,
+        )
+        shared.latest_version = bobs_reply
         shared.save()
         ungrouped = self.make(conversation_id=ann.id, content="Ann's first")
         copied = self.make(
@@ -115,8 +133,9 @@ class LeanerArtifactMigrationTests(TransactionTestCase):
 
         for old, chat, newest in (
             (anns, ann, anns),
-            (bobs, bob, bobs_next),
-            (bobs_next, bob, bobs_next),
+            (bobs, bob, bobs_reply),
+            (bobs_next, bob, bobs_reply),
+            (bobs_reply, bob, bobs_reply),
             (ungrouped, ann, ungrouped),
             (copied, bob, copied),
             (from_run, bob, from_run),
@@ -135,7 +154,14 @@ class LeanerArtifactMigrationTests(TransactionTestCase):
         step.workflow_run.workflow.delete()
         left = self.Artifact.active_objects.values_list("content", flat=True)
         self.assertCountEqual(
-            left, ["Bob's", "Bob's next", "Bob's copy", "Bob's from the run"]
+            left,
+            [
+                "Bob's",
+                "Bob's next",
+                "Bob's reply",
+                "Bob's copy",
+                "Bob's from the run",
+            ],
         )
 
     def test_versions_with_the_same_number_are_counted_again(self):

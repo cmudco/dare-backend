@@ -40,14 +40,20 @@ EXTENSIONS = {
 
 def _rows(apps, schema_editor, model):
     # Deleted ones too.
-    return apps.get_model("artifacts", model)._base_manager.using(
-        schema_editor.connection.alias
-    )
+    return apps.get_model(model)._base_manager.using(schema_editor.connection.alias)
 
 
 def _rename_kinds(artifacts, pairs):
     for old, new in pairs:
         artifacts.filter(artifact_type=old).update(artifact_type=new)
+
+
+def _move_to_the_chat_of_the_reply(artifacts, messages):
+    """A version that was made in a reply lives in the chat of that reply."""
+    chat = messages.filter(id=OuterRef("message")).values("conversation")[:1]
+    artifacts.exclude(message=None).exclude(
+        conversation=F("message__conversation")
+    ).update(conversation=Subquery(chat))
 
 
 def _give_each_a_group(artifacts, groups):
@@ -96,10 +102,12 @@ def _point_at_the_newest(live, groups):
 
 
 def forward(apps, schema_editor):
-    artifacts = _rows(apps, schema_editor, "Artifact")
-    groups = _rows(apps, schema_editor, "ArtifactGroup")
+    artifacts = _rows(apps, schema_editor, "artifacts.Artifact")
+    groups = _rows(apps, schema_editor, "artifacts.ArtifactGroup")
+    messages = _rows(apps, schema_editor, "conversations.Message")
     live = artifacts.filter(is_active=True, is_deleted=False)
 
+    _move_to_the_chat_of_the_reply(artifacts, messages)
     _rename_kinds(artifacts, RENAMED_KINDS)
     # Code blocks kept their language in the metadata.
     artifacts.filter(language=None, metadata__has_key="language").update(
@@ -124,7 +132,7 @@ def _file_name(artifact):
 
 def back(apps, schema_editor):
     """Fill what 0003 brings back empty, and only that."""
-    artifacts = _rows(apps, schema_editor, "Artifact")
+    artifacts = _rows(apps, schema_editor, "artifacts.Artifact")
     _rename_kinds(artifacts, [(new, old) for old, new in reversed(RENAMED_KINDS)])
 
     artifacts.filter(status="planning").update(status="completed")
