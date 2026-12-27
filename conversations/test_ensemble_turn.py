@@ -52,7 +52,6 @@ class RolePolicyTests(SimpleTestCase):
                 "web_search_enabled": True,
                 "mcp_server_ids": [7],
                 "use_memory": True,
-                "make_menu": True,
             },
             user_message="q",
             conversation=None,
@@ -76,10 +75,7 @@ class RolePolicyTests(SimpleTestCase):
         self.assertFalse(data["use_memory"])
 
     def test_chairman_owns_artifacts_and_nothing_else(self):
-        for juror in ("responder-1", "evaluator-2"):
-            self.assertFalse(self._turn().message_data_for(juror)["make_menu"])
         data = self._turn().message_data_for("chairman")
-        self.assertTrue(data["make_menu"])
         self.assertTrue(data["artifacts_enabled"])
         self.assertEqual(data["skill"], "page")
         self.assertFalse(data["web_search_enabled"])

@@ -16,13 +16,6 @@ its name. Call numbers from memory approximate and made-up ones examples, in the
 and in your reply. Skills:
 {skills}"""
 
-MAKE_MENU_NOTE = (
-    "DARE can make visuals, pages, slides (PowerPoint) and documents (Word), but only "
-    "when the user picks one in the Make menu of the message box: when they ask for one, "
-    "tell them so, and do not say that it cannot be done or write its code in your reply, "
-    "unless the code itself is what they want."
-)
-
 
 def list_skills(folder: Path = LIBRARY) -> tuple[Skill, ...]:
     return tuple(_read_folder(folder).values())

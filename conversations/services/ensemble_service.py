@@ -124,7 +124,7 @@ class EnsembleTurn:
         data.pop("ensemble", None)
         role = ensemble_role(node_id)
         if role == ROLE_RESPONDER:
-            data.update(artifacts_enabled=False, skill=None, make_menu=False)
+            data.update(artifacts_enabled=False, skill=None)
         elif role == ROLE_EVALUATOR:
             data.update(
                 web_search_enabled=False,
@@ -133,7 +133,6 @@ class EnsembleTurn:
                 mcp_server_ids=[],
                 artifacts_enabled=False,
                 skill=None,
-                make_menu=False,
                 use_memory=False,
             )
         elif role == ROLE_CHAIRMAN:

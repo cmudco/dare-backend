@@ -28,7 +28,6 @@ class GenerationConfig:
         audio_transcription_settings: Whisper settings (language)
         structured_spec: JSON schema for structured output
         skill: Name of the skill the user picked for this message
-        make_menu: The model can make nothing now, but the user could pick a skill
     """
 
     temperature: float = 0.7
@@ -46,7 +45,6 @@ class GenerationConfig:
     audio_transcription_settings: Optional[Dict[str, Any]] = None
     structured_spec: Optional[Dict[str, Any]] = None
     skill: Optional[str] = None
-    make_menu: bool = False
 
     def __post_init__(self):
         """Validate generation parameters."""

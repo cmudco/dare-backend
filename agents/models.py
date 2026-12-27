@@ -123,8 +123,8 @@ class Agent(BaseModel):
         help_text="Let OpenAI and Claude models run Python on the agent's full-text files"
     )
     artifacts_enabled = models.BooleanField(
-        default=True,
-        help_text="Let the model make visuals, pages, slides and documents"
+        default=False,
+        help_text="Let the model produce documents, slides and long-form artifacts"
     )
     memory_enabled = models.BooleanField(
         default=False,

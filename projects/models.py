@@ -97,7 +97,7 @@ class PersonalProject(BaseModel):
         default=False, help_text=_("New project chats start with web search on.")
     )
     artifacts_enabled = models.BooleanField(
-        default=True, help_text=_("New project chats start with artifacts on.")
+        default=False, help_text=_("New project chats start with artifacts on.")
     )
     memory_enabled = models.BooleanField(
         default=False, help_text=_("New project chats start with memory on.")

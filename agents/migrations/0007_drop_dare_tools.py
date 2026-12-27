@@ -6,7 +6,7 @@ class Migration(migrations.Migration):
     relation without its rows: every agent then has no tool selected."""
 
     dependencies = [
-        ("agents", "0006_artifacts_on_by_default"),
+        ("agents", "0005_alter_agent_rag_mode"),
         # Reads the relation once more, to turn the switch on.
         ("dare_tools", "0006_three_tools_to_make_things"),
     ]

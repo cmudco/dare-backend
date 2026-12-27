@@ -616,7 +616,7 @@ class Conversation(BaseModel):
         default=False, help_text="Enable audio transcription for this conversation."
     )
     artifacts_enabled = models.BooleanField(
-        default=True,
+        default=False,
         help_text="Let the model make visuals, pages, slides and documents.",
     )
     memory_enabled = models.BooleanField(

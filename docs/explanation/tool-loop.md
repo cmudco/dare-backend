@@ -222,7 +222,7 @@ With the chat's `artifacts_enabled` switch on, or a skill picked for the message
 | `make(kind, title, source, replaces)` | Saves version 1, or the next version of the artifact named in `replaces` |
 | `change(artifact_id, title, edits)` | Applies text edits to the newest version, also of an older kind |
 
-- **The prompt** lists the skills at the end of the system message. The text of a picked skill goes right before the user's message. With the switch off and no skill picked, one sentence there says that the **Make** menu can do it, if the user has that menu.
+- **The prompt** lists the skills at the end of the system message. The text of a picked skill goes right before the user's message. With the switch off, as in every new chat, and no skill picked, nothing is added. When the app sends a picked skill, it also turns the switch on, so that changes can be asked for in words.
 - **The browser answers.** `make` and `change` send `artifact_saved` and, while someone has the chat open, wait a few seconds for `artifact_report`. An error becomes the tool's result, so the model can repair its work. Without an answer the model is told that nobody confirmed it. Workflows never wait.
 - **Position.** An artifact stores how long the reply's text was when it was made, so a visual sits where the model put it.
 - **Who gets them.** Socratic Bots never do, in a panel or council only the chairman does, and in an assessment the artifacts feature decides. Without the `enable_artifacts` feature flag nobody does.

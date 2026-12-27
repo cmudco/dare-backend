@@ -29,7 +29,7 @@ from core.services.llm_helpers.standard_message_helpers import (
     build_standard_messages,
 )
 from files.models import File
-from skills.services.library import MAKE_MENU_NOTE, get_skill, skills_note
+from skills.services.library import get_skill, skills_note
 
 
 class SavedSystemPromptTests(SimpleTestCase):
@@ -135,21 +135,6 @@ class FreshChatMessageTests(SimpleTestCase):
         stages = {stage["kind"]: stage for stage in result.context_trace["stages"]}
         self.assertEqual(stages["skills"]["chars"], len(skills_note()))
         self.assertEqual(stages["skill"]["name"], "slides")
-
-    async def test_with_the_switch_off_the_model_knows_the_make_menu(self, *_):
-        for menu, note in ((True, f"\n\n{MAKE_MENU_NOTE}"), (False, "")):
-            with self.subTest(menu=menu):
-                request = LLMQueryRequest(
-                    message="Make slides",
-                    user=SimpleNamespace(id=1),
-                    generation=GenerationConfig(make_menu=menu),
-                )
-
-                result = await build_standard_messages(request, None, None)
-
-                system, question = result.messages
-                self.assertEqual(system["content"], f"Be brief.{note}")
-                self.assertEqual(question["content"], "Make slides")
 
 
 class RecentTurnsTests(SimpleTestCase):

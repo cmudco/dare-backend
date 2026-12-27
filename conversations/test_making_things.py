@@ -18,7 +18,6 @@ from artifacts.services.artifact_service import (
     create_artifact_sync,
     create_artifact_version_sync,
 )
-from assessments.domain.turn import restrict_turn
 from conversations.api.serializers import MessageSerializer
 from conversations.constants import ErrorMessage, RagMode, SenderType, ToolCallStatus
 from conversations.models import LLM, Conversation, Message, MessageToolCall
@@ -46,7 +45,6 @@ from dare_tools.models import DareTool, DareToolExecution
 from dare_tools.services.registry import DareToolRegistry
 from feature_flags.constants import ENABLE_ARTIFACTS
 from feature_flags.models import FeatureFlag
-from users.constants import AuthSourceChoice
 from users.models import User
 
 INTRODUCTION = "Two parks grew."
@@ -270,26 +268,6 @@ class CoordinatorTests(TransactionTestCase):
         self.reply.refresh_from_db()
         return run.await_args.kwargs["request"]
 
-    def test_only_who_has_the_make_menu_is_told_about_it(self):
-        flag, _ = FeatureFlag.objects.get_or_create(key=ENABLE_ARTIFACTS)
-        for feature, switch, told in (
-            (True, False, True),
-            (True, True, False),
-            (False, False, False),
-        ):
-            with self.subTest(feature=feature, switch=switch):
-                FeatureFlag.objects.filter(pk=flag.pk).update(default_enabled=feature)
-                request = self.answer(
-                    ToolLoopResult(text="Two."), artifacts_enabled=switch
-                )
-                self.assertEqual(request.generation.make_menu, told)
-
-        FeatureFlag.objects.filter(pk=flag.pk).update(default_enabled=True)
-        payload = MessageValidationService.validate_and_parse({"message": "Draw"})
-        restrict_turn(payload, master_prompt="", allowed_features=frozenset())
-        async_to_sync(self.coordinator._drop_disabled_features)(payload)
-        self.assertFalse(payload["make_menu"], "an assessment that forbids it")
-
     def test_with_the_feature_off_the_model_cannot_make_anything(self):
         flag, _ = FeatureFlag.objects.get_or_create(key=ENABLE_ARTIFACTS)
         for is_on in (True, False):
@@ -367,17 +345,6 @@ class SwitchTests(SimpleTestCase):
         for payload in ({"artifacts_enabled": True}, {"skill": "page"}):
             with self.subTest(payload=payload):
                 self.assertEqual(self.names(**payload), ARTIFACT_TOOL_NAMES)
-
-    def test_the_menu_is_named_only_where_it_can_help(self):
-        for payload, told in (
-            ({}, True),
-            ({"skill": "page"}, False),
-            ({"supports_tools": False}, False),
-            ({"platform": AuthSourceChoice.SOCRATIC_BOTS}, False),
-        ):
-            with self.subTest(payload=payload):
-                request = self.request(make_menu=True, **payload)
-                self.assertEqual(request.generation.make_menu, told)
 
     def test_nothing_else_does(self):
         self.assertEqual(self.names(), set())
@@ -604,10 +571,10 @@ class CopiedChatTests(TransactionTestCase):
 
 
 class NewChatTests(TransactionTestCase):
-    def test_a_new_chat_can_make_things_and_its_copy_keeps_the_skill(self):
+    def test_a_new_chat_is_plain_and_its_copy_keeps_the_skill(self):
         user = User.objects.create_user(email="new@example.test", password="x")
         chat = Conversation.active_objects.create(user=user)
-        self.assertTrue(chat.artifacts_enabled)
+        self.assertFalse(chat.artifacts_enabled)
         Message.active_objects.create(
             conversation=chat,
             sender_type=SenderType.PLAYER,

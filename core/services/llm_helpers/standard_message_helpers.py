@@ -16,7 +16,7 @@ from core.services.document_processor import DocumentProcessor
 from core.services.dtos import LLMQueryRequest
 from core.services.file_processor import FileProcessor
 from core.services.model_capabilities import can_use_tools
-from skills.services.library import MAKE_MENU_NOTE, get_skill, skills_note
+from skills.services.library import get_skill, skills_note
 
 from .context_trace import ContextTraceRecorder
 from .db_helpers import (
@@ -238,8 +238,6 @@ async def build_standard_messages(
             note = skills_note()
             messages = with_system_note(messages, note)
             stage["chars"] = len(note)
-    elif request.generation.make_menu:
-        messages = with_system_note(messages, MAKE_MENU_NOTE)
 
     # Add referenced conversation context
     if request.context.referenced_conversation_ids:

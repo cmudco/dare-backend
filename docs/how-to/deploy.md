@@ -400,9 +400,9 @@ was designed to reverse safely.
   stops before the restart, so restart by hand.
 - If `artifacts.0003` stops at `unique_artifact_version`, a version was saved in between. Run
   `python manage.py migrate artifacts 0001`, then `python manage.py migrate`.
-- New chats make things by default, which takes a model that can call tools. Go through the LLMs of
-  provider `custom` in the admin, untick **Supports tools** where the endpoint cannot, and set
-  **Max output tokens** where the model writes fewer than 16,000
+- Making things takes a model that can call tools. Go through the LLMs of provider `custom` in the
+  admin, untick **Supports tools** where the endpoint cannot, and set **Max output tokens** where the
+  model writes fewer than 16,000
   ([adding a new model](administer-dare.md#adding-a-new-model)). Existing rows start ticked.
 - Ask DARE reads an uploaded copy of the user guide, and no command renews it. Join the pages of
   `dare-frontend/docs/user-guide` into one Markdown file and upload it in the app with the account that owns

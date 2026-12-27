@@ -61,7 +61,7 @@ class Migration(migrations.Migration):
     dependencies = [
         ("dare_tools", "0005_unlist_search_sessions"),
         ("conversations", "0131_skill_of_a_message"),
-        ("agents", "0006_artifacts_on_by_default"),
+        ("agents", "0005_alter_agent_rag_mode"),
     ]
 
     operations = [

@@ -24,7 +24,7 @@ class Migration(migrations.Migration):
             model_name="conversation",
             name="artifacts_enabled",
             field=models.BooleanField(
-                default=True,
+                default=False,
                 help_text="Let the model make visuals, pages, slides and documents.",
             ),
         ),
