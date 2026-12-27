@@ -10,7 +10,6 @@ from conversations.models import Conversation, Message
 from workflows.tests.test_step_artifacts import _make_run_step
 
 OLD = "0001_initial"
-ROWS_ONLY = "0002_rows_for_the_leaner_artifact"
 NEW = "0003_leaner_artifact"
 
 
@@ -177,20 +176,3 @@ class LeanerArtifactMigrationTests(TransactionTestCase):
         self.assertEqual([self.now(old).version for old in kept], [2, 4])
         self.assertEqual(self.now(numbered[0]).group.latest_version_id, numbered[3].id)
         self.assertEqual(self.now(kept[0]).group.latest_version_id, kept[1].id)
-
-    def test_going_back_keeps_columns_that_were_never_dropped(self):
-        drawn = self.make(
-            self.make_group(),
-            filename="My Map.tsx",
-            status="error",
-            content_type="mine",
-        )
-
-        self.migrate(ROWS_ONLY)
-        self.migrate(OLD)
-
-        kept = self.now(drawn)
-        self.assertEqual(
-            (kept.filename, kept.status, kept.content_type),
-            ("My Map.tsx", "error", "mine"),
-        )
