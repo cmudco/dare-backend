@@ -1,7 +1,7 @@
 """Builder pattern for constructing LLMQueryRequest from dictionaries."""
 
 from dataclasses import replace
-from typing import AbstractSet, Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 
 from artifacts.constants import ARTIFACT_TOOL_NAMES
 from conversations.constants import SOCRATIC_HISTORY_LIMIT, RagMode
@@ -27,18 +27,9 @@ _NEEDS_TOOLS = {
     "artifacts_enabled": False,
     "skill": None,
     "mcp_server_ids": [],
-    "dare_tool_slugs": [],
 }
 
-# Tools that belong to the memory feature and are switched by its toggle
-# rather than chosen from the tool drawer.
 MEMORY_TOOL_SLUGS = frozenset({"search_sessions"})
-
-
-def _switched(slugs: Set[str], names: AbstractSet[str], on: bool) -> Set[str]:
-    """``slugs`` with the tools of a switch, or without them: it owns its tools,
-    whatever the payload's own list says."""
-    return slugs | names if on else slugs - names
 
 
 def _provider_ready(image: Dict[str, Any]) -> Dict[str, Any]:
@@ -164,14 +155,12 @@ class LLMQueryRequestBuilder:
 
         skill = message_data.get("skill")
         makes_artifacts = bool(message_data.get("artifacts_enabled") or skill)
-        requested_slugs = message_data.get("dare_tool_slugs") or []
 
         # The tool loop is shared with DARE chat, so gate defensively at the
         # boundary: Socratic Bots is a retrieval-only surface — no artifacts,
         # no MCP, whatever the payload claims.
         if is_socratic_bots:
             skill, makes_artifacts = None, False
-            requested_slugs = [s for s in requested_slugs if s == "search_documents"]
 
         if makes_artifacts:
             max_tokens = max(max_tokens, ARTIFACT_MIN_MAX_TOKENS)
@@ -219,23 +208,17 @@ class LLMQueryRequestBuilder:
             () if is_socratic_bots else tuple(message_data.get("mcp_server_ids") or [])
         )
 
-        selected_slugs = set(requested_slugs)
-
         # Anonymous (public bot) sessions never run the agentic tool loop:
         # downgrade before resolution so no tool slug is ever added for them.
         if is_socratic_bots and user is None and context.rag_mode == RagMode.AGENTIC:
             context = replace(context, rag_mode=RagMode.ADVANCED)
 
+        selected_slugs: Set[str] = set()
         context = resolve_agentic_rag(context, has_tools, selected_slugs)
-
-        selected_slugs = _switched(
-            selected_slugs, ARTIFACT_TOOL_NAMES, on=makes_artifacts
-        )
-        selected_slugs = _switched(
-            selected_slugs, MEMORY_TOOL_SLUGS, on=has_tools and context.use_memory
-        )
-
-        dare_tool_slugs = tuple(selected_slugs)
+        if makes_artifacts:
+            selected_slugs |= ARTIFACT_TOOL_NAMES
+        if has_tools and context.use_memory:
+            selected_slugs |= MEMORY_TOOL_SLUGS
 
         # Build request
         request = LLMQueryRequest(
@@ -250,7 +233,7 @@ class LLMQueryRequestBuilder:
             message_obj=message_obj,
             workflow_run_step_obj=workflow_run_step_obj,
             mcp_server_ids=mcp_server_ids,
-            dare_tool_slugs=dare_tool_slugs,
+            dare_tool_slugs=tuple(selected_slugs),
         )
 
         # Message-level settings from frontend always take precedence.
@@ -343,7 +326,7 @@ class LLMQueryRequestBuilder:
             web_fetch_enabled=web_fetch_enabled,
         )
 
-        selected_slugs = _switched(set(), ARTIFACT_TOOL_NAMES, on=makes_artifacts)
+        selected_slugs = set(ARTIFACT_TOOL_NAMES) if makes_artifacts else set()
         context = resolve_agentic_rag(context, has_tools, selected_slugs)
 
         return LLMQueryRequest(

@@ -28,13 +28,7 @@ SETTING_FIELDS = (
     "artifacts_enabled",
     "memory_enabled",
 )
-RELATION_FIELDS = (
-    "content_files",
-    "embedding_files",
-    "libraries",
-    "mcp_servers",
-    "dare_tools",
-)
+RELATION_FIELDS = ("content_files", "embedding_files", "libraries", "mcp_servers")
 
 
 def agent_model_ref(agent: Agent) -> Optional[str]:
@@ -123,7 +117,6 @@ def apply_agent(conversation: Conversation, agent: Optional[Agent]) -> None:
         conversation.selected_graph_ids = []
         conversation.save()
         conversation.selected_mcp_servers.set(agent.mcp_servers.all())
-        conversation.selected_dare_tools.set(agent.dare_tools.all())
 
 
 def _live_ids(files) -> list:

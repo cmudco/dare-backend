@@ -51,7 +51,6 @@ class RolePolicyTests(SimpleTestCase):
                 "skill": "page",
                 "web_search_enabled": True,
                 "mcp_server_ids": [7],
-                "dare_tool_slugs": ["search_documents"],
                 "use_memory": True,
             },
             user_message="q",
@@ -65,14 +64,12 @@ class RolePolicyTests(SimpleTestCase):
         self.assertFalse(data["artifacts_enabled"])
         self.assertIsNone(data["skill"])
         self.assertTrue(data["web_search_enabled"])
-        self.assertEqual(data["dare_tool_slugs"], ["search_documents"])
         self.assertNotIn("ensemble", data)
 
     def test_evaluators_judge_on_shared_evidence_only(self):
         data = self._turn().message_data_for("evaluator-2")
         self.assertFalse(data["web_search_enabled"])
         self.assertEqual(data["mcp_server_ids"], [])
-        self.assertEqual(data["dare_tool_slugs"], [])
         self.assertFalse(data["artifacts_enabled"])
         self.assertIsNone(data["skill"])
         self.assertFalse(data["use_memory"])
@@ -83,7 +80,6 @@ class RolePolicyTests(SimpleTestCase):
         self.assertEqual(data["skill"], "page")
         self.assertFalse(data["web_search_enabled"])
         self.assertEqual(data["mcp_server_ids"], [])
-        self.assertEqual(data["dare_tool_slugs"], [])
 
 
 class EvaluationParsingTests(SimpleTestCase):

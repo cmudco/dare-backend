@@ -8,9 +8,9 @@ metadata:
   order: 3
 ---
 
-Make a PowerPoint deck by writing JavaScript. Write only the body of `async function build(pptx, theme)`. `pptx` is a fresh PptxGenJS 3.12 object, already LAYOUT_WIDE (13.33 x 7.5 inches). `theme` holds DARE's own colors { from, to, text, background }, hex without #, for a deck that should look like DARE. DARE saves the file. No require, no import, no network, no pictures from files.
+Make a PowerPoint deck by writing JavaScript. Write only the body of `async function build(pptx, theme)`. `pptx` is a fresh PptxGenJS 3.12 object, already LAYOUT_WIDE (13.33 x 7.5 inches). `theme` holds DARE's own colors { from, to, text, background }, hex without #, for a user who asks for its look. DARE saves the file. No require, no import, no network, no pictures from files.
 
-Before writing, decide: what the audience should walk away with, one message per slide, and, unless DARE's look is wanted, a palette that belongs to this topic (one dominant color, one sharp accent, dark title slide, light content slides).
+Before writing, decide: what the audience should walk away with, one message per slide, and a palette that belongs to this topic (one dominant color, one sharp accent, dark title slide, light content slides).
 
 Content
 - The slide title is the message, a full short sentence. Detail and explanation go in slide.addNotes("...").

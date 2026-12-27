@@ -92,21 +92,14 @@ class ToolFetcher:
         if not tool_slugs:
             return []
 
-        try:
-            # Lazy import to keep this module independent
-            from dare_tools.services.registry import DareToolRegistry
+        # Lazy import to keep this module independent
+        from dare_tools.services.registry import DareToolRegistry
 
-            # A set's order differs between workers, and any change in the tool list
-            # empties the provider's prompt cache.
-            tools = DareToolRegistry.schemas(sorted(tool_slugs), provider)
-
-            if tools:
-                logger.info(f"[ToolFetcher] Loaded {len(tools)} DARE tools")
-
-            return tools
-        except Exception as e:
-            logger.warning(f"[ToolFetcher] Failed to get DARE tools: {e}")
-            return []
+        # A set's order differs between workers, and any change in the tool list
+        # empties the provider's prompt cache.
+        tools = DareToolRegistry.schemas(sorted(tool_slugs), provider)
+        logger.info(f"[ToolFetcher] Loaded {len(tools)} DARE tools")
+        return tools
 
     async def get_all_tools(
         self,

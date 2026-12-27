@@ -115,32 +115,12 @@ class WebSocketResponseService:
             if detail.get("thinking_summary")
         )
 
-        # The serializer loaded a fresh Message row and resolved this relation;
-        # reuse it rather than issuing a third artifact query for the same payload.
-        artifact_ids = serialized_data.get("artifactIds", [])
-        artifact_id = str(artifact_ids[0]) if artifact_ids else None
-
-        # Debug log to trace artifact ID resolution
-        if artifact_id:
-            logger.info(
-                "format_message: message_id=%s, resolved artifact_id=%s",
-                message.id,
-                artifact_id,
-            )
-        else:
-            logger.debug(
-                "format_message: message_id=%s, no artifact found",
-                message.id,
-            )
-
         # Build response — field names match MessageSerializer (camelCase via DRF)
         response = {
             "type": message_type,
             "id": message.id,
             "message": message.message,
             "skill": message.skill,
-            "artifactId": artifact_id,
-            "artifactIds": artifact_ids,
             "senderType": message.sender_type,
             "senderName": message.sender or "AI Assistant",
             "streaming": streaming,

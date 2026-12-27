@@ -991,12 +991,11 @@ class MessageCoordinator:
                 )
             logger.info(
                 "[journey] mid=%s turn start: conv=%s regenerate=%s rag=%s "
-                "dare_tools=%s mcp_servers=%s artifacts=%s web_search=%s",
+                "mcp_servers=%s artifacts=%s web_search=%s",
                 message_obj.id,
                 self.conversation.id,
                 regenerate,
                 message_data.get("rag_mode"),
-                message_data.get("dare_tool_slugs") or [],
                 message_data.get("mcp_server_ids") or [],
                 message_data.get("artifacts_enabled", False),
                 message_data.get("web_search_enabled", False),

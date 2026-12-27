@@ -64,7 +64,6 @@ class SocraticBuilderGatingTests(SimpleTestCase):
             artifacts_enabled=True,
             skill="page",
             mcp_server_ids=[3, 9],
-            dare_tool_slugs=["make", "search_documents", "generate_image"],
         )
         self.assertIsNone(request.generation.skill)
         self.assertEqual(request.mcp_server_ids, ())

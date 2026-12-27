@@ -119,7 +119,6 @@ class RestrictTurnTests(SimpleTestCase):
             "embedding_ids": [4],
             "use_memory": True,
             "mcp_server_ids": [2],
-            "dare_tool_slugs": ["search_documents"],
             "ensemble": object(),
             "code_sandbox_enabled": True,
             "web_search_enabled": True,

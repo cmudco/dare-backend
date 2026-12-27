@@ -1,15 +1,14 @@
 """A turn that makes something, from the model's call to the browser's report."""
 
 import json
-from importlib import import_module
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from asgiref.sync import async_to_sync, sync_to_async
-from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection
 from django.db.migrations.executor import MigrationExecutor
+from django.db.models import Q
 from django.test import SimpleTestCase, TransactionTestCase
 
 from agents.models import Agent
@@ -43,8 +42,6 @@ from dare_tools.services.registry import DareToolRegistry
 from feature_flags.constants import ENABLE_ARTIFACTS
 from feature_flags.models import FeatureFlag
 from users.models import User
-
-three_tools = import_module("dare_tools.migrations.0006_three_tools_to_make_things")
 
 INTRODUCTION = "Two parks grew."
 SOURCE = "bars({ title: 'Zion and Yellowstone grew', rows: [['Zion', 0.46]] })"
@@ -101,7 +98,9 @@ class MakingInAChatTests(TransactionTestCase):
         self.reply = Message.active_objects.create(
             conversation=self.chat, sender_type=SenderType.AI_ASSISTANT, message=""
         )
-        three_tools.add_three(apps, None)
+        DareTool.active_objects.get_or_create(
+            slug="make", defaults={"name": "Make", "function_name": "make"}
+        )
 
         self.namespace = ChatNamespace()
         self.namespace.sessions = {"owner": {"user": self.user}}
@@ -319,7 +318,6 @@ class SwitchTests(SimpleTestCase):
 
     def test_nothing_else_does(self):
         self.assertEqual(self.names(), set())
-        self.assertEqual(self.names(dare_tool_slugs=["make"]), set())
 
     def test_a_model_without_tools_gets_a_plain_chat(self):
         request = self.request(
@@ -331,7 +329,6 @@ class SwitchTests(SimpleTestCase):
             embedding_ids=[4],
             use_memory=True,
             mcp_server_ids=[3],
-            dare_tool_slugs=["search_documents"],
         )
 
         self.assertEqual((request.dare_tool_slugs, request.mcp_server_ids), ((), ()))
@@ -349,75 +346,86 @@ class SwitchTests(SimpleTestCase):
                 parse({"skill": name})
 
 
-class ToolRowsTests(TransactionTestCase):
-    def test_the_old_tools_rest_and_the_new_ones_are_not_offered(self):
-        old = DareTool.active_objects.create(
-            name="Chart", slug="create_chart", function_name="create_chart"
-        )
-        three_tools.add_three(apps, None)
+class MigrationTestCase(TransactionTestCase):
+    """Rows from before a migration, looked at after it."""
 
-        old.refresh_from_db()
-        self.assertFalse(old.is_active)
-        made = DareTool.active_objects.filter(slug__in=ARTIFACT_TOOL_NAMES)
-        self.assertEqual(made.filter(is_listed=False).count(), 3)
+    def setUp(self):
+        self.addCleanup(self.migrate_to_the_newest)
 
-        three_tools.bring_seven_back(apps, None)
-
-        old.refresh_from_db()
-        self.assertTrue(old.is_active)
-        self.assertEqual(made.count(), 0)
-
-    def test_who_had_an_old_tool_can_still_make_things(self):
-        user = User.objects.create_user(email="old@example.test", password="x")
-        tools = {
-            slug: DareTool.active_objects.create(
-                name=slug, slug=slug, function_name=slug
-            )
-            for slug in ("create_chart", "search_documents")
-        }
-        off = {"user": user, "artifacts_enabled": False}
-        switched = {}
-        for slug, tool in tools.items():
-            chat = Conversation.active_objects.create(**off)
-            chat.selected_dare_tools.add(tool)
-            agent = Agent.active_objects.create(name=slug, **off)
-            agent.dare_tools.add(tool)
-            switched[slug] = (chat, agent)
-
-        three_tools.add_three(apps, None)
-
-        for slug, rows in switched.items():
-            for row in rows:
-                with self.subTest(slug=slug, model=type(row).__name__):
-                    row.refresh_from_db()
-                    self.assertEqual(row.artifacts_enabled, slug == "create_chart")
-
-
-class LlamaWithoutToolsTests(TransactionTestCase):
-    RATES = {"input_token_rate_per_million": 1, "output_token_rate_per_million": 1}
-
-    def migrate(self, name):
-        """Migrate and return the model of that state."""
-        executor = MigrationExecutor(connection)
-        apps = executor.migrate([("conversations", name)]).apps
-        return apps.get_model("conversations", "LLM")
+    def migrate(self, app, name):
+        """Migrate and return the models of that state."""
+        return MigrationExecutor(connection).migrate([(app, name)]).apps
 
     def migrate_to_the_newest(self):
         executor = MigrationExecutor(connection)
         executor.migrate(executor.loader.graph.leaf_nodes())
 
+
+class ToolChoiceMigrationTests(MigrationTestCase):
+    """People used to pick the tools of a chat or an agent from a drawer."""
+
+    def setUp(self):
+        super().setUp()
+        self.models = self.migrate("dare_tools", "0005_unlist_search_sessions")
+        self.tools = self.models.get_model("dare_tools", "DareTool")._base_manager
+        self.tools.all().delete()
+
+    def add_tool(self, slug, **fields):
+        return self.tools.create(name=slug, slug=slug, function_name=slug, **fields)
+
+    def test_who_had_an_old_tool_can_still_make_things(self):
+        user = User.objects.create_user(email="old@example.test", password="x")
+        chats = self.models.get_model("conversations", "Conversation")._base_manager
+        agents = self.models.get_model("agents", "Agent")._base_manager
+        off = {"user_id": user.id, "artifacts_enabled": False}
+        for slug in ("create_chart", "search_documents"):
+            tool = self.add_tool(slug)
+            chat = chats.create(conversation_id=slug, **off)
+            chat.selected_dare_tools.add(tool)
+            agents.create(name=slug, **off).dare_tools.add(tool)
+
+        self.migrate_to_the_newest()
+
+        makes = Q(artifacts_enabled=True)
+        [chat] = Conversation.active_objects.filter(makes)
+        [agent] = Agent.active_objects.filter(makes)
+        self.assertEqual(
+            (chat.conversation_id, agent.name), ("create_chart", "create_chart")
+        )
+
+    def test_the_tools_there_and_back(self):
+        self.add_tool("create_chart")
+        self.add_tool("search_sessions", is_listed=False)
+
+        self.migrate_to_the_newest()
+
+        self.assertEqual(
+            set(DareTool.active_objects.values_list("slug", flat=True)),
+            {"search_sessions", *ARTIFACT_TOOL_NAMES},
+        )
+
+        self.migrate("dare_tools", "0005_unlist_search_sessions")
+
+        self.assertEqual(
+            set(self.tools.filter(is_active=True).values_list("slug", "is_listed")),
+            {("create_chart", True), ("search_sessions", False)},
+        )
+
+
+class LlamaWithoutToolsTests(MigrationTestCase):
+    RATES = {"input_token_rate_per_million": 1, "output_token_rate_per_million": 1}
+
     def test_the_migration_marks_the_llama_rows_there_are(self):
-        self.addCleanup(self.migrate_to_the_newest)
-        before = self.migrate("0131_skill_of_a_message")
+        models = self.migrate("conversations", "0131_skill_of_a_message")
         for provider in ("llama", "custom"):
-            before.objects.create(
+            models.get_model("conversations", "LLM").objects.create(
                 name=provider, identifier=provider, provider=provider, **self.RATES
             )
 
-        after = self.migrate("0132_llm_supports_tools")
+        self.migrate_to_the_newest()
 
-        self.assertFalse(after.objects.get(identifier="llama").supports_tools)
-        self.assertTrue(after.objects.get(identifier="custom").supports_tools)
+        self.assertFalse(LLM.objects.get(identifier="llama").supports_tools)
+        self.assertTrue(LLM.objects.get(identifier="custom").supports_tools)
 
     def test_a_llama_model_cannot_be_saved_as_able(self):
         llama = LLM(name="l", identifier="l", provider="llama", **self.RATES)

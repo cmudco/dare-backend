@@ -45,7 +45,7 @@ served with `Content-Disposition: attachment`, so the browser cannot use it.
    round-trips through the existing artifact APIs.
 4. Versions per quill+conversation: regenerating the same template in the
    same chat produces a new version in the same `ArtifactGroup` (version
-   dropdown in the sidecar).
+   menu in the panel).
 5. Emits the standard `artifact_saved` websocket event, so the frontend needs no new socket
    wiring. Its `content` is null: a PDF is large, so the browser fetches it when it is opened.
 
@@ -99,5 +99,5 @@ docker compose exec web curl -s http://quillmark-mcp:8080/mcp -X POST \
 ```
 
 End to end: connect the server on `/mcp`, select it in the composer, and ask for "a CMU memo to
-the dean summarizing this conversation". The PDF renders inline in the artifact sidecar with a
+the dean summarizing this conversation". The PDF opens in the panel beside the chat, with a
 working download button.

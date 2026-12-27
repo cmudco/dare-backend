@@ -71,7 +71,7 @@ class WalletMeta:
     the picker disables those toggles when ``type == LITELLM``. Tools/MCP
     are forwarded by LiteLLM in the standard OpenAI tool-call format and
     stay enabled. Discriminated boolean flags rather than a polymorphic
-    blob, per rules.md §11 (separate fields for separate concerns).
+    blob, per rules.md (separate fields for separate concerns).
     """
 
     type: str

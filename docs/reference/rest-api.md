@@ -42,13 +42,13 @@ a client that keeps cookies.
 | Files | `/api/files/` | Upload, processing, folders, tags |
 | Workflows | `/api/workflows/` | Workflow CRUD, runs, versions |
 | Prompts | `/api/prompts/` | Prompt template management |
+| Artifacts | `/api/conversations/<id>/artifacts/`, `/api/artifacts/<id>/` | What was made in a chat: its versions, an edit by hand, downloads |
 | Skills | `/api/skills/` | What a user can pick to have made: `name`, `label`, `icon`, `hint` |
 | Agents | `/api/agents/` | AI agent configuration |
 | LLM Models | `/api/llms/` | Available models and pricing |
 | Billing | `/api/billing/` | Token usage and cost tracking |
 | Notifications | `/api/notifications/` | User notifications |
 | MCP | `/mcp/` | Model Context Protocol servers |
-| DARE Tools | `/dare/` | Tool plugins |
 | Memory | `/api/items/` | Context memory management |
 | Sharing | `/api/sharing/` | Conversation and workflow sharing |
 | API Keys | `/api/api-keys/` | External API key management |

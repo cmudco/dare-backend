@@ -181,7 +181,6 @@ A complete message (user or assistant). Sent when a message is fully processed.
   skill: string | null,      // the skill the user picked for it
   senderType: string,        // 'human' | 'ai'
   senderName: string,
-  artifactId?: string,
   streaming: boolean,
   regenerate: boolean,
   createdAt: string,          // ISO 8601

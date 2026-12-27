@@ -99,7 +99,7 @@ class Migration(migrations.Migration):
             field=models.CharField(
                 blank=True,
                 default="",
-                help_text="Tool that made this version (e.g., 'create_chart').",
+                help_text="Tool that made this version, empty for an edit by hand.",
                 max_length=50,
             ),
         ),

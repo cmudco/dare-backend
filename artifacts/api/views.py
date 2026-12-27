@@ -74,50 +74,10 @@ class ConversationArtifactsMixin:
 
     @action(detail=True, methods=["get"], url_path="artifacts/(?P<artifact_id>[^/.]+)")
     def artifact_detail(self, request, conversation_id=None, artifact_id=None):
-        """Get detailed information about a specific artifact."""
-        conversation = self.get_object()
-
-        try:
-            artifact = Artifact.active_objects.get(
-                id=artifact_id, conversation=conversation
-            )
-        except Artifact.DoesNotExist:
-            # Diagnose *why* the scoped lookup failed so 404s are not opaque.
-            # The UI is handed this id by MessageSerializer.get_artifactId, so a
-            # 404 here means the id exists somewhere the conversation-scoped query
-            # can't reach. Distinguish the cases for debugging.
-            row = Artifact._base_manager.filter(id=artifact_id).first()
-            if row is None:
-                reason = "no artifact row with this id exists"
-            elif row.conversation_id != conversation.id:
-                reason = (
-                    f"artifact belongs to conversation_id={row.conversation_id} "
-                    f"(conversation_code={getattr(row.conversation, 'conversation_id', '?')}), "
-                    f"but was requested under conversation_code={conversation.conversation_id} "
-                    f"(id={conversation.id}); "
-                    f"group_id={row.group_id}, version={row.version}, "
-                    f"message_id={row.message_id}"
-                )
-            elif row.is_deleted or not row.is_active:
-                reason = (
-                    f"artifact is filtered out (is_active={row.is_active}, "
-                    f"is_deleted={row.is_deleted})"
-                )
-            else:
-                reason = "unknown (row matches scope but get() raised DoesNotExist)"
-            logger.warning(
-                "artifact_detail 404: artifact_id=%s conversation_code=%s "
-                "conversation_id=%s user_id=%s reason: %s",
-                artifact_id,
-                conversation.conversation_id,
-                conversation.id,
-                getattr(request.user, "id", None),
-                reason,
-            )
-            return Response(
-                {"error": "Artifact not found"}, status=status.HTTP_404_NOT_FOUND
-            )
-
+        """One version of an artifact, always with its content."""
+        artifact = get_object_or_404(
+            Artifact.active_objects, id=artifact_id, conversation=self.get_object()
+        )
         serializer = ArtifactSerializer(artifact, context={"complete": True})
         return Response(serializer.data)
 

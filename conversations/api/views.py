@@ -148,7 +148,7 @@ class ConversationViewSet(
             "user",
             "selected_agent",
             "project",
-        ).prefetch_related("selected_mcp_servers", "selected_dare_tools")
+        ).prefetch_related("selected_mcp_servers")
 
     def get_queryset(self):
         platform_source = detect_platform_from_request(self.request)

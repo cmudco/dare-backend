@@ -1,3 +1,0 @@
-"""
-DARE Tools API.
-"""

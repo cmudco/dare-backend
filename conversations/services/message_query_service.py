@@ -1,6 +1,5 @@
 from django.db.models import Prefetch, QuerySet
 
-from artifacts.models import Artifact
 from conversations.models import (
     Conversation,
     Message,
@@ -47,6 +46,5 @@ def messages_for_display(conversation: Conversation) -> QuerySet[Message]:
             Prefetch(
                 "mcp_tool_calls", queryset=MessageToolCall.objects.defer("model_text")
             ),
-            Prefetch("artifacts", queryset=Artifact.active_objects.all()),
         )
     )

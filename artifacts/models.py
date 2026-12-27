@@ -124,7 +124,7 @@ class Artifact(BaseModel):
         max_length=50,
         blank=True,
         default="",
-        help_text="Tool that made this version (e.g., 'create_chart').",
+        help_text="Tool that made this version, empty for an edit by hand.",
     )
     metadata = models.JSONField(
         default=dict,
@@ -134,7 +134,7 @@ class Artifact(BaseModel):
 
     active_objects = ActiveObjectsManager()
 
-    # The message and the position belong to the reply that made a version.
+    # The message, the position and the tool belong to the turn that made a version.
     KEPT_BY_NEW_VERSIONS = (
         "conversation",
         "workflow_run_step",
@@ -143,7 +143,6 @@ class Artifact(BaseModel):
         "title",
         "content",
         "language",
-        "source_tool",
         "metadata",
     )
 

@@ -226,11 +226,8 @@ class DareToolRegistry:
 
     @classmethod
     def schemas(cls, names: Iterable[str], provider: str) -> List[Dict[str, Any]]:
-        """Claude has a format of its own; the other providers start from OpenAI's.
-
-        A chat may still name a tool that is gone, so unknown names are left out.
-        """
-        tools = [cls.TOOLS[name] for name in names if name in cls.TOOLS]
+        """Claude has a format of its own; the other providers start from OpenAI's."""
+        tools = [cls.TOOLS[name] for name in names]
         if provider == Provider.CLAUDE.value:
             return [tool.claude_schema for tool in tools]
         return [tool.openai_schema for tool in tools]

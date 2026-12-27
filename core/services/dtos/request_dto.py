@@ -61,7 +61,7 @@ class LLMQueryRequest:
     # DARE native tools integration
     dare_tool_slugs: tuple[str, ...] = field(
         default_factory=tuple
-    )  # Selected DARE tool slugs
+    )  # The DARE tools the model gets
 
     def __post_init__(self):
         """Validate request data."""

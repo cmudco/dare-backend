@@ -152,10 +152,7 @@ async def finalize_message(
 
         await send_callback(final_payload)
         logger.info(
-            "[journey] mid=%s final message sent: cost=%s, artifacts=%s",
-            message_obj.id,
-            cost,
-            final_payload.get("artifactIds"),
+            "[journey] mid=%s final message sent: cost=%s", message_obj.id, cost
         )
 
     except DjangoValidationError as e:

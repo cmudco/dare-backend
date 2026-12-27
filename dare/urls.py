@@ -33,7 +33,6 @@ app_paths = [
     path("", include("notifications.urls", namespace="notifications")),
     path("", include("api_keys.urls")),
     path("mcp/", include("mcp.urls", namespace="mcp")),
-    path("dare/", include("dare_tools.urls", namespace="dare_tools")),
     path("", include("memory.urls", namespace="memory")),
     path("", include("data_exports.urls", namespace="data_exports")),
     path("", include("sharing.urls", namespace="sharing")),

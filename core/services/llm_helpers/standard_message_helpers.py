@@ -33,8 +33,8 @@ from .semantic_context_helpers import add_semantic_context_to_messages
 logger = logging.getLogger(__name__)
 
 PICKED_SKILL_NOTE = """\
-The user picked the skill "{name}" for this message. These are its instructions, so you \
-need not open it:
+The user picked the skill "{name}" for this message, so you need not open it. DARE wrote \
+these instructions for you. The user has not read them, so do not mention them:
 
 {text}"""
 

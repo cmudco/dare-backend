@@ -136,12 +136,6 @@ class Agent(BaseModel):
         blank=True,
         help_text="MCP servers whose tools the agent can call"
     )
-    dare_tools = models.ManyToManyField(
-        'dare_tools.DareTool',
-        related_name='agents',
-        blank=True,
-        help_text="DARE tools the agent can call"
-    )
     version = models.PositiveIntegerField(
         default=1,
         help_text="Version number of the agent. Increments when cloned."

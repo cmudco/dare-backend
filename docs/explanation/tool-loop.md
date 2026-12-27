@@ -24,7 +24,7 @@ sequenceDiagram
     participant PV as Provider (OpenAI/Claude/Gemini)
     participant TX as ToolExecutionService
 
-    FE->>NS: send_message {message, rag_mode, embedding_ids, dare_tool_slugs, ...}
+    FE->>NS: send_message {message, rag_mode, embedding_ids, artifacts_enabled, ...}
     NS->>CO: handle_new_message → stream_ai_response
     CO->>TL: run(request, message, llm, retrieval_scope)
     TL->>LS: prepare_chat(request)  — prompt built ONCE
@@ -45,7 +45,7 @@ sequenceDiagram
     end
     CO->>CO: save sources / provider calls / memory / usage breakdown
     CO->>CO: finalize (billing on summed usage)
-    CO-->>FE: final message (complete persisted toolCalls incl. rounds)
+    CO-->>FE: final message
 ```
 
 Key invariant: **the prompt is built exactly once per turn** (`LLMService.prepare_chat`). Rounds append tool turns to the round-1 message list and re-stream. That guarantees RAG pre-injection, snippet persistence and the retrieval trace each run once. Rebuilding the prompt for a later call would re-run retrieval against the tool-result blob and overwrite the turn's citations.
@@ -170,7 +170,7 @@ Emitted by `conversations/services/tool_event_service.py` (`ToolEventEmitter`), 
 | `tool_call_result` | pending fields + status `completed`\|`failed`\|`cancelled`, error?, exactly one of `dareResult`/`mcpResult`/`providerResult` | done — typed result matches the persisted-history shape |
 | `tool_rounds_capped` | messageId, round | loop hit the cap; final answer is being forced |
 
-Rounds are **1-based** on the wire and in the DB. Text still streams via `ai_stream` with cumulative content; post-tool text **appends** after a `\n\n` and never replaces what the user has already read. The completion `message` event carries the full persisted `toolCalls` array (statuses + rounds), which the FE spread-merges over live state — so live and reloaded conversations render identically.
+Rounds are **1-based** on the wire and in the DB. Text still streams via `ai_stream` with cumulative content; post-tool text **appends** after a `\n\n` and never replaces what the user has already read. The completion `message` event does not repeat the calls: the FE keeps those it saw live. The history and REST carry them as `toolCalls`, in the same shape, so live and reloaded conversations render identically.
 
 These events were removed with no compatibility shims; do not emit them: `mcp_tool_call`/`mcp_tool_result`, `dareToolCall`/`dareToolResult`, provider `tool_call`/`tool_result`.
 
@@ -227,11 +227,13 @@ With the chat's `artifacts_enabled` switch on, or a skill picked for the message
 - **Models without tools.** `LLM.supports_tools` says whether a model can call tools at all; a gateway model gets it from its name (`supports_tools` in `core/services/model_identity.py`, unknown names count as able). The request builder asks it once and leaves out every tool, the picked skill and the higher token floor, and documents are searched up front instead. Earlier calls appear in its history as a one-line note, because such a model refuses tool turns.
 - **Later turns** see the newest version of each artifact with up to 24,000 characters of its source. The recorded call leaves the source out.
 
+**Writing a skill.** A skill is `skills/library/<name>/SKILL.md`, and its `description` decides when a model opens it. The text is read once per process; `--reload` does not notice a change. When a rule collides with the request or with another rule, models explain that to the user ("your brief asks for a separate page"). So settle it in the text, and give the reason in the user's terms: "Answers only when they are asked for, then on one extra page at the end, so that the rest can be handed out without them." Try a change on a small and a large model, with the skill picked and not picked.
+
 ## 10. Adding a new DARE tool
 
 1. Declare it as a `Tool`: typed arguments and one `run` function (`core/services/tool_loop/tool.py` has an example). The docstrings and field descriptions are what the model reads, and a `ToolError` is how it hears why something did not work.
-2. Add it to `DareToolRegistry.TOOLS` in `dare_tools/services/registry.py`, and decide in `core/services/dtos/builder.py` when a turn gets it.
-3. Add its `DareTool` row in a migration, which audit rows point at (pattern: `dare_tools/migrations/0006_three_tools_to_make_things.py`).
+2. Add it to `DareToolRegistry.TOOLS` in `dare_tools/services/registry.py`, and decide in `core/services/dtos/builder.py` which switch, source or picked skill brings it. The client names no DARE tools.
+3. Add its `DareTool` row (`slug`, `name`, `description`, `function_name`) in a migration. The rows in `DareToolExecution`, the audit trail in the admin, point at it.
 
 Nothing else: schemas, validation, events, persistence, rounds, history replay and billing come from the loop. The tools in the registry's `RoutedTool` rows are older; they still have a hand-written schema, a route in `ToolExecutionService._execute_dare` and a text in `result_formatters.py`.
 

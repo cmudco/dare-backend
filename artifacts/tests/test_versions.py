@@ -46,6 +46,7 @@ class NewVersionTests(TestCase):
         self.assertEqual(third.metadata, {"source_hash": "1"})
         self.assertEqual(third.conversation, first.conversation)
         self.assertEqual((third.message, third.position), (None, None))
+        self.assertEqual(third.source_tool, "")
         self.assertEqual(third.group.latest_version, third)
 
     def test_a_deleted_version_is_left_out_and_its_number_free_again(self):

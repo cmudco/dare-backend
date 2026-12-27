@@ -727,14 +727,6 @@ class Conversation(BaseModel):
         help_text="MCP servers enabled for this conversation (tools become available to the LLM).",
     )
 
-    # DARE Tools integration
-    selected_dare_tools = models.ManyToManyField(
-        "dare_tools.DareTool",
-        blank=True,
-        related_name="conversations",
-        help_text="DARE tools enabled for this conversation.",
-    )
-
     # Agent template integration
     selected_agent = models.ForeignKey(
         "agents.Agent",
@@ -917,12 +909,6 @@ class Conversation(BaseModel):
                     self.selected_mcp_servers.filter(
                         pk__in=visible_servers(cloned_conversation.user)
                     )
-                )
-
-            # Clone DARE tool selections
-            if self.selected_dare_tools.exists():
-                cloned_conversation.selected_dare_tools.set(
-                    self.selected_dare_tools.all()
                 )
 
             if include_messages:

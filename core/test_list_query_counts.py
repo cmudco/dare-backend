@@ -13,7 +13,6 @@ from artifacts.services.artifact_service import (
 )
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
-from dare_tools.models import DareTool
 from files.models import File, Folder, Tag
 from mcp.models import MCPServer
 from prompts.models import Prompt, PublishedPrompt
@@ -28,9 +27,6 @@ class ListQueryCountTests(APITestCase):
         )
         self.client.force_authenticate(self.user)
         self.server = MCPServer.active_objects.create(name="Server", slug="server")
-        self.tool = DareTool.active_objects.create(
-            name="Diagram", slug="diagram", function_name="create_diagram"
-        )
 
     def queries_for(self, url, build, sizes=(2, 6)):
         counts = []
@@ -98,7 +94,6 @@ class ListQueryCountTests(APITestCase):
                 user=self.user, title="c", prompt=self.make_prompt()
             )
             conversation.selected_mcp_servers.add(self.server)
-            conversation.selected_dare_tools.add(self.tool)
 
         self.assert_flat("/api/conversations/", build)
 

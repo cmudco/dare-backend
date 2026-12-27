@@ -2,8 +2,8 @@
 DARE Tools models.
 
 Models:
-- DareTool: Internal DARE tool definition (rows come from migrations)
-- DareToolExecution: Audit trail for tool executions
+- DareTool: a tool that execution rows point at (rows come from migrations)
+- DareToolExecution: audit trail of tool executions
 """
 
 from django.conf import settings
@@ -11,54 +11,25 @@ from django.db import models
 
 from common.managers import ActiveObjectsManager
 from common.models import BaseModel
-from dare_tools.constants import ExecutionStatus, ToolCategory
+from dare_tools.constants import ExecutionStatus
 
 
 class DareTool(BaseModel):
     """
-    Internal DARE tool definition.
+    A tool of DARE's own, as the audit trail names it.
 
-    Unlike MCP servers, these tools require no credentials and execute
-    directly in Python. Examples: diagram generation, chart creation.
+    What a tool does and when a model gets it is decided in code
+    (``DareToolRegistry``). A tool that is gone keeps its row, switched off,
+    because the rows of its past calls point at it.
     """
 
-    name = models.CharField(
-        max_length=100, help_text="Display name for this tool (e.g., 'Create Diagram')"
-    )
-    slug = models.SlugField(
-        unique=True, help_text="URL-friendly identifier (e.g., 'create_diagram')"
-    )
+    name = models.CharField(max_length=100, help_text="Name shown in the admin")
+    slug = models.SlugField(unique=True, help_text="Identifier of this tool")
     description = models.TextField(
         blank=True, help_text="Description of what this tool does"
     )
-    icon = models.CharField(
-        max_length=50,
-        blank=True,
-        help_text="Icon identifier for frontend (e.g., 'diagram', 'chart')",
-    )
-    category = models.CharField(
-        max_length=50,
-        choices=ToolCategory.choices(),
-        default=ToolCategory.VISUALIZATION,
-        help_text="Tool category for UI grouping",
-    )
-
-    # The function name used by LLM (maps to registry)
     function_name = models.CharField(
-        max_length=100,
-        help_text="The function name the LLM will call (e.g., 'create_diagram')",
-    )
-
-    is_listed = models.BooleanField(
-        default=True,
-        help_text=(
-            "Whether this tool is offered in the tool drawer. False for tools "
-            "another control already owns — search_sessions belongs to the "
-            "conversation's Memory toggle, so a second checkbox for it would "
-            "do nothing on its own. Distinct from is_active, which means the "
-            "tool can run at all: an unlisted tool still executes and still "
-            "records its audit row."
-        ),
+        max_length=100, help_text="The name the model calls it by, as in the registry"
     )
 
     active_objects = ActiveObjectsManager()
@@ -66,7 +37,7 @@ class DareTool(BaseModel):
     class Meta:
         verbose_name = "DARE Tool"
         verbose_name_plural = "DARE Tools"
-        ordering = ["category", "name"]
+        ordering = ["name"]
 
     def __str__(self):
         return f"{self.name} ({self.slug})"
