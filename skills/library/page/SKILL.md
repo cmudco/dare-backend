@@ -25,7 +25,9 @@ target is an element or a selector; call again to redraw. Hide a drawing, never 
 - flow(target, { groups: [{ id, title }], nodes: [{ id, title, note, group, tone, detail }], links: [[from, to, label?, 'dashed'?]] }). tone: 'strong' for at most two key boxes, 'quiet', 'dashed' for optional. A box title has at most 4 words, a note at most 5.
 - bars(target, { unit, rows: [[label, value, 'strong'?]] }) compares amounts, sorted by you.
 - lines(target, { unit, x, series: [[name, values, 'strong'?]] }) shows change over time.
-- chart(target, { height, option }) draws any other Apache ECharts 6 option, without fonts, margins or tooltip looks; .on('click', …) on the result hears clicks. Its colors are the words strong, muted, faint, text and c1 to c5. Series types: line, bar, pie, scatter, heatmap, sankey, treemap, radar, boxplot.
+- chart(target, { height, option }) draws any other Apache ECharts 6 option, without fonts, margins or tooltip looks; .on('click', …) on the result hears clicks. Its colors are the words strong, muted, faint, text and c2 to c5; without any, every part gets its own. Series types: line, bar, pie, scatter, heatmap, sankey, treemap, radar, boxplot.
+
+Things that people know by a color get it, in chart() or as the third value of a row or a line: 'red', 'blue', 'green' or 'yellow', and all others 'muted'. In the US, Democrats are blue and Republicans red.
 
 unit is only what sits on the number, such as '%'. For one in front, use format: value => text instead.
 
