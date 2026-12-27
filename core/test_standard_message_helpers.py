@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
 from artifacts.constants import ARTIFACT_TOOL_NAMES
-from conversations.constants import SenderType
+from conversations.constants import DARE_NOTE_START, SenderType
 from conversations.models import (
     LLM,
     Conversation,
@@ -23,12 +23,13 @@ from core.services.llm_helpers.db_helpers import (
 )
 from core.services.llm_helpers.history_helpers import files_read_turn
 from core.services.llm_helpers.standard_message_helpers import (
+    _recent_turns,
     append_document_access_status,
     append_saved_system_prompt,
     build_standard_messages,
 )
 from files.models import File
-from skills.services.library import get_skill, skills_note
+from skills.services.library import MAKE_MENU_NOTE, get_skill, skills_note
 
 
 class SavedSystemPromptTests(SimpleTestCase):
@@ -135,6 +136,29 @@ class FreshChatMessageTests(SimpleTestCase):
         self.assertEqual(stages["skills"]["chars"], len(skills_note()))
         self.assertEqual(stages["skill"]["name"], "slides")
 
+    async def test_with_the_switch_off_the_model_knows_the_make_menu(self, *_):
+        for menu, note in ((True, f"\n\n{MAKE_MENU_NOTE}"), (False, "")):
+            with self.subTest(menu=menu):
+                request = LLMQueryRequest(
+                    message="Make slides",
+                    user=SimpleNamespace(id=1),
+                    generation=GenerationConfig(make_menu=menu),
+                )
+
+                result = await build_standard_messages(request, None, None)
+
+                system, question = result.messages
+                self.assertEqual(system["content"], f"Be brief.{note}")
+                self.assertEqual(question["content"], "Make slides")
+
+
+class RecentTurnsTests(SimpleTestCase):
+    def test_a_note_of_dares_is_not_part_of_the_talk(self):
+        asked = {"role": "user", "content": "How tall is it now?"}
+        note = {"role": "user", "content": f"{DARE_NOTE_START}\nbars(1)"}
+
+        self.assertEqual(_recent_turns([asked, note]), ["user: How tall is it now?"])
+
 
 HELENS = {
     "id": 1,
@@ -218,13 +242,13 @@ class FileTurnHistoryTests(TransactionTestCase):
         MessageToolCall.objects.create(
             message=reply,
             tool_call_id="call-1",
-            tool_name="make",
+            tool_name="change",
             server_slug="dare",
             status="completed",
             round_index=1,
-            arguments={"kind": "visual"},
+            arguments={"artifact_id": 12},
             result="{}",
-            model_text="Made as artifact 12.",
+            model_text="Saved.",
         )
 
         for supports_tools in (True, False):
@@ -233,7 +257,7 @@ class FileTurnHistoryTests(TransactionTestCase):
                 called = [turn for turn in turns if "tool_calls" in turn]
                 roles = {turn["role"] for turn in turns}
                 self.assertEqual((bool(called), "tool" in roles), (supports_tools,) * 2)
-                in_words = "[used tools: make]" in str(turns)
+                in_words = "[used tools: change]" in str(turns)
                 self.assertEqual(in_words, not supports_tools)
 
 

@@ -842,7 +842,8 @@ class MessageCoordinator:
         return True
 
     async def _drop_disabled_features(self, message_data: Dict[str, Any]) -> None:
-        """Take out of the turn what is switched off for its user.
+        """Take out of the turn what is switched off for its user, and note whether
+        they have the Make menu.
 
         The app hides what is off, but a conversation saved earlier still
         replays its selection, so the turn runs without it rather than failing.
@@ -851,9 +852,12 @@ class MessageCoordinator:
         if any(message_data.get(key) for key in SOURCE_KEYS):
             if not await is_on(self.user, ENABLE_RAG):
                 message_data.update({key: [] for key in SOURCE_KEYS})
-        if message_data.get("artifacts_enabled") or message_data.get("skill"):
-            if not await is_on(self.user, ENABLE_ARTIFACTS):
-                message_data.update(artifacts_enabled=False, skill=None)
+        # An assessment that forbids making things has taken the whole key.
+        message_data["make_menu"] = "skill" in message_data and await is_on(
+            self.user, ENABLE_ARTIFACTS
+        )
+        if not message_data["make_menu"]:
+            message_data.update(artifacts_enabled=False, skill=None)
 
     def cancel_generation(self, message_id: int) -> bool:
         """Cancel the in-flight AI turn; returns True when a cancel was issued."""

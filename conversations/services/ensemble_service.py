@@ -33,10 +33,18 @@ from core.services.dtos.ensemble_dto import EnsembleBriefs, EnsembleRequest
 from core.services.workflow_execution_service import WorkflowExecutionService
 from feature_flags.services import is_flag_enabled_for_user
 from workflows.services.ensemble_workflow_builder import (
-    CHAIRMAN_NODE_ID, DEPTH_COUNCIL, ROLE_CHAIRMAN, ROLE_EVALUATOR,
-    ROLE_RESPONDER, ensemble_role, evaluator_node_id,
-    get_or_create_ensemble_workflow, responder_node_id, responder_seat,
-    role_prompt_content)
+    CHAIRMAN_NODE_ID,
+    DEPTH_COUNCIL,
+    ROLE_CHAIRMAN,
+    ROLE_EVALUATOR,
+    ROLE_RESPONDER,
+    ensemble_role,
+    evaluator_node_id,
+    get_or_create_ensemble_workflow,
+    responder_node_id,
+    responder_seat,
+    role_prompt_content,
+)
 from workflows.services.workflow_run_repository import WorkflowRunRepository
 
 logger = logging.getLogger(__name__)
@@ -116,7 +124,7 @@ class EnsembleTurn:
         data.pop("ensemble", None)
         role = ensemble_role(node_id)
         if role == ROLE_RESPONDER:
-            data.update(artifacts_enabled=False, skill=None)
+            data.update(artifacts_enabled=False, skill=None, make_menu=False)
         elif role == ROLE_EVALUATOR:
             data.update(
                 web_search_enabled=False,
@@ -125,6 +133,7 @@ class EnsembleTurn:
                 mcp_server_ids=[],
                 artifacts_enabled=False,
                 skill=None,
+                make_menu=False,
                 use_memory=False,
             )
         elif role == ROLE_CHAIRMAN:

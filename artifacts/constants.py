@@ -28,6 +28,8 @@ USE_SKILL = "use_skill"
 MAKE = "make"
 CHANGE = "change"
 ARTIFACT_TOOL_NAMES = frozenset({USE_SKILL, MAKE, CHANGE})
+# In the result of ``make`` and ``change``: the id of the version they saved.
+SAVED = "artifact_id"
 
 # How long a tool waits to hear from the browser whether a new version ran.
 REPORT_TIMEOUT_SECONDS = 5

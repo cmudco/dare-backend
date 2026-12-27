@@ -8,10 +8,10 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.test import TransactionTestCase
 
-from artifacts.constants import ArtifactKind
+from artifacts.constants import SAVED, ArtifactKind
 from artifacts.models import Artifact
 from artifacts.services.artifact_service import create_artifact_sync
-from artifacts.services.artifact_tools import ARTIFACT_TOOLS
+from artifacts.services.artifact_tools import _IN_THE_REPLY, ARTIFACT_TOOLS
 from artifacts.services.reports import deliver_report
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
@@ -80,13 +80,13 @@ class ArtifactToolTests(TransactionTestCase):
             if reports:
                 deliver_report(event["id"], reports[0])
 
-        turn = ToolTurn(
+        self.turn = ToolTurn(
             host=host or self.chat,
             send=send,
             position=position,
             is_watched=reports is not None,
         )
-        return async_to_sync(TOOLS[name].call)(arguments, turn)
+        return async_to_sync(TOOLS[name].call)(arguments, self.turn)
 
     def refusal(self, name, arguments, **options):
         with self.assertRaises(ToolError) as caught:
@@ -119,9 +119,28 @@ class ArtifactToolTests(TransactionTestCase):
         )
         self.assertEqual(
             answer,
-            f"Made as artifact {artifact.id}. The user sees it. "
-            "Do not link to it or repeat its content.",
+            f"Made as artifact {artifact.id}. The user sees it. {_IN_THE_REPLY}",
         )
+
+    def test_every_call_keeps_the_id_of_the_version_it_saved(self):
+        kept = []
+
+        def saved(run, name, arguments, **options):
+            answer = run(name, arguments, **options)
+            kept.append(self.turn.kept.get(SAVED))
+            return answer
+
+        saved(self.call, "make", VISUAL)
+        again = {**VISUAL, "replaces": kept[0]}
+        change = {"artifact_id": kept[0], "title": "Parks"}
+        for name, arguments in (("make", again), ("change", change)):
+            answer = saved(self.call, name, arguments)
+            self.assertIn("of the same thing", answer)
+        saved(self.refusal, "make", again, reports=["rows is not a list"])
+        saved(self.refusal, "make", {**VISUAL, "replaces": 0})
+
+        versions = Artifact.active_objects.order_by("id").values_list("id", flat=True)
+        self.assertEqual(kept, [*versions, None])
 
     def test_everything_but_a_visual_has_a_download(self):
         answer = self.call("make", {**VISUAL, "kind": "slides"}, reports=[None])

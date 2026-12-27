@@ -75,8 +75,10 @@ class ChatToolLoopStore:
     ) -> None:
         """Persist the MessageToolCall row rendered in conversation history."""
         try:
+            completed = status == ToolCallStatus.COMPLETED
             result_text = None
-            if raw_result and status == ToolCallStatus.COMPLETED:
+            # A tool of DARE's may have saved something and failed after that.
+            if raw_result and (completed or origin == ToolCallOrigin.DARE):
                 result_text = serialize_persisted_result(raw_result)
             # A call the user approved already has its row.
             MessageToolCall.objects.update_or_create(
@@ -94,7 +96,7 @@ class ChatToolLoopStore:
                     "arguments": arguments,
                     "status": status,
                     "result": result_text,
-                    "model_text": model_text if result_text else None,
+                    "model_text": model_text if result_text and completed else None,
                     "error": error or None,
                     "executed_at": timezone.now(),
                 },

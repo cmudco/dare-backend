@@ -10,13 +10,13 @@ from typing import Any, Dict, List, Optional
 
 from channels.db import database_sync_to_async
 
-from conversations.constants import RagMode
+from conversations.constants import DARE_NOTE_START, RagMode
 from core.services.code_sandbox import SandboxScope, sandbox_note
 from core.services.document_processor import DocumentProcessor
 from core.services.dtos import LLMQueryRequest
 from core.services.file_processor import FileProcessor
 from core.services.model_capabilities import can_use_tools
-from skills.services.library import get_skill, skills_note
+from skills.services.library import MAKE_MENU_NOTE, get_skill, skills_note
 
 from .context_trace import ContextTraceRecorder
 from .db_helpers import (
@@ -150,6 +150,7 @@ def _recent_turns(history: List[Dict[str, Any]]) -> List[str]:
         if turn.get("role") in ("user", "assistant")
         and isinstance(turn.get("content"), str)
         and turn["content"].strip()
+        and not turn["content"].startswith(DARE_NOTE_START)
     ]
     return spoken[-RECENT_TURNS_FOR_RETRIEVAL:]
 
@@ -237,6 +238,8 @@ async def build_standard_messages(
             note = skills_note()
             messages = with_system_note(messages, note)
             stage["chars"] = len(note)
+    elif request.generation.make_menu:
+        messages = with_system_note(messages, MAKE_MENU_NOTE)
 
     # Add referenced conversation context
     if request.context.referenced_conversation_ids:

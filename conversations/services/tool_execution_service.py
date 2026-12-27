@@ -425,8 +425,9 @@ class ToolExecutionService:
         try:
             answer = await tool.call(arguments, turn)
         except ToolError as error:
-            return {"success": False, "error": str(error)}, f"Error: {error}", True
-        return {"success": True}, answer, False
+            failed = {"success": False, "error": str(error), **turn.kept}
+            return failed, f"Error: {error}", True
+        return {"success": True, **turn.kept}, answer, False
 
     async def _execute_mcp(
         self,

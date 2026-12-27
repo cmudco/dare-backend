@@ -404,6 +404,10 @@ was designed to reverse safely.
   provider `custom` in the admin, untick **Supports tools** where the endpoint cannot, and set
   **Max output tokens** where the model writes fewer than 16,000
   ([adding a new model](administer-dare.md#adding-a-new-model)). Existing rows start ticked.
+- Ask DARE reads an uploaded copy of the user guide, and no command renews it. Join the pages of
+  `dare-frontend/docs/user-guide` into one Markdown file and upload it in the app with the account that owns
+  the current copy. When it is processed, add it in the admin under **Assistant knowledge sources** and
+  untick **Is active** on the old one. Until then Ask DARE does not know that DARE makes things.
 - To roll back, follow [Rollback](#rollback); in its step 2, `python manage.py migrate conversations 0129`
   undoes the release in all apps. `dare-frontend` goes back too. Artifacts and their versions stay. Which
   tools a chat or an agent had selected does not come back.

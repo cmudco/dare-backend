@@ -12,12 +12,13 @@ from django.db.models import Q
 from django.test import SimpleTestCase, TransactionTestCase
 
 from agents.models import Agent
-from artifacts.constants import ARTIFACT_TOOL_NAMES
+from artifacts.constants import ARTIFACT_TOOL_NAMES, SAVED
 from artifacts.models import Artifact
 from artifacts.services.artifact_service import (
     create_artifact_sync,
     create_artifact_version_sync,
 )
+from assessments.domain.turn import restrict_turn
 from conversations.api.serializers import MessageSerializer
 from conversations.constants import ErrorMessage, RagMode, SenderType, ToolCallStatus
 from conversations.models import LLM, Conversation, Message, MessageToolCall
@@ -45,6 +46,7 @@ from dare_tools.models import DareTool, DareToolExecution
 from dare_tools.services.registry import DareToolRegistry
 from feature_flags.constants import ENABLE_ARTIFACTS
 from feature_flags.models import FeatureFlag
+from users.constants import AuthSourceChoice
 from users.models import User
 
 INTRODUCTION = "Two parks grew."
@@ -181,6 +183,9 @@ class MakingInAChatTests(TransactionTestCase):
         self.assertIn("rows is not a list", self.told)
         call = await MessageToolCall.objects.aget()
         self.assertEqual(call.status, ToolCallStatus.FAILED)
+        # Later turns find what the call wrote by it.
+        artifact = await Artifact.active_objects.aget()
+        self.assertEqual(json.loads(call.result)[SAVED], artifact.id)
 
     async def test_a_model_that_only_makes_something_is_asked_for_words(self):
         result = await self.run_turn(llm=_MakesInSilence)
@@ -265,6 +270,26 @@ class CoordinatorTests(TransactionTestCase):
         self.reply.refresh_from_db()
         return run.await_args.kwargs["request"]
 
+    def test_only_who_has_the_make_menu_is_told_about_it(self):
+        flag, _ = FeatureFlag.objects.get_or_create(key=ENABLE_ARTIFACTS)
+        for feature, switch, told in (
+            (True, False, True),
+            (True, True, False),
+            (False, False, False),
+        ):
+            with self.subTest(feature=feature, switch=switch):
+                FeatureFlag.objects.filter(pk=flag.pk).update(default_enabled=feature)
+                request = self.answer(
+                    ToolLoopResult(text="Two."), artifacts_enabled=switch
+                )
+                self.assertEqual(request.generation.make_menu, told)
+
+        FeatureFlag.objects.filter(pk=flag.pk).update(default_enabled=True)
+        payload = MessageValidationService.validate_and_parse({"message": "Draw"})
+        restrict_turn(payload, master_prompt="", allowed_features=frozenset())
+        async_to_sync(self.coordinator._drop_disabled_features)(payload)
+        self.assertFalse(payload["make_menu"], "an assessment that forbids it")
+
     def test_with_the_feature_off_the_model_cannot_make_anything(self):
         flag, _ = FeatureFlag.objects.get_or_create(key=ENABLE_ARTIFACTS)
         for is_on in (True, False):
@@ -319,13 +344,16 @@ class CoordinatorTests(TransactionTestCase):
 
 
 class SwitchTests(SimpleTestCase):
-    def request(self, supports_tools=True, max_output_tokens=None, **payload):
+    def request(
+        self, supports_tools=True, max_output_tokens=None, platform=None, **payload
+    ):
         return LLMQueryRequestBuilder.from_message_data(
             message="Which parks grew?",
             user=SimpleNamespace(id=1),
             message_data=payload,
             llm=LLM(supports_tools=supports_tools, max_output_tokens=max_output_tokens),
             held_tools=("web_search",),
+            platform=platform,
         )
 
     def names(self, **payload):
@@ -339,6 +367,17 @@ class SwitchTests(SimpleTestCase):
         for payload in ({"artifacts_enabled": True}, {"skill": "page"}):
             with self.subTest(payload=payload):
                 self.assertEqual(self.names(**payload), ARTIFACT_TOOL_NAMES)
+
+    def test_the_menu_is_named_only_where_it_can_help(self):
+        for payload, told in (
+            ({}, True),
+            ({"skill": "page"}, False),
+            ({"supports_tools": False}, False),
+            ({"platform": AuthSourceChoice.SOCRATIC_BOTS}, False),
+        ):
+            with self.subTest(payload=payload):
+                request = self.request(make_menu=True, **payload)
+                self.assertEqual(request.generation.make_menu, told)
 
     def test_nothing_else_does(self):
         self.assertEqual(self.names(), set())

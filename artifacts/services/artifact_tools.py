@@ -6,7 +6,7 @@ from asgiref.sync import sync_to_async
 from django.db import transaction
 from pydantic import BaseModel, Field, model_validator
 
-from artifacts.constants import CHANGE, MAKE, USE_SKILL, ArtifactKind
+from artifacts.constants import CHANGE, MAKE, SAVED, USE_SKILL, ArtifactKind
 from artifacts.domain.edits import Edit, EditError, apply_edits
 from artifacts.domain.kinds import KINDS
 from artifacts.models import Artifact
@@ -23,12 +23,19 @@ from core.services.tool_loop.tool import Tool, ToolError, ToolTurn
 from skills.services.library import get_skill, list_skills
 
 _MADE = "Made as artifact {id}. "
+_NEXT_VERSION = (
+    "Saved as version {version} of the same thing, now artifact {id}. It stands in place "
+    "of the one before. "
+)
 _SEEN_IN_REPLY = "The user sees it. "
 _SEEN = "The user sees it, with a button to download it. "
-_UNCONFIRMED = (
-    "Nobody has confirmed yet that it works, so do not say that it was checked. "
+_UNCONFIRMED = "Nobody has confirmed yet that it works. "
+_IN_THE_REPLY = (
+    "In your reply, call it by its title, because the user sees no number. They have it in "
+    "front of them, so leave it to them how it turned out: say neither that it fits or "
+    "works, nor that you have not opened or checked it. Do not link to it or repeat its "
+    "content."
 )
-_NO_COPY = "Do not link to it or repeat its content."
 _FAILED = (
     "Artifact {id} was saved, but it failed in the user's browser: {error}\n"
     "Put it right with change, or with make and replaces {id}."
@@ -149,6 +156,7 @@ def _find(artifact_id: int, host: ArtifactHost) -> Artifact:
 
 async def _show(artifact: Artifact, turn: ToolTurn) -> str:
     """Send a new version to the browser and tell the model what became of it."""
+    turn.kept[SAVED] = artifact.id
     with expect_report(artifact.id) as wait_for_report:
         await send_artifact(artifact, turn.host, turn.send)
         will_report = turn.is_watched and KINDS[artifact.kind].is_run
@@ -159,7 +167,9 @@ async def _show(artifact: Artifact, turn: ToolTurn) -> str:
         outcome = _SEEN_IN_REPLY if artifact.kind == ArtifactKind.VISUAL else _SEEN
     else:
         outcome = _UNCONFIRMED
-    return _MADE.format(id=artifact.id) + outcome + _NO_COPY
+    saved = _MADE if artifact.version == 1 else _NEXT_VERSION
+    saved = saved.format(id=artifact.id, version=artifact.version)
+    return saved + outcome + _IN_THE_REPLY
 
 
 ARTIFACT_TOOLS = (

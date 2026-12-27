@@ -16,12 +16,12 @@
 
 The model reads the docstring, those of nested models and the field descriptions, so
 write them for it. Its schema requires every field: an optional one is ``X | None``.
-A field with ``exclude=True`` is large and saved elsewhere, so the browser and the
-history get the call without it.
+A field with ``exclude=True`` is large and saved elsewhere, so the call is shown and kept
+without it.
 '''
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -50,6 +50,8 @@ class ToolTurn:
     send: Callable[[dict[str, Any]], Awaitable[None]]  # one event, to the browser
     position: int  # characters of the reply before this call
     is_watched: bool  # someone has the chat open
+    # What the tool wants kept in the call's result, beside what the model reads.
+    kept: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

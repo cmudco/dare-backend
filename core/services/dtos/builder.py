@@ -26,6 +26,7 @@ ARTIFACT_MIN_MAX_TOKENS = 16000
 _NEEDS_TOOLS = {
     "artifacts_enabled": False,
     "skill": None,
+    "make_menu": False,
     "mcp_server_ids": [],
 }
 
@@ -149,13 +150,14 @@ class LLMQueryRequestBuilder:
 
         skill = message_data.get("skill")
         makes_artifacts = bool(message_data.get("artifacts_enabled") or skill)
+        make_menu = bool(message_data.get("make_menu")) and not makes_artifacts
 
         # The tool loop is shared with DARE chat, so gate defensively at the
         # boundary: Socratic Bots is a retrieval-only surface — no artifacts,
         # no MCP, whatever the payload claims.
         room_needed = 0
         if is_socratic_bots:
-            skill, makes_artifacts = None, False
+            skill, makes_artifacts, make_menu = None, False, False
             room_needed = SOCRATIC_MIN_MAX_TOKENS
         elif makes_artifacts:
             room_needed = ARTIFACT_MIN_MAX_TOKENS
@@ -185,6 +187,7 @@ class LLMQueryRequestBuilder:
             ),
             structured_spec=message_data.get("structured_spec"),
             skill=skill,
+            make_menu=make_menu,
         )
 
         # Build media config

@@ -12,8 +12,16 @@ LIBRARY = Path(__file__).resolve().parents[1] / "library"
 
 _NOTE = """\
 You can make things with skills. Before making something, call use_skill with \
-its name. Skills:
+its name. Call numbers from memory approximate and made-up ones examples, in the thing \
+and in your reply. Skills:
 {skills}"""
+
+MAKE_MENU_NOTE = (
+    "DARE can make visuals, pages, slides (PowerPoint) and documents (Word), but only "
+    "when the user picks one in the Make menu of the message box: when they ask for one, "
+    "tell them so, and do not say that it cannot be done or write its code in your reply, "
+    "unless the code itself is what they want."
+)
 
 
 def list_skills(folder: Path = LIBRARY) -> tuple[Skill, ...]:

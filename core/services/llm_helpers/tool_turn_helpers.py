@@ -12,7 +12,8 @@ them translated at the provider edge by
 import json
 import logging
 from copy import deepcopy
-from typing import Any, Dict, List, Sequence
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from conversations.constants import (
     OPEN_TOOL_CALLS,
@@ -22,6 +23,8 @@ from conversations.constants import (
     ToolCallStatus,
 )
 from core.services.dtos.tool_dto import ToolCallRequest, ToolCallResult
+
+from .things_made import saved_version
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +119,10 @@ def build_tool_budget_spent_turn() -> Dict[str, Any]:
 
 
 def build_history_tool_turns(
-    message_id: Any, tool_call_rows: List[Any], web_quotes: str = ""
+    message_id: Any,
+    tool_call_rows: List[Any],
+    web_quotes: str = "",
+    sources: Mapping[Optional[int], str] = MappingProxyType({}),
 ) -> List[Dict[str, Any]]:
     """Reconstruct structured tool turns from persisted ``MessageToolCall`` rows.
 
@@ -130,6 +136,7 @@ def build_history_tool_turns(
         message_id: Id of the owning message (used to synthesize missing
             call ids deterministically).
         tool_call_rows: MessageToolCall rows in created order.
+        sources: What the calls that made something wrote, by the version they saved.
 
     Returns:
         Flat list of message dicts in internal (OpenAI) format.
@@ -147,10 +154,14 @@ def build_history_tool_turns(
             call_id = row.tool_call_id or synthesize_tool_call_id(
                 message_id, round_index, position
             )
+            arguments = row.arguments
+            source = sources.get(saved_version(row))
+            if source is not None:
+                arguments = {**arguments, "source": source}
             arguments = (
-                json.dumps(row.arguments)
-                if isinstance(row.arguments, (dict, list))
-                else str(row.arguments or "{}")
+                json.dumps(arguments, ensure_ascii=False)
+                if isinstance(arguments, (dict, list))
+                else str(arguments or "{}")
             )
             requests.append(
                 ToolCallRequest(id=call_id, name=row.tool_name, arguments=arguments)

@@ -96,6 +96,11 @@ class ToolApprovalDecision(models.TextChoices):
     SKIP = "skip", "Skip"
 
 
+# Around what DARE tells the model in the history. A model that writes a note of its own
+# copies ours, so the reader never gets to see one.
+DARE_NOTE_START = "<dare-note>"
+DARE_NOTE_END = "</dare-note>"
+
 # Longer tool results are searched in later turns instead of being replayed.
 TOOL_RESULT_HISTORY_MAX_CHARS = 2000
 SEARCH_TOOL_RESULTS = "search_tool_results"
