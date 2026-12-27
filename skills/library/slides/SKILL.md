@@ -19,12 +19,12 @@ Content
 
 Layout
 - Margins 0.6 in. At least 0.3 in between blocks. Titles 28 to 34pt, body 16 to 20pt, small print 12pt at least. Left align text, center only big numbers.
-- Work out every x, y, w, h so nothing overlaps or leaves the slide; text boxes need room for their longest line (about 0.011 in per point of size per character).
+- Work out every x, y, w, h so nothing overlaps or leaves the slide; titles and headings in cards get room for two lines; text boxes need room for their longest line (about 0.011 in per point of size per character).
 - No accent line under titles and no colored bar at the slide edge.
 
 PptxGenJS traps
 - Colors are 6 hex digits without #. Never 8 digits; use transparency: 0-100. Make a fresh options object for every call, the library changes them.
 - Lists: bullet: true per item, breakLine: true on all but the last. margin: 0 when text must line up with a shape. Use charSpacing, not letterSpacing. rectRadius works only on roundRect. No gradients.
-- Charts are bare by default: set chartColors, showValue, dataLabelPosition, dataLabelFormatCode, catAxisLabelFontSize, valGridLine: {style:'none'}, showLegend only for two or more series. On stacked bars dataLabelPosition is ctr, inEnd or inBase, never outEnd.
+- Charts are bare by default: set chartColors, showValue, dataLabelPosition, dataLabelFormatCode, catAxisLabelFontSize, valGridLine: {style:'none'}, showLegend only for two or more series. On stacked bars (barGrouping: 'stacked') dataLabelPosition is ctr, inEnd or inBase, never outEnd. Horizontal bars with negative values need catAxisLabelPos: 'low' and valAxisMinVal and valAxisMaxVal 40% beyond the data, or names and numbers print over the bars.
 
 Hand it over with make: kind 'slides', a short title, and the body of build as source. To replace an earlier one, pass its id as replaces; for a small edit, call change instead.
