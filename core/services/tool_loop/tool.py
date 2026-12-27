@@ -46,7 +46,6 @@ class ToolError(Exception):
 class ToolTurn:
     """What a running tool may know about the turn that called it."""
 
-    user: Any
     host: ArtifactHost
     send: Callable[[dict[str, Any]], Awaitable[None]]  # one event, to the browser
     position: int  # characters of the reply before this call

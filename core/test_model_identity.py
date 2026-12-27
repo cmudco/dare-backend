@@ -183,6 +183,35 @@ class GatewayWebSearchTests(SimpleTestCase):
                 self.assertEqual(gateway_web_search(model), route)
 
 
+class OutputLimitTests(SimpleTestCase):
+    def test_a_gateway_model_that_writes_little_says_so(self):
+        for name, limit in (
+            ("gpt-3.5-turbo-0125", 4096),
+            ("azure/gpt-35-turbo", 4096),
+            ("gpt-4-turbo", 4096),
+            ("gpt-4", 4096),
+            ("azure/gpt-4-32k", 4096),
+            ("gpt-4-1106-preview", 4096),
+            ("wine-gpt-4-1", None),
+            ("gpt-4-1-mini", None),
+            ("bedrock/us.anthropic.claude-3-5-sonnet-20240620-v1:0", 4096),
+            ("bedrock/us.amazon.nova-lite-v1:0", 10000),
+            ("bedrock/us.meta.llama3-3-70b-instruct-v1:0", 4096),
+            ("bedrock/qwen.qwen3-32b-v1:0", 8000),
+            ("gpt-4.1", None),
+            ("gpt-4o-mini", None),
+            ("us.anthropic.claude-3-7-sonnet-20250219-v1:0", None),
+            ("amazon.nova-2-lite-v1:0", None),
+            ("groq/llama-3.3-70b-versatile", None),
+            ("gpt-6.1-sol", None),
+        ):
+            with self.subTest(name=name):
+                handle = LLMDescriptor.from_litellm(
+                    litellm_key=None, model_name=name, provider="custom"
+                ).to_dispatch_handle()
+                self.assertEqual(handle.max_output_tokens, limit)
+
+
 class SupportsToolsTests(SimpleTestCase):
     WITHOUT = (
         "bedrock/us.deepseek.r1-v1:0",

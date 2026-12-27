@@ -1,6 +1,5 @@
 from rest_framework import serializers
 
-from artifacts.domain.kinds import KINDS
 from artifacts.models import Artifact
 
 
@@ -8,10 +7,9 @@ class ArtifactSerializer(serializers.ModelSerializer):
     """One version of an artifact, the same in REST, socket events and workflow
     results.
 
-    ``content`` is null for a PDF, which is large, and for the older versions in a chat.
-    The detail view of a chat has it: ``context={"complete": True}``. Workflows have no
-    such view, so their older versions keep it, and a PDF comes from
-    ``/api/artifacts/<id>/download/``.
+    ``content`` is null unless the version ``is_sent_whole``. The detail view of a chat
+    has it: ``context={"complete": True}``. A workflow has no such view: its PDFs come
+    from ``/api/artifacts/<id>/download/``.
     """
 
     conversation_id = serializers.CharField(
@@ -37,16 +35,18 @@ class ArtifactSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_content(self, artifact: Artifact) -> str | None:
-        if self.context.get("complete"):
-            return artifact.content
-        older_in_chat = artifact.conversation_id and not artifact.is_newest
-        sent_along = KINDS[artifact.kind].in_lists and not older_in_chat
-        return artifact.content if sent_along else None
+        is_whole = self.context.get("complete") or artifact.is_sent_whole
+        return artifact.content if is_whole else None
 
 
-class SnippetArtifactRequestSerializer(serializers.Serializer):
+class ArtifactContentRequestSerializer(serializers.Serializer):
+    """The source as its owner corrected it by hand."""
+
+    content = serializers.CharField(max_length=200_000, trim_whitespace=False)
+
+
+class SnippetArtifactRequestSerializer(ArtifactContentRequestSerializer):
     """Open a code block from an assistant message as an editable artifact."""
 
     message_id = serializers.IntegerField()
     language = serializers.CharField(max_length=40, allow_blank=True)
-    content = serializers.CharField(max_length=200_000, trim_whitespace=False)

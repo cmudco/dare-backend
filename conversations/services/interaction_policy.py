@@ -92,7 +92,9 @@ NEXT_STEP_BUTTON_NOTE = (
 MANUAL_STEP_NOTE = (
     "[Automatic note, not from the user] The user guides this chat one step at a "
     "time, so no further tool calls will run in this reply. Answer from the "
-    "results above and say plainly what is not done yet."
+    "results above and say plainly what is not done yet. A result that tells you to put "
+    "something right has to wait too: say what failed and make the repair the next "
+    "step, because the user has to ask for it."
 )
 
 

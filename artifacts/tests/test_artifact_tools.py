@@ -81,7 +81,6 @@ class ArtifactToolTests(TransactionTestCase):
                 deliver_report(event["id"], reports[0])
 
         turn = ToolTurn(
-            user=self.user,
             host=host or self.chat,
             send=send,
             position=position,

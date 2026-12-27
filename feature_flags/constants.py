@@ -36,7 +36,7 @@ DEFAULT_FLAG_DEFINITIONS = [
     },
     {
         "key": ENABLE_ARTIFACTS,
-        "description": "Long-form document/artifacts generation with sidecar UI.",
+        "description": "Let models make visuals, pages, slides and documents.",
         "default_enabled": False,
     },
     {

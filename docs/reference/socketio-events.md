@@ -95,7 +95,8 @@ Regenerate an AI response for a specific message.
 
 **Callback response:** `{ success: boolean, error?: string }`
 
-Send the `skill` of the user message that is answered again; the server does not look it up.
+Send the `skill` of the user message that is answered again; the server does not look it up. One that
+no longer exists is left out, here and in `edit_message`.
 
 #### `artifact_report`
 

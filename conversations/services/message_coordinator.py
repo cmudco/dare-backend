@@ -24,7 +24,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from redis.exceptions import RedisError
 
-from artifacts.models import Artifact
+from artifacts.services.artifact_service import detach_artifacts
 from assessments.services.lock import gate_turn
 from billing.constants import LITELLM_SPEND_LIMIT_REACHED
 from billing.exceptions import BotModelUnavailable, PaymentRequiredError
@@ -729,7 +729,7 @@ class MessageCoordinator:
         Snippet.active_objects.filter(message=ai_message).delete()
         WebSearchSource.active_objects.filter(message=ai_message).delete()
         MessageToolCall.objects.filter(message=ai_message).delete()
-        Artifact.active_objects.filter(message=ai_message).update(message=None)
+        detach_artifacts(ai_message)
         # Capture the pre-regeneration text NOW: the placeholder sender blanks
         # ai_message.message in memory right after this, so waiting until
         # finalization (the old behavior) captured an empty string.

@@ -417,7 +417,6 @@ class ToolExecutionService:
     ) -> Tuple[Dict, str, bool]:
         chat = ctx.artifact_host.conversation
         turn = ToolTurn(
-            user=ctx.user,
             host=ctx.artifact_host,
             send=ctx.send_callback,
             position=ctx.position,

@@ -1,6 +1,5 @@
 """Long Socratic interviews retain early answers in both prompt modes."""
 
-from types import SimpleNamespace
 from unittest import mock
 
 from asgiref.sync import async_to_sync
@@ -9,7 +8,7 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from rest_framework.test import APIClient
 
 from conversations.constants import SenderType
-from conversations.models import Conversation, Message
+from conversations.models import LLM, Conversation, Message
 from conversations.services.message_validation_service import MessageValidationService
 from core.services.dtos.builder import LLMQueryRequestBuilder
 from core.services.learning_progress_service import LearningProgressService
@@ -28,7 +27,7 @@ def request_for(
         message="Continue the interview",
         conversation=conversation,
         user=conversation.user if conversation else None,
-        llm=SimpleNamespace(provider="gemini", supports_tools=True),
+        llm=LLM(provider="gemini"),
         platform=platform,
         message_data=MessageValidationService.validate_and_parse(
             {"message": "Continue the interview", **payload}

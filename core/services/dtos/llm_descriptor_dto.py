@@ -63,6 +63,7 @@ class LLMDescriptor:
     is_reasoning: bool = False
     is_active: bool = True
     supports_tools: bool = True
+    max_output_tokens: Optional[int] = None
     supports_temperature: bool = True
     supports_effort: bool = False
     supports_adaptive_thinking: bool = False
@@ -84,6 +85,7 @@ class LLMDescriptor:
             is_reasoning=bool(getattr(llm, "is_reasoning", False)),
             is_active=bool(getattr(llm, "is_active", True)),
             supports_tools=bool(getattr(llm, "supports_tools", True)),
+            max_output_tokens=getattr(llm, "max_output_tokens", None),
             supports_temperature=bool(getattr(llm, "supports_temperature", True)),
             supports_effort=bool(getattr(llm, "supports_effort", False)),
             supports_adaptive_thinking=bool(
@@ -138,6 +140,7 @@ class LLMDescriptor:
             provider=provider or "custom",
             is_reasoning=is_reasoning,
             supports_tools=supports_tools(model_name),
+            max_output_tokens=family.max_output_tokens if family else None,
             supports_temperature=family_supports_temperature(family, is_reasoning),
             supports_effort=bool(family and family.supports_effort),
             supports_adaptive_thinking=bool(
@@ -198,6 +201,7 @@ class LLMDescriptor:
             is_reasoning=self.is_reasoning,
             is_active=self.is_active,
             supports_tools=self.supports_tools,
+            max_output_tokens=self.max_output_tokens,
             supports_temperature=self.supports_temperature,
             supports_effort=self.supports_effort,
             supports_adaptive_thinking=self.supports_adaptive_thinking,

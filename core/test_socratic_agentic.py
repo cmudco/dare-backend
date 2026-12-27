@@ -9,6 +9,7 @@ from django.test import SimpleTestCase, TransactionTestCase
 
 from artifacts.constants import ARTIFACT_TOOL_NAMES
 from conversations.constants import RagMode
+from conversations.models import LLM
 from core.services.dtos.builder import LLMQueryRequestBuilder
 from core.services.dtos.context_dto import ContextConfig
 from core.services.dtos.generation_dto import GenerationConfig
@@ -24,7 +25,7 @@ from users.constants import AuthSourceChoice
 
 
 def _llm(provider="openai"):
-    return SimpleNamespace(provider=provider, supports_tools=provider != "llama")
+    return LLM(provider=provider, supports_tools=provider != "llama")
 
 
 class SocraticBuilderGatingTests(SimpleTestCase):

@@ -3,6 +3,7 @@ from typing import Any
 from django.db import models
 
 from artifacts.constants import ArtifactKind
+from artifacts.domain.kinds import KINDS
 from common.managers import ActiveObjectsManager
 from common.models import BaseModel
 from conversations.models import Conversation, Message
@@ -134,10 +135,13 @@ class Artifact(BaseModel):
 
     active_objects = ActiveObjectsManager()
 
-    # The message, the position and the tool belong to the turn that made a version.
+    # Not the tool: an edit by hand stands where the edited version stood, but no tool
+    # made it.
     KEPT_BY_NEW_VERSIONS = (
         "conversation",
         "workflow_run_step",
+        "message",
+        "position",
         "group",
         "kind",
         "title",
@@ -176,14 +180,25 @@ class Artifact(BaseModel):
     def is_newest(self) -> bool:
         return self.group.latest_version_id == self.id
 
+    @property
+    def is_sent_whole(self) -> bool:
+        """Whether lists and events carry the content.
+
+        Never that of a PDF, which is large, and in a chat only that of the newest
+        version. A workflow has no view for a single version, so it sends all.
+        """
+        is_older_in_chat = self.conversation_id is not None and not self.is_newest
+        return KINDS[self.kind].in_lists and not is_older_in_chat
+
     def create_new_version(self, **changes: Any) -> "Artifact":
-        """Save the version after this one: a copy of it with ``changes``.
+        """Save the group's next version: a copy of this one with ``changes``.
 
         To number versions safely, go through ``create_artifact_version``.
         """
         kept = {name: getattr(self, name) for name in self.KEPT_BY_NEW_VERSIONS}
+        highest = self.group.versions.aggregate(models.Max("version"))["version__max"]
         artifact = Artifact.active_objects.create(
-            **{**kept, **changes}, version=self.version + 1
+            **{**kept, **changes}, version=highest + 1
         )
         self.group.latest_version = artifact
         self.group.save(update_fields=["latest_version", "updated_at"])

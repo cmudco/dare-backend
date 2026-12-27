@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 
 from artifacts.api.content_negotiation import ArtifactDownloadContentNegotiation
 from artifacts.api.serializers import (
+    ArtifactContentRequestSerializer,
     ArtifactSerializer,
     SnippetArtifactRequestSerializer,
 )
@@ -21,8 +22,10 @@ from artifacts.constants import ArtifactKind
 from artifacts.domain.kinds import KINDS, file_name
 from artifacts.models import Artifact
 from artifacts.services.artifact_service import (
-    create_artifact_version_sync,
+    edit_by_hand,
     open_snippet_artifact,
+    visible_artifacts,
+    with_listed_content,
 )
 from artifacts.services.pdf_generator import (
     generate_docx_pdf_bytes,
@@ -38,21 +41,23 @@ logger = logging.getLogger(__name__)
 class ConversationArtifactsMixin:
     """A chat's artifacts, under ``/api/conversations/<id>/artifacts/``.
 
-    The view set it is mixed into finds the chat (``get_object``) and decides who
-    may open it.
+    The view set it is mixed into finds the chat and decides who may read it
+    (``get_readable_conversation``) or change it (``get_object``).
     """
 
     @action(detail=True, methods=["get"], url_path="artifacts")
     def list_artifacts(self, request, conversation_id=None):
-        """List every version of a conversation's artifacts, newest first."""
-        artifacts = self.get_object().artifacts.select_related("group")
-        return Response(ArtifactSerializer(artifacts, many=True).data)
+        """List the versions of what was made in a chat, newest first."""
+        versions = with_listed_content(
+            visible_artifacts(self.get_readable_conversation(), request.user)
+        )
+        return Response(ArtifactSerializer(versions, many=True).data)
 
     @list_artifacts.mapping.post
     def create_snippet_artifact(self, request, conversation_id=None):
         """Open a message code block as an artifact (idempotent per block)."""
         conversation = self.get_object()
-        if conversation.user_id != request.user.id:
+        if conversation.user != request.user:
             raise NotFound()
 
         payload = SnippetArtifactRequestSerializer(data=request.data)
@@ -72,34 +77,15 @@ class ConversationArtifactsMixin:
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
 
-    @action(detail=True, methods=["get"], url_path="artifacts/(?P<artifact_id>[^/.]+)")
+    @action(detail=True, methods=["get"], url_path=r"artifacts/(?P<artifact_id>\d+)")
     def artifact_detail(self, request, conversation_id=None, artifact_id=None):
         """One version of an artifact, always with its content."""
         artifact = get_object_or_404(
-            Artifact.active_objects, id=artifact_id, conversation=self.get_object()
+            visible_artifacts(self.get_readable_conversation(), request.user),
+            id=artifact_id,
         )
         serializer = ArtifactSerializer(artifact, context={"complete": True})
         return Response(serializer.data)
-
-    @action(
-        detail=True,
-        methods=["get"],
-        url_path="artifacts/(?P<artifact_id>[^/.]+)/download",
-        content_negotiation_class=ArtifactDownloadContentNegotiation,
-    )
-    def artifact_download(self, request, conversation_id=None, artifact_id=None):
-        """Download a generated file for a specific artifact."""
-        conversation = self.get_object()
-
-        artifact = Artifact._base_manager.filter(
-            id=artifact_id, conversation=conversation
-        ).first()
-        if not artifact or not artifact.is_active or artifact.is_deleted:
-            return Response(
-                {"error": "Artifact not found"}, status=status.HTTP_404_NOT_FOUND
-            )
-
-        return _download_response(request, artifact)
 
 
 def _artifacts_within_assessment(queryset, user):
@@ -126,12 +112,9 @@ class ArtifactContentView(APIView):
         Returns the newly created artifact version.
         """
 
-        new_content = request.data.get("content")
-        if new_content is None:
-            return Response(
-                {"error": "Content field is required"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        payload = ArtifactContentRequestSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        new_content = payload.validated_data["content"]
 
         # Get artifact
         artifact = get_object_or_404(
@@ -147,9 +130,7 @@ class ArtifactContentView(APIView):
             )
 
         # A browser may send Windows line endings, which no edit by a model would match.
-        new_artifact = create_artifact_version_sync(
-            artifact, content=new_content.replace("\r\n", "\n")
-        )
+        new_artifact = edit_by_hand(artifact, new_content.replace("\r\n", "\n"))
 
         logger.info(
             f"Artifact {artifact_id} content updated via manual edit, "

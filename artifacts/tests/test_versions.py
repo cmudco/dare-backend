@@ -9,6 +9,7 @@ from artifacts.models import Artifact
 from artifacts.services.artifact_service import (
     create_artifact_sync,
     create_artifact_version_sync,
+    detach_artifacts,
 )
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
@@ -45,17 +46,35 @@ class NewVersionTests(TestCase):
         self.assertEqual((third.kind, third.language), ("code", "python"))
         self.assertEqual(third.metadata, {"source_hash": "1"})
         self.assertEqual(third.conversation, first.conversation)
-        self.assertEqual((third.message, third.position), (None, None))
+        self.assertEqual((third.message, third.position), (first.message, 40))
         self.assertEqual(third.source_tool, "")
         self.assertEqual(third.group.latest_version, third)
 
-    def test_a_deleted_version_is_left_out_and_its_number_free_again(self):
+    def test_an_answer_written_anew_starts_from_what_came_before_it(self):
         first = make_artifact()
-        create_artifact_version_sync(first, content="Vernal Fall").soft_delete()
+        again = Message.active_objects.create(
+            conversation=first.conversation,
+            sender_type=SenderType.AI_ASSISTANT,
+            message="",
+        )
+        second = create_artifact_version_sync(first, content="Mist 2", message=again)
 
-        second = create_artifact_version_sync(first, title="Falls")
+        detach_artifacts(again)
 
-        self.assertEqual((second.version, second.content), (2, "Mist"))
+        second.refresh_from_db()
+        self.assertIsNone(second.message)
+        third = create_artifact_version_sync(second, title="Falls", message=again)
+        self.assertEqual((third.version, third.content), (3, "Mist"))
+        self.assertEqual(third.group.latest_version, third)
+
+    def test_a_thing_without_any_reply_left_keeps_its_newest_version(self):
+        first = make_artifact()
+        create_artifact_version_sync(first, content="Vernal Fall")
+
+        detach_artifacts(first.message)
+
+        third = create_artifact_version_sync(first, title="Falls")
+        self.assertEqual((third.version, third.content), (3, "Vernal Fall"))
 
 
 class VersionsAtOnceTests(TransactionTestCase):

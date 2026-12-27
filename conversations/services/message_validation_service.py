@@ -25,7 +25,10 @@ class MessageValidationService:
 
     @classmethod
     def validate_and_parse(
-        cls, data: Dict[str, Any], default_message: Optional[str] = None
+        cls,
+        data: Dict[str, Any],
+        default_message: Optional[str] = None,
+        is_new: bool = True,
     ) -> Dict[str, Any]:
         """
         Validate and extract message data from WebSocket payload.
@@ -33,6 +36,7 @@ class MessageValidationService:
         Args:
             data: Raw message data from WebSocket
             default_message: Default message text if not provided
+            is_new: False when a saved question is answered again
 
         Returns:
             Dictionary with validated and typed message data
@@ -86,7 +90,7 @@ class MessageValidationService:
             "audio_transcription_enabled": data.get("audio_transcription_enabled"),
             "audio_transcription_settings": data.get("audio_transcription_settings"),
             "artifacts_enabled": data.get("artifacts_enabled", False),
-            "skill": cls._get_skill(data),
+            "skill": cls._get_skill(data, is_new),
             # Vision support (base64 encoded images)
             "images": cls._get_list(data, "images"),
             # Socratic learning features
@@ -134,12 +138,15 @@ class MessageValidationService:
         return value if isinstance(value, list) else []
 
     @staticmethod
-    def _get_skill(data: Dict[str, Any]) -> Optional[str]:
-        """The skill picked for this message; the turn is refused for an unknown one."""
+    def _get_skill(data: Dict[str, Any], is_new: bool) -> Optional[str]:
+        """The skill picked for this message. An unknown one refuses a new message; a
+        saved question may outlive its skill, and is then answered without."""
         name = data.get("skill")
-        if name is not None and not has_skill(name):
+        if name is None or has_skill(name):
+            return name
+        if is_new:
             raise ValueError(f"Unknown skill: {name}")
-        return name
+        return None
 
     @classmethod
     def _get_rag_mode(cls, data: Dict[str, Any]) -> str:

@@ -14,7 +14,10 @@ from django.test import SimpleTestCase, TransactionTestCase
 from agents.models import Agent
 from artifacts.constants import ARTIFACT_TOOL_NAMES
 from artifacts.models import Artifact
-from artifacts.services.artifact_service import create_artifact_sync
+from artifacts.services.artifact_service import (
+    create_artifact_sync,
+    create_artifact_version_sync,
+)
 from conversations.api.serializers import MessageSerializer
 from conversations.constants import ErrorMessage, RagMode, SenderType, ToolCallStatus
 from conversations.models import LLM, Conversation, Message, MessageToolCall
@@ -31,6 +34,7 @@ from conversations.services.tool_loop_service import (
     ToolLoopService,
 )
 from core.services.dtos import (
+    LLMDescriptor,
     LLMQueryRequestBuilder,
     LLMStreamEvent,
     StreamEventKind,
@@ -272,6 +276,26 @@ class CoordinatorTests(TransactionTestCase):
                 self.assertEqual(request.can_make_artifacts(), is_on)
                 self.assertEqual(request.generation.skill, "page" if is_on else None)
 
+    def test_a_change_made_anew_is_not_applied_twice(self):
+        made = create_artifact_sync(
+            conversation=self.chat,
+            message=Message.active_objects.create(
+                conversation=self.chat, sender_type=SenderType.AI_ASSISTANT, message=""
+            ),
+            title="Parks",
+            content="1",
+            kind="visual",
+            source_tool="make",
+        )
+        create_artifact_version_sync(made, content="1 + 1", message=self.reply)
+
+        async_to_sync(self.coordinator._clear_regeneration_run_state)(
+            self.reply, LLMDescriptor.from_llm(self.llm)
+        )
+
+        made.group.refresh_from_db()
+        self.assertEqual(made.group.latest_version, made)
+
     def test_a_thing_made_without_a_word_is_no_failure(self):
         create_artifact_sync(
             conversation=self.chat,
@@ -295,12 +319,12 @@ class CoordinatorTests(TransactionTestCase):
 
 
 class SwitchTests(SimpleTestCase):
-    def request(self, supports_tools=True, **payload):
+    def request(self, supports_tools=True, max_output_tokens=None, **payload):
         return LLMQueryRequestBuilder.from_message_data(
             message="Which parks grew?",
             user=SimpleNamespace(id=1),
             message_data=payload,
-            llm=SimpleNamespace(supports_tools=supports_tools),
+            llm=LLM(supports_tools=supports_tools, max_output_tokens=max_output_tokens),
             held_tools=("web_search",),
         )
 
@@ -318,6 +342,20 @@ class SwitchTests(SimpleTestCase):
 
     def test_nothing_else_does(self):
         self.assertEqual(self.names(), set())
+
+    def test_a_reply_never_gets_more_room_than_the_model_can_write(self):
+        for limit, asked, makes, room in (
+            (4096, 2048, True, 4096),
+            (4096, 2048, False, 2048),
+            (4096, 8000, False, 4096),
+            (32768, 2048, True, 16000),
+            (None, 20000, True, 20000),
+        ):
+            with self.subTest(limit=limit, asked=asked, makes=makes):
+                request = self.request(
+                    max_output_tokens=limit, max_tokens=asked, artifacts_enabled=makes
+                )
+                self.assertEqual(request.generation.max_tokens, room)
 
     def test_a_model_without_tools_gets_a_plain_chat(self):
         request = self.request(
@@ -344,6 +382,37 @@ class SwitchTests(SimpleTestCase):
         for name in ("poster", "", {"name": "page"}):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 parse({"skill": name})
+
+
+class GoneSkillTests(SimpleTestCase):
+    """A skill can leave the library while the questions that used it stay."""
+
+    def send(self, event, skill):
+        """The answer to the browser, and the skill that the turn runs with."""
+        coordinator = AsyncMock()
+        namespace = ChatNamespace()
+        user = SimpleNamespace(email="ranger@example.test")
+        namespace.sessions = {"tab": {"user": user, "subscriptions": {"chat"}}}
+        namespace.coordinators = {"tab_chat": coordinator}
+        answer = async_to_sync(getattr(namespace, event))(
+            "tab", {"conversationId": "chat", "message": "Draw it", "skill": skill}
+        )
+        turns = [call.kwargs["message_data"] for call in coordinator.method_calls]
+        return answer, [turn["skill"] for turn in turns]
+
+    def test_a_saved_question_is_answered_again_without_it(self):
+        for event in ("on_edit_message", "on_regenerate_response"):
+            for skill, kept in (("visual", "visual"), ("poster", None)):
+                with self.subTest(event=event, skill=skill):
+                    self.assertEqual(
+                        self.send(event, skill), ({"success": True}, [kept])
+                    )
+
+    def test_a_new_message_with_it_is_refused(self):
+        self.assertEqual(
+            self.send("on_send_message", "poster"),
+            ({"error": "Unknown skill: poster"}, []),
+        )
 
 
 class MigrationTestCase(TransactionTestCase):
@@ -437,6 +506,62 @@ class LlamaWithoutToolsTests(MigrationTestCase):
         llama.supports_tools = False
         llama.full_clean()
         llama.save()
+
+
+class CopiedChatTests(TransactionTestCase):
+    def setUp(self):
+        self.ann, self.bob = (
+            User.objects.create_user(email=f"{name}@example.test", password="x")
+            for name in ("ann", "bob")
+        )
+        self.chat = Conversation.active_objects.create(user=self.ann, title="Parks")
+        self.first, self.second, self.deleted = (
+            Message.active_objects.create(
+                conversation=self.chat,
+                sender_type=SenderType.AI_ASSISTANT,
+                message=text,
+            )
+            for text in ("Drawn.", "Changed.", "Gone.")
+        )
+        self.made = self.make("Visits", self.first, position=6)
+
+    def make(self, title, reply, **fields):
+        return create_artifact_sync(
+            conversation=self.chat,
+            message=reply,
+            title=title,
+            content=title,
+            kind="visual",
+            source_tool="make",
+            **fields,
+        )
+
+    def test_a_copy_has_what_each_reply_made_last(self):
+        create_artifact_version_sync(self.made, content="By hand")
+        create_artifact_version_sync(
+            self.made, content="Later", message=self.second, position=8
+        )
+        self.make("Draft", None)
+        self.make("Page", self.deleted)
+        self.deleted.soft_delete()
+
+        for owner in (self.ann, self.bob):
+            with self.subTest(owner=owner.email):
+                copy = self.chat.clone(user=owner)
+
+                versions = copy.artifacts.order_by("version")
+                first, second = copy.messages.order_by("id")
+                self.assertEqual(
+                    [
+                        (each.version, each.content, each.message, each.position)
+                        for each in versions
+                    ],
+                    [(1, "By hand", first, 6), (2, "Later", second, 8)],
+                )
+                [group] = {each.group for each in versions}
+                self.assertEqual(group.conversation, copy)
+                self.assertNotEqual(group, self.made.group)
+                self.assertEqual(group.latest_version, versions[1])
 
 
 class NewChatTests(TransactionTestCase):

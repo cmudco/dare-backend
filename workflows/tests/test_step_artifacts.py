@@ -12,7 +12,7 @@ from artifacts.models import Artifact, ArtifactGroup
 from artifacts.services.artifact_service import (create_artifact_sync,
                                                  create_artifact_version_sync)
 from conversations.constants import RagMode
-from conversations.models import Conversation, Message
+from conversations.models import LLM, Conversation, Message
 from conversations.services.tool_execution_service import (
     ToolExecutionContext, ToolExecutionService)
 from core.services.dtos.builder import (ARTIFACT_MIN_MAX_TOKENS,
@@ -168,6 +168,7 @@ class WorkflowArtifactBridgeTests(TestCase):
                         Artifact.active_objects.get(version=2),
                         kind=ArtifactKind.PAGE,
                         content="<h1>Memo</h1>",
+                        position=5,
                     )
                 outcome = async_to_sync(maybe_create_pdf_artifact)(
                     result,
@@ -185,7 +186,7 @@ class WorkflowArtifactBridgeTests(TestCase):
         artifact = Artifact.active_objects.get(id=outcome.artifact["artifact_id"])
         self.assertEqual(artifact.workflow_run_step_id, self.run_step.id)
         self.assertIsNone(artifact.conversation_id)
-        self.assertEqual(artifact.kind, ArtifactKind.PDF)
+        self.assertEqual((artifact.kind, artifact.position), (ArtifactKind.PDF, None))
         self.assertEqual(
             [(event["type"], event["version"], event["content"]) for event in sent],
             [("artifact_saved", version, None) for version in (1, 2, 4)],
@@ -239,7 +240,7 @@ class WorkflowBuilderArtifactsTests(SimpleTestCase):
         request = LLMQueryRequestBuilder.from_workflow_data(
             message="make a chart",
             user=SimpleNamespace(id=1),
-            llm=SimpleNamespace(supports_tools=True),
+            llm=LLM(),
             max_tokens=2048,
             rag_mode=RagMode.NAIVE,
             artifacts_enabled=True,
@@ -251,7 +252,7 @@ class WorkflowBuilderArtifactsTests(SimpleTestCase):
         request = LLMQueryRequestBuilder.from_workflow_data(
             message="plain step",
             user=SimpleNamespace(id=1),
-            llm=SimpleNamespace(supports_tools=True),
+            llm=LLM(),
             max_tokens=2048,
             rag_mode=RagMode.NAIVE,
         )
@@ -262,7 +263,7 @@ class WorkflowBuilderArtifactsTests(SimpleTestCase):
         request = LLMQueryRequestBuilder.from_workflow_data(
             message="make a chart",
             user=SimpleNamespace(id=1),
-            llm=SimpleNamespace(supports_tools=False),
+            llm=LLM(supports_tools=False),
             max_tokens=2048,
             embedding_ids=[4],
             rag_mode=RagMode.AGENTIC,

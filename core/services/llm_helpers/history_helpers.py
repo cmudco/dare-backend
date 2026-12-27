@@ -11,14 +11,15 @@ the token budget.
 """
 
 import logging
+from collections import defaultdict
 from typing import Any, Dict, List, Optional
 
 from channels.db import database_sync_to_async
 from django.db.models import Prefetch
 from django.db.models.functions import Left, Length
 
-from artifacts.domain.kinds import KINDS
 from artifacts.models import Artifact
+from artifacts.services.artifact_service import with_listed_content
 from conversations.constants import (
     MAX_TOOL_ROUNDS,
     TOOL_RESULT_HISTORY_MAX_CHARS,
@@ -40,6 +41,13 @@ logger = logging.getLogger(__name__)
 # How much of an artifact's source the model sees again: whole pages, so that it can
 # change them by their parts.
 MAX_ARTIFACT_CONTENT_IN_CONTEXT = 24_000
+# The same for all of them together. The newest thing always fits, and that is the one
+# being worked on.
+MAX_ARTIFACT_SOURCES_IN_CONTEXT = 60_000
+SOURCE_LEFT_OUT = (
+    "(Its source is left out here, because newer ones took the room. You cannot quote or "
+    "edit what it says, only make it anew.)"
+)
 
 # Assistant messages (counted from the newest) whose tool calls replay as
 # full structured turns; older ones compress to a one-line usage note.
@@ -98,8 +106,8 @@ def get_conversation_history(
     inside ``TOOL_HISTORY_MESSAGE_WINDOW``; outside it their text carries a
     compact "[used tools: ...]" suffix instead.
 
-    For assistant messages with artifacts, includes the LATEST VERSION of each
-    artifact group to enable intelligent inline edits using string replacement.
+    What a reply made follows its text, in its newest version, so that the model can
+    change it by its parts.
 
     Args:
         conversation: Conversation instance
@@ -124,7 +132,12 @@ def get_conversation_history(
                 ),
             ),
             "web_search_sources",
-            "artifacts__group__latest_version",
+            Prefetch(
+                "artifacts",
+                queryset=Artifact.active_objects.select_related("group").defer(
+                    "content"
+                ),
+            ),
         )
         .order_by("-created_at")
     )
@@ -162,8 +175,7 @@ def get_conversation_history(
             assistant_recency[msg.id] = rank
             rank += 1
 
-    # Track artifact groups to only include latest version once
-    included_artifact_groups = set()
+    things_made = _things_made(ordered)
 
     result: List[Dict[str, Any]] = []
     for msg in ordered:
@@ -231,13 +243,11 @@ def get_conversation_history(
         if not (replayed and has_stored_web_search_results(tool_calls)):
             content = _append_web_sources(msg, content)
 
-        content = _append_artifact_context(msg, content, included_artifact_groups)
+        if msg.id in things_made:
+            content = f"{content}\n\n{things_made[msg.id]}"
         result.append({"role": "assistant", "content": content})
 
-    logger.info(
-        f"[get_conversation_history] Returning {len(result)} turns, "
-        f"{len(included_artifact_groups)} artifact groups included"
-    )
+    logger.info("[get_conversation_history] Returning %d turns", len(result))
     return result
 
 
@@ -271,67 +281,41 @@ def _append_web_sources(msg: Message, content: str) -> str:
     return f"{content}\n\n{note}" if content else note
 
 
-def _append_artifact_context(
-    msg: Message, content: str, included_artifact_groups: set
-) -> str:
-    """Attach the latest version of each of the message's artifact groups."""
-    artifacts = msg.artifacts.filter(is_deleted=False)
-    for artifact in artifacts:
-        group = artifact.group
-        group_id = group.id
+def _things_made(messages: List[Message]) -> Dict[int, str]:
+    """What the model sees of the things each reply made, by the reply's id.
 
-        # Skip if we've already included the latest version from this group
-        if group_id in included_artifact_groups:
-            logger.debug(
-                f"[get_conversation_history] Skipping artifact #{artifact.id} "
-                f"(group {group_id} already included)"
-            )
-            continue
-        included_artifact_groups.add(group_id)
-
-        # Use the LATEST version from the group, not the version attached to this message
-        latest_artifact = group.latest_version
-        if not latest_artifact:
-            latest_artifact = artifact  # Fallback to current if no latest set
-
-        artifact_context = _format_artifact_for_history(latest_artifact)
-        content = f"{content}\n\n{artifact_context}"
-        logger.info(
-            f"[get_conversation_history] Including artifact #{latest_artifact.id} "
-            f"(kind={latest_artifact.kind}, v{latest_artifact.version}, group={group_id}) "
-            f"as LATEST version in message {msg.id}"
-        )
-    return content
-
-
-def _format_artifact_for_history(artifact: "Artifact") -> str:
-    """Format a single artifact for inclusion in conversation history.
-
-    Provides structured context that helps the LLM understand:
-    - Artifact identity (ID, title, group)
-    - Type and version for context
-    - Complete content for string-based modifications, unless it is a finished file
-
-    Args:
-        artifact: Artifact model instance
-
-    Returns:
-        Formatted string with artifact metadata and content
+    A thing stands once, in its newest version, under the first reply that made it. The
+    sources share one room, and the newest get it first.
     """
-    header = f"""[Artifact #{artifact.id}] {artifact.title}
-Type: {artifact.kind} | Version: v{artifact.version} | Group: {artifact.group_id}"""
-    if not KINDS[artifact.kind].in_lists:
-        return header
+    first_reply: Dict[Optional[int], int] = {}
+    for msg in messages:
+        for version in msg.artifacts.all():
+            first_reply.setdefault(version.group.latest_version_id, msg.id)
 
-    # Truncate very large artifacts to prevent context explosion
-    content_to_include = artifact.content
-    if len(content_to_include) > MAX_ARTIFACT_CONTENT_IN_CONTEXT:
-        content_to_include = (
-            content_to_include[:MAX_ARTIFACT_CONTENT_IN_CONTEXT]
-            + f"\n... [truncated, {len(artifact.content)} total chars]"
+    newest = Artifact.active_objects.filter(id__in=list(first_reply)).order_by("-id")
+    room = MAX_ARTIFACT_SOURCES_IN_CONTEXT
+    described: Dict[int, List[str]] = defaultdict(list)
+    for artifact in with_listed_content(newest):
+        text = (
+            f"[Artifact #{artifact.id}] {artifact.title}\n"
+            f"Type: {artifact.kind} | Version: v{artifact.version} | "
+            f"Group: {artifact.group_id}"
         )
+        if artifact.is_sent_whole:
+            source = _shortened(artifact.content)
+            if len(source) <= room:
+                room -= len(source)
+                text += f"\n--- Content ---\n{source}\n--- End Content ---"
+            else:
+                text += f"\n{SOURCE_LEFT_OUT}"
+        described[first_reply[artifact.id]].append(text)
+    return {reply_id: "\n\n".join(texts) for reply_id, texts in described.items()}
 
-    return f"""{header}
---- Content ---
-{content_to_include}
---- End Content ---"""
+
+def _shortened(source: str) -> str:
+    if len(source) <= MAX_ARTIFACT_CONTENT_IN_CONTEXT:
+        return source
+    return (
+        source[:MAX_ARTIFACT_CONTENT_IN_CONTEXT]
+        + f"\n... [truncated, {len(source)} total chars]"
+    )

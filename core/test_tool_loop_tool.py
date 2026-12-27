@@ -32,7 +32,7 @@ class PlanTripArguments(BaseModel):
 
 async def plan_trip(arguments: PlanTripArguments, turn: ToolTurn) -> str:
     parks = ", ".join(stop.park for stop in arguments.stops)
-    return f"{turn.user} visits {parks} in {arguments.season}."
+    return f"{parks} in {arguments.season}, asked for at {turn.position}."
 
 
 PLAN_TRIP = Tool(name="plan_trip", arguments=PlanTripArguments, run=plan_trip)
@@ -112,9 +112,7 @@ class ToolSchemaTests(SimpleTestCase):
 
 
 class ToolCallTests(SimpleTestCase):
-    turn = ToolTurn(
-        user="Ada", host=ArtifactHost(), send=None, position=0, is_watched=False
-    )
+    turn = ToolTurn(host=ArtifactHost(), send=None, position=7, is_watched=False)
 
     async def refusal(self, arguments: dict) -> str:
         with self.assertRaises(ToolError) as caught:
@@ -126,7 +124,7 @@ class ToolCallTests(SimpleTestCase):
 
         answer = await PLAN_TRIP.call({"season": "fall", "stops": stops}, self.turn)
 
-        self.assertEqual(answer, "Ada visits Zion, Arches in fall.")
+        self.assertEqual(answer, "Zion, Arches in fall, asked for at 7.")
 
     async def test_wrong_arguments_are_explained_field_by_field(self):
         stops = [{"park": "Zion", "nights": 2}, {"park": "Arches"}]

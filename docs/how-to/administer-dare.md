@@ -330,6 +330,7 @@ When a new LLM is released:
    - Pricing (`input_token_rate_per_million`, `output_token_rate_per_million`)
    - Display name and description
    - **Supports tools**: untick it for `llama`, and for a `custom` endpoint that cannot call tools. Such an endpoint refuses every message that comes with tools
+   - **Max output tokens**: the longest reply the model can write, if that is less than 16,000 tokens. A chat with visuals and files on asks for that much, and a provider refuses what goes over its limit
 2. Add it to the right model groups.
 3. Check it appears in the user's model picker on the frontend.
 

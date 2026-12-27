@@ -207,6 +207,7 @@ async def maybe_create_pdf_artifact(
         made = {
             "kind": ArtifactKind.PDF,
             "message": host.message,
+            "position": None,
             "title": meta["title"],
             "content": data_uri,
             "source_tool": source_tool,

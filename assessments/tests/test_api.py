@@ -4,9 +4,14 @@ from datetime import timedelta
 
 from django.utils import timezone
 
+from artifacts.services.artifact_service import (
+    create_artifact_sync,
+    create_artifact_version_sync,
+)
 from assessments.constants import AssessmentFeature, JoinRefusal
 from assessments.models import Assessment
 from assessments.tests.base import AssessmentTestCase
+from conversations.constants import SenderType
 from conversations.models import Message
 from prompts.models import Prompt
 from users.models import AccessCodeGroup
@@ -258,6 +263,29 @@ class TranscriptTests(AssessmentTestCase):
                 ("assistant", "It upheld the mandate as a tax."),
             ],
         )
+
+    def test_the_record_names_what_a_reply_made(self):
+        reply = self.exam_chat.messages.get(sender_type=SenderType.AI_ASSISTANT)
+        visual, page = (
+            create_artifact_sync(
+                conversation=self.exam_chat,
+                message=reply,
+                title=title,
+                content="x",
+                kind=kind,
+                source_tool="make",
+            )
+            for kind, title in (("visual", "How a bill passes"), ("page", "Draft"))
+        )
+        create_artifact_version_sync(page, title="The mandate, step by step")
+        made = "Visual: How a bill passes; Page: The mandate, step by step"
+
+        client = self.client_for(self.owner)
+        rows = client.get(f"{self.base_url}transcript/").data
+        csv_file = client.get(f"{self.base_url}export/").content.decode()
+
+        self.assertEqual([row["made"] for row in rows], ["", made])
+        self.assertIn(f'"{made}"', csv_file)
 
     def test_deleted_messages_and_chats_stay_in_the_transcript(self):
         self.exam_chat.messages.first().soft_delete()

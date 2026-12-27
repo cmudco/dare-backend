@@ -60,6 +60,8 @@ class ModelFamily:
     supports_temperature: bool = True
     supports_effort: bool = False
     supports_adaptive_thinking: bool = False
+    # Declared where it is less than a chat that makes things asks for.
+    max_output_tokens: Optional[int] = None
 
 
 FAMILIES: Tuple[ModelFamily, ...] = (
@@ -92,6 +94,34 @@ FAMILIES: Tuple[ModelFamily, ...] = (
         patterns=(re.compile(r"(?:^|-)deepseek-r1(?:-|$)"),),
         is_reasoning=True,
         supports_temperature=False,
+    ),
+    ModelFamily(
+        key="gpt-before-4o",
+        patterns=(
+            re.compile(r"(?:^|-)gpt-(?:3\.?5(?:-|$)|4(?:-turbo|-32k|-\d{4}|$))"),
+        ),
+        max_output_tokens=4096,
+    ),
+    ModelFamily(
+        key="claude-3",
+        patterns=(re.compile(r"(?:^|-)claude-3-(?:5-)?(?:opus|sonnet|haiku)(?:-|$)"),),
+        max_output_tokens=4096,
+    ),
+    ModelFamily(
+        key="nova-1",
+        patterns=(re.compile(r"(?:^|-)nova-(?:micro|lite|pro|premier)(?:-|$)"),),
+        max_output_tokens=10_000,
+    ),
+    # The next two only in Bedrock's own spelling: other hosts allow more.
+    ModelFamily(
+        key="bedrock-llama-3",
+        patterns=(re.compile(r"(?:^|-)llama3-(?:2-(?:11|90)b|3-70b)-"),),
+        max_output_tokens=4096,
+    ),
+    ModelFamily(
+        key="bedrock-qwen-3",
+        patterns=(re.compile(r"^qwen-qwen3-(?:32b|235b|next|vl)(?:-|$)"),),
+        max_output_tokens=8000,
     ),
 )
 

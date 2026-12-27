@@ -11,14 +11,13 @@ toggle reset to off on the next page load, with the pipeline quietly going
 with it.
 """
 
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from conversations.models import Conversation
+from conversations.models import LLM, Conversation
 from conversations.services.message_validation_service import MessageValidationService
 from core.services.dtos.builder import LLMQueryRequestBuilder
 from core.services.dtos.context_dto import ContextConfig
@@ -113,7 +112,7 @@ class EpisodicToolGateTests(TestCase):
             user=self.user,
             message_data={"use_memory": use_memory},
             conversation=self.conversation,
-            llm=SimpleNamespace(supports_tools=True),
+            llm=LLM(),
         )
         return request.dare_tool_slugs
 

@@ -401,7 +401,8 @@ was designed to reverse safely.
 - If `artifacts.0003` stops at `unique_artifact_version`, a version was saved in between. Run
   `python manage.py migrate artifacts 0001`, then `python manage.py migrate`.
 - New chats make things by default, which takes a model that can call tools. Go through the LLMs of
-  provider `custom` in the admin and untick **Supports tools** where the endpoint cannot
+  provider `custom` in the admin, untick **Supports tools** where the endpoint cannot, and set
+  **Max output tokens** where the model writes fewer than 16,000
   ([adding a new model](administer-dare.md#adding-a-new-model)). Existing rows start ticked.
 - To roll back, follow [Rollback](#rollback); in its step 2, `python manage.py migrate conversations 0129`
   undoes the release in all apps. `dare-frontend` goes back too. Artifacts and their versions stay. Which

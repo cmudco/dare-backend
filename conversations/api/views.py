@@ -215,6 +215,34 @@ class ConversationViewSet(
             return queryset
         return scope_to_running_assessment(queryset, user)
 
+    def get_readable_conversation(self) -> Conversation:
+        """The chat of the URL, for everyone who may read it and not only its owner."""
+        conversation = (
+            self._within_assessment(Conversation.active_objects)
+            .filter(conversation_id=self.kwargs["conversation_id"])
+            .first()
+        )
+
+        if not conversation:
+            raise SharingAPIException(
+                SharingValidationError(
+                    SharingErrorMessage.CONVERSATION_NOT_FOUND,
+                    SharingErrorCode.NOT_FOUND,
+                )
+            )
+
+        if not ConversationSharingService.can_view_messages(
+            conversation, self.request.user
+        ):
+            raise SharingAPIException(
+                SharingValidationError(
+                    SharingErrorMessage.PERMISSION_DENIED,
+                    SharingErrorCode.PERMISSION_DENIED,
+                )
+            )
+
+        return conversation
+
     def perform_destroy(self, instance):
         # An assessment chat is its instructor's record: deleting only hides it.
         if instance.assessment_id:
@@ -444,7 +472,12 @@ class ConversationViewSet(
             )
         )
 
-    @action(detail=True, methods=["post"], url_path="fork")
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="fork",
+        permission_classes=[IsAuthenticated],
+    )
     def fork_conversation(self, request, conversation_id=None):
         """
         Fork a published conversation for the current user.
@@ -524,33 +557,8 @@ class ConversationViewSet(
 
     @action(detail=True, methods=["get"], url_path="messages")
     def list_messages(self, request, conversation_id=None):
-        """
-        List messages for a conversation.
-        Allows access if user is the owner or the conversation is published.
-        Used for read-only message loading of shared conversations.
-        """
-        conversation = (
-            self._within_assessment(Conversation.active_objects)
-            .filter(conversation_id=conversation_id)
-            .first()
-        )
-
-        if not conversation:
-            raise SharingAPIException(
-                SharingValidationError(
-                    SharingErrorMessage.CONVERSATION_NOT_FOUND,
-                    SharingErrorCode.NOT_FOUND,
-                )
-            )
-
-        if not ConversationSharingService.can_view_messages(conversation, request.user):
-            raise SharingAPIException(
-                SharingValidationError(
-                    SharingErrorMessage.PERMISSION_DENIED,
-                    SharingErrorCode.PERMISSION_DENIED,
-                )
-            )
-
+        """List the messages of a chat, also of one that somebody else shared."""
+        conversation = self.get_readable_conversation()
         messages = messages_for_display(conversation).order_by("created_at")
 
         serializer = MessageSerializer(

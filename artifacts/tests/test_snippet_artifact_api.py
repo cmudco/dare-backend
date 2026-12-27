@@ -57,6 +57,21 @@ class SnippetArtifactApiTests(TestCase):
         v3 = self.edit(v1["id"], "v3").data
         self.assertEqual(v3["version"], 3)
 
+    def test_an_edit_needs_a_text_of_a_sensible_length(self):
+        opened = self.client.post(self.url, self.body, format="json").data
+        for body in (
+            {},
+            {"content": None},
+            {"content": ["v2"]},
+            {"content": "x" * 200_001},
+        ):
+            with self.subTest(body=str(body)[:30]):
+                answer = self.client.patch(
+                    f"/api/artifacts/{opened['id']}/content/", body, format="json"
+                )
+                self.assertEqual(answer.status_code, 400)
+                self.assertIn("content", answer.data)
+
     def test_other_users_cannot_open_blocks_in_the_conversation(self):
         stranger = User.objects.create_user(email="other@example.com", password="pw")
         self.client.force_authenticate(stranger)

@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional, Set, Tuple
 from artifacts.constants import ARTIFACT_TOOL_NAMES
 from conversations.constants import SOCRATIC_HISTORY_LIMIT, RagMode
 from core.services.image_formats import to_provider_data_url
-from core.services.model_capabilities import can_use_tools
+from core.services.model_capabilities import can_use_tools, reply_room
 from users.constants import AuthSourceChoice
 
 from .context_dto import ContextConfig
@@ -147,29 +147,26 @@ class LLMQueryRequestBuilder:
                 ),
             )
 
-        # Get max_tokens from message_data with default
-        max_tokens = message_data.get("max_tokens", 8000)
-
-        if is_socratic_bots:
-            max_tokens = max(max_tokens, SOCRATIC_MIN_MAX_TOKENS)
-
         skill = message_data.get("skill")
         makes_artifacts = bool(message_data.get("artifacts_enabled") or skill)
 
         # The tool loop is shared with DARE chat, so gate defensively at the
         # boundary: Socratic Bots is a retrieval-only surface — no artifacts,
         # no MCP, whatever the payload claims.
+        room_needed = 0
         if is_socratic_bots:
             skill, makes_artifacts = None, False
-
-        if makes_artifacts:
-            max_tokens = max(max_tokens, ARTIFACT_MIN_MAX_TOKENS)
+            room_needed = SOCRATIC_MIN_MAX_TOKENS
+        elif makes_artifacts:
+            room_needed = ARTIFACT_MIN_MAX_TOKENS
 
         # Build generation config
         generation = GenerationConfig(
             temperature=message_data.get("temperature", 0.7),
             effort=message_data.get("effort"),
-            max_tokens=max_tokens,
+            max_tokens=reply_room(
+                llm, message_data.get("max_tokens", 8000), room_needed
+            ),
             prompt_id=message_data.get("prompt_id"),
             system_prompt=message_data.get("system_prompt"),
             web_search_enabled=message_data.get("web_search_enabled", False),
@@ -299,8 +296,7 @@ class LLMQueryRequestBuilder:
         """
         has_tools = can_use_tools(llm)
         makes_artifacts = has_tools and artifacts_enabled
-        if makes_artifacts:
-            max_tokens = max(max_tokens, ARTIFACT_MIN_MAX_TOKENS)
+        room_needed = ARTIFACT_MIN_MAX_TOKENS if makes_artifacts else 0
 
         context = ContextConfig(
             file_ids=file_ids or [],
@@ -319,7 +315,7 @@ class LLMQueryRequestBuilder:
         generation = GenerationConfig(
             temperature=temperature,
             effort=effort,
-            max_tokens=max_tokens,
+            max_tokens=reply_room(llm, max_tokens, room_needed),
             prompt_id=prompt_id,
             structured_spec=structured_spec,
             web_search_enabled=web_search_enabled,

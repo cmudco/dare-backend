@@ -117,6 +117,14 @@ class LLM(models.Model):
         default=DEFAULT_MAX_INPUT_TOKENS,
         help_text="Largest prompt the model accepts, in tokens.",
     )
+    max_output_tokens = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1)],
+        help_text="Longest reply the model can write, in tokens; empty when unknown. "
+        "A provider refuses every message that asks for more, and with visuals and "
+        "files on a chat asks for 16,000.",
+    )
     tier = models.CharField(
         max_length=20,
         choices=ModelTier.choices,
@@ -838,6 +846,9 @@ class Conversation(BaseModel):
         Returns:
             Conversation: The cloned conversation instance
         """
+        # The artifacts app builds on these models, so it cannot be imported above.
+        from artifacts.services.artifact_service import copy_artifacts
+
         is_fork = user not in (None, self.user)
         with transaction.atomic():
             # Determine cloned title
@@ -971,6 +982,8 @@ class Conversation(BaseModel):
                                 chunk_index=original_snippet.chunk_index,
                             )
                             cloned_snippet.save()
+
+                copy_artifacts(message_mapping)
 
             return cloned_conversation
 
