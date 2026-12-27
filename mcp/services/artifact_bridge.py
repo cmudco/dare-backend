@@ -12,11 +12,13 @@ import httpx
 from asgiref.sync import sync_to_async
 
 from artifacts.constants import ArtifactKind
-from artifacts.domain.kinds import file_name
+from artifacts.domain.file_names import pdf_file_name
 from artifacts.models import Artifact
-from artifacts.services.artifact_service import (create_artifact,
-                                                 create_artifact_version,
-                                                 standing_versions)
+from artifacts.services.artifact_service import (
+    create_artifact,
+    create_artifact_version,
+    standing_versions,
+)
 from artifacts.services.events import send_artifact
 from core.helpers.public_http import AsyncPublicHTTPTransport
 from core.services.tool_loop.binding import ArtifactHost
@@ -238,7 +240,7 @@ async def maybe_create_pdf_artifact(
         bridged = {
             "artifact_id": artifact.id,
             "title": artifact.title,
-            "filename": file_name(artifact.title, artifact.kind),
+            "filename": pdf_file_name(artifact.title),
             "version": artifact.version,
         }
         logger.info(

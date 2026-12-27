@@ -5,23 +5,17 @@ from artifacts.domain.snippets import snippet_artifact_shape
 
 
 class SnippetArtifactShapeTests(SimpleTestCase):
-    def test_jsx_component_is_named_after_its_default_export(self):
+    def test_a_component_is_code_named_after_its_default_export(self):
         shape = snippet_artifact_shape(
             "jsx", "export default function Counter() { return <div /> }"
         )
-        self.assertEqual(shape.kind, ArtifactKind.REACT)
+        self.assertEqual((shape.kind, shape.language), (ArtifactKind.CODE, "jsx"))
         self.assertEqual(shape.title, "Counter")
 
-    def test_javascript_importing_react_is_a_component(self):
-        shape = snippet_artifact_shape(
-            "javascript", "import { useState } from 'react'\nexport default App"
-        )
-        self.assertEqual(shape.kind, ArtifactKind.REACT)
-
-    def test_plain_javascript_stays_code(self):
-        shape = snippet_artifact_shape("js", "console.log('react')")
-        self.assertEqual(shape.kind, ArtifactKind.CODE)
-        self.assertEqual(shape.title, "JavaScript snippet")
+    def test_svg_is_html(self):
+        shape = snippet_artifact_shape("svg", "<svg><title>Trail map</title></svg>")
+        self.assertEqual((shape.kind, shape.language), (ArtifactKind.HTML, "svg"))
+        self.assertEqual(shape.title, "Trail map")
 
     def test_names_come_from_html_title_and_leading_comment(self):
         html = snippet_artifact_shape(
@@ -39,11 +33,6 @@ class SnippetArtifactShapeTests(SimpleTestCase):
         self.assertEqual(
             snippet_artifact_shape("c", "#include <stdio.h>").title, "C snippet"
         )
-
-    def test_mermaid_becomes_a_diagram(self):
-        shape = snippet_artifact_shape("mermaid", "flowchart LR\n  A --> B")
-        self.assertEqual(shape.kind, ArtifactKind.DIAGRAM)
-        self.assertEqual(shape.title, "Diagram snippet")
 
     def test_html_and_unknown_languages(self):
         html = snippet_artifact_shape("HTML", "<p>hi</p>")

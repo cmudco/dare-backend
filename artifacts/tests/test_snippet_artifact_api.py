@@ -38,7 +38,7 @@ class SnippetArtifactApiTests(TestCase):
     def test_reopening_a_block_returns_its_latest_version(self):
         first = self.client.post(self.url, self.body, format="json")
         self.assertEqual(first.status_code, 201)
-        self.assertEqual(first.data["kind"], "react")
+        self.assertEqual(first.data["kind"], "code")
         self.assertEqual(first.data["title"], "Counter")
         self.assertEqual(first.data["language"], "jsx")
 

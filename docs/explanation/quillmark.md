@@ -72,7 +72,7 @@ tool calls or writes the final text.
 | Piece | Where |
 |---|---|
 | PDF artifact kind | `artifacts/constants.py` (`ArtifactKind.PDF`) |
-| PDF download | `artifacts/api/views.py::_download_response` decodes the stored data URI (`?format=pdf`) |
+| PDF download | `GET /api/artifacts/<id>/download/` (`artifacts/api/views.py::ArtifactDownloadView`) decodes the stored data URI |
 | Quill catalog API | `GET /mcp/api/quillmark/quills/` (`mcp/api/views.py::QuillmarkQuillsView`) calls `list_quills` through the authenticated MCP connection and feeds the optional Documents picker |
 | Agent instructions | Advertised by Quillmark's server instructions and tool descriptions; `get_spec` returns the template-specific contract |
 

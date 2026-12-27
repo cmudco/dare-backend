@@ -9,26 +9,33 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
 from artifacts.constants import ARTIFACT_TOOL_NAMES, ArtifactKind
 from artifacts.models import Artifact, ArtifactGroup
-from artifacts.services.artifact_service import (create_artifact_sync,
-                                                 create_artifact_version_sync)
+from artifacts.services.artifact_service import (
+    create_artifact_sync,
+    create_artifact_version_sync,
+)
 from conversations.constants import RagMode
 from conversations.models import LLM, Conversation, Message
 from conversations.services.tool_execution_service import (
-    ToolExecutionContext, ToolExecutionService)
-from core.services.dtos.builder import (ARTIFACT_MIN_MAX_TOKENS,
-                                        LLMQueryRequestBuilder)
+    ToolExecutionContext,
+    ToolExecutionService,
+)
+from core.services.dtos.builder import ARTIFACT_MIN_MAX_TOKENS, LLMQueryRequestBuilder
 from core.services.tool_loop.binding import ArtifactHost
+from core.services.tool_loop.policy import RunFreely
 from feature_flags.constants import ENABLE_ARTIFACTS
 from feature_flags.models import FeatureFlag
 from mcp.models import MCPServer
-from mcp.services.artifact_bridge import (BridgeStatus,
-                                          maybe_create_pdf_artifact)
+from mcp.services.artifact_bridge import BridgeStatus, maybe_create_pdf_artifact
 from users.models import User
-from core.services.tool_loop.policy import RunFreely
 from workflows.constants import WorkflowRunStepStatus
 from workflows.handlers.step_handler import StepNodeHandler
-from workflows.models import (StepNodeData, Workflow, WorkflowNode,
-                              WorkflowRun, WorkflowRunStep)
+from workflows.models import (
+    StepNodeData,
+    Workflow,
+    WorkflowNode,
+    WorkflowRun,
+    WorkflowRunStep,
+)
 from workflows.services.citation_serialization import serialize_step_artifacts
 from workflows.services.tool_loop_binding import WorkflowToolLoopStore
 
@@ -121,8 +128,8 @@ class WorkflowArtifactToolTests(TestCase):
             workflow_run_step=self.run_step,
             title="Revenue",
             content="one",
-            kind=ArtifactKind.CHART,
-            source_tool="create_chart",
+            kind=ArtifactKind.VISUAL,
+            source_tool="make",
         )
         create_artifact_version_sync(first, content="two")
 
@@ -173,9 +180,7 @@ class WorkflowArtifactBridgeTests(TestCase):
                 outcome = async_to_sync(maybe_create_pdf_artifact)(
                     result,
                     host=_workflow_host(self.run_step),
-                    arguments={
-                        "content": "subject: FY27 Memo\n$quill: cmu_memo@0.1.0"
-                    },
+                    arguments={"content": "subject: FY27 Memo\n$quill: cmu_memo@0.1.0"},
                     server_slug="quillmark",
                     tool_name="create_document",
                     send_callback=send,

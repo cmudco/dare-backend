@@ -93,7 +93,7 @@ class ArtifactToolTests(TransactionTestCase):
             self.call(name, arguments, **options)
         return str(caught.exception)
 
-    def old_chart(self, host=None):
+    def code_block(self, host=None):
         host = host or self.chat
         return create_artifact_sync(
             conversation=host.conversation,
@@ -101,8 +101,8 @@ class ArtifactToolTests(TransactionTestCase):
             workflow_run_step=host.workflow_run_step,
             title="Visits",
             content='{"title": "Visits", "type": "bar"}',
-            kind=ArtifactKind.CHART,
-            source_tool="create_chart",
+            kind=ArtifactKind.CODE,
+            source_tool="code_block",
         )
 
     def test_a_made_visual_is_saved_sent_and_confirmed(self):
@@ -176,28 +176,28 @@ class ArtifactToolTests(TransactionTestCase):
         page = Artifact.active_objects.get(version=2)
         self.assertEqual((page.language, page.metadata), (None, {}))
 
-    def test_a_change_edits_the_newest_version_also_of_an_older_kind(self):
-        chart = self.old_chart()
-        self.call("change", {"artifact_id": chart.id, "title": "Trips", "edits": []})
+    def test_a_change_edits_the_newest_version_also_of_a_code_block(self):
+        block = self.code_block()
+        self.call("change", {"artifact_id": block.id, "title": "Trips", "edits": []})
         edits = [{"old": '"bar"', "new": '"line"'}]
 
         answer = self.call(
-            "change", {"artifact_id": chart.id, "title": None, "edits": edits}
+            "change", {"artifact_id": block.id, "title": None, "edits": edits}
         )
 
         newest = Artifact.active_objects.get(version=3)
         self.assertEqual(newest.content, '{"title": "Visits", "type": "line"}')
-        self.assertEqual((newest.title, newest.kind), ("Trips", ArtifactKind.CHART))
+        self.assertEqual((newest.title, newest.kind), ("Trips", ArtifactKind.CODE))
         self.assertIn(f"artifact {newest.id}.", answer)
 
     def test_a_change_that_changes_nothing_or_does_not_fit_saves_nothing(self):
-        chart = self.old_chart()
+        block = self.code_block()
         for title, edits, reason in (
             (None, [], "give a new title, edits or both"),
             ("Trips", [{"old": "pie", "new": "bar"}], "old occurs 0 times"),
         ):
             with self.subTest(reason=reason):
-                arguments = {"artifact_id": chart.id, "title": title, "edits": edits}
+                arguments = {"artifact_id": block.id, "title": title, "edits": edits}
                 self.assertIn(reason, self.refusal("change", arguments))
         self.assertEqual(Artifact.active_objects.count(), 1)
         self.assertEqual(self.events, [])
@@ -219,8 +219,8 @@ class ArtifactToolTests(TransactionTestCase):
             self.assertNotIn("The user sees it", answer)
 
     def test_only_a_watched_kind_that_runs_is_waited_for(self):
-        chart = self.old_chart()
-        renamed = {"artifact_id": chart.id, "title": "Trips", "edits": []}
+        block = self.code_block()
+        renamed = {"artifact_id": block.id, "title": "Trips", "edits": []}
         with patch.object(asyncio, "wait") as wait:
             self.call("make", VISUAL)
             self.call("change", renamed, reports=[])
@@ -237,16 +237,16 @@ class ArtifactToolTests(TransactionTestCase):
 
     def test_a_step_reaches_what_its_run_made(self):
         first_step, second_step = self.new_run(self.user)
-        chart = self.old_chart(first_step)
+        block = self.code_block(first_step)
 
         self.call(
             "change",
-            {"artifact_id": chart.id, "title": "Trips", "edits": []},
+            {"artifact_id": block.id, "title": "Trips", "edits": []},
             host=second_step,
         )
 
         newest = Artifact.active_objects.get(version=2)
-        self.assertEqual(newest.group, chart.group)
+        self.assertEqual(newest.group, block.group)
         self.assertIsNone(newest.conversation)
 
     def test_things_made_elsewhere_are_not_found(self):
@@ -255,16 +255,16 @@ class ArtifactToolTests(TransactionTestCase):
             self.new_chat(self.user),
             self.new_run(self.other)[0],
         )
-        charts = [self.old_chart(host) for host in elsewhere]
+        blocks = [self.code_block(host) for host in elsewhere]
         for host in (self.chat, self.new_run(self.user)[0]):
-            for chart in charts:
+            for block in blocks:
                 for name, arguments in (
-                    ("make", {**VISUAL, "replaces": chart.id}),
-                    ("change", {"artifact_id": chart.id, "title": "Mine", "edits": []}),
+                    ("make", {**VISUAL, "replaces": block.id}),
+                    ("change", {"artifact_id": block.id, "title": "Mine", "edits": []}),
                 ):
-                    with self.subTest(tool=name, chart=chart.id):
+                    with self.subTest(tool=name, block=block.id):
                         self.assertEqual(
                             self.refusal(name, arguments, host=host),
-                            f"There is no artifact {chart.id} here.",
+                            f"There is no artifact {block.id} here.",
                         )
-        self.assertEqual(Artifact.active_objects.count(), len(charts))
+        self.assertEqual(Artifact.active_objects.count(), len(blocks))

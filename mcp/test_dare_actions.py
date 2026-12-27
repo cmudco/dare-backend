@@ -160,10 +160,10 @@ class ActionTestCase(TestCase):
         create_artifact_sync(
             conversation=chat,
             message=None,
-            title="Chart",
-            content="{}",
-            kind=ArtifactKind.CHART,
-            source_tool="create_chart",
+            title="Visits",
+            content="bars()",
+            kind=ArtifactKind.VISUAL,
+            source_tool="make",
         )
         return {
             "chat": chat.conversation_id,

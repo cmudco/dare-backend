@@ -4,23 +4,18 @@ APP_NAME = "artifacts"
 
 
 class ArtifactKind(models.TextChoices):
-    """What an artifact is: how it is written, shown and downloaded."""
+    """What an artifact is: how it is written and shown."""
 
     VISUAL = "visual", "Visual"
     PAGE = "page", "Page"
     SLIDES = "slides", "Slides"
     DOCUMENT = "document", "Document"
 
-    MARKDOWN = "markdown", "Markdown Document"
+    # A code block of a reply that the user opened.
     CODE = "code", "Code"
-    DIAGRAM = "diagram", "Diagram"
-    CHART = "chart", "Chart"
-    REACT = "react", "React Component"
-    DOCX = "docx", "Word Document"
-    PPTX = "pptx", "PowerPoint Presentation"
-    PDF = "pdf", "PDF Document"
     HTML = "html", "HTML Page"
-    SVG = "svg", "SVG Image"
+    # The file that an MCP tool rendered.
+    PDF = "pdf", "PDF Document"
 
 
 # The tools a model makes things with. A chat has all of them or none.
@@ -40,11 +35,5 @@ MAX_REPORT_ERROR_CHARS = 500
 # source_tool for artifacts a user opens from a chat code block.
 SNIPPET_ARTIFACT_SOURCE_TOOL = "code_block"
 
-# Fenced-code languages that are more than code.
-SNIPPET_KINDS = {
-    "jsx": ArtifactKind.REACT,
-    "tsx": ArtifactKind.REACT,
-    "html": ArtifactKind.HTML,
-    "svg": ArtifactKind.SVG,
-    "mermaid": ArtifactKind.DIAGRAM,
-}
+# Fenced-code languages that are shown as a page: SVG is valid HTML.
+HTML_LANGUAGES = frozenset({"html", "svg"})

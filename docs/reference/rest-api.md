@@ -42,7 +42,7 @@ a client that keeps cookies.
 | Files | `/api/files/` | Upload, processing, folders, tags |
 | Workflows | `/api/workflows/` | Workflow CRUD, runs, versions |
 | Prompts | `/api/prompts/` | Prompt template management |
-| Artifacts | `/api/conversations/<id>/artifacts/`, `/api/artifacts/<id>/` | What was made in a chat: every version for its owner, what each reply made last for anyone else who may read the chat. Only the owner edits and downloads |
+| Artifacts | `/api/conversations/<id>/artifacts/`, `/api/artifacts/<id>/` | What was made in a chat: every version for its owner, what each reply made last for anyone else who may read the chat. Only the owner edits, and downloads a PDF |
 | Skills | `/api/skills/` | What a user can pick to have made: `name`, `label`, `hint` |
 | Agents | `/api/agents/` | AI agent configuration |
 | LLM Models | `/api/llms/` | Available models and pricing |

@@ -42,25 +42,25 @@ class AwayFromTheChatTests(TestCase):
 
         for _again in range(2):
             announce_finished_reply(self.reply())
-        chart = self.reply()
+        visual = self.reply()
         create_artifact_sync(
             conversation=self.chat,
-            message=chart,
+            message=visual,
             title="Park visits",
-            content="{}",
-            kind=ArtifactKind.CHART,
-            source_tool="create_chart",
+            content="bars()",
+            kind=ArtifactKind.VISUAL,
+            source_tool="make",
         )
-        announce_finished_reply(chart)
-        turn_into_drafts(chart)
-        announce_finished_reply(chart)
+        announce_finished_reply(visual)
+        turn_into_drafts(visual)
+        announce_finished_reply(visual)
 
         *replies, made, written_anew = Notification.objects.order_by("pk")
         self.assertEqual(
             [news.title for news in (*replies, written_anew)],
             ["Your reply is ready"] * 3,
         )
-        self.assertEqual(made.title, "Chart “Park visits” is ready")
+        self.assertEqual(made.title, "Visual “Park visits” is ready")
         self.assertEqual((made.message, made.project), ("In “Zion”.", self.project))
 
     def test_a_chat_that_waits_for_approval_asks_until_it_is_answered(self):

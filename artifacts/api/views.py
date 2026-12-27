@@ -1,10 +1,9 @@
 import base64
-import json
 import logging
-from urllib.parse import quote
 
-from django.http import Http404, HttpResponse
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.utils.http import content_disposition_header
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
@@ -12,14 +11,13 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from artifacts.api.content_negotiation import ArtifactDownloadContentNegotiation
 from artifacts.api.serializers import (
     ArtifactContentRequestSerializer,
     ArtifactSerializer,
     SnippetArtifactRequestSerializer,
 )
 from artifacts.constants import ArtifactKind
-from artifacts.domain.kinds import KINDS, file_name
+from artifacts.domain.file_names import pdf_file_name
 from artifacts.models import Artifact
 from artifacts.services.artifact_service import (
     edit_by_hand,
@@ -27,13 +25,8 @@ from artifacts.services.artifact_service import (
     visible_artifacts,
     with_listed_content,
 )
-from artifacts.services.pdf_generator import (
-    generate_docx_pdf_bytes,
-    generate_pptx_pdf_bytes,
-)
 from assessments.services.lock import scope_to_running_assessment
 from conversations.models import Message
-from dare_tools.services.pptx_generator import generate_pptx_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -141,97 +134,27 @@ class ArtifactContentView(APIView):
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 
-def _decode_data_uri(content: str) -> bytes:
-    """A PDF is kept as the finished file."""
-    _, _, encoded = content.partition("base64,")
-    if not encoded:
-        raise ValueError("PDF artifact content is not a base64 data URI")
-    return base64.b64decode(encoded)
-
-
-# What each kind can be downloaded as, the usual one first, and how that file is made.
-_DOWNLOADS = {
-    ArtifactKind.PPTX: {
-        ArtifactKind.PPTX: lambda content: generate_pptx_bytes(json.loads(content)),
-        ArtifactKind.PDF: lambda content: generate_pptx_pdf_bytes(json.loads(content)),
-    },
-    ArtifactKind.DOCX: {
-        ArtifactKind.PDF: lambda content: generate_docx_pdf_bytes(json.loads(content)),
-    },
-    ArtifactKind.PDF: {ArtifactKind.PDF: _decode_data_uri},
-}
-
-
-def _attachment_disposition(filename: str) -> str:
-    ascii_filename = "".join(
-        char if ord(char) < 128 and char not in {'"', "\\"} else "_"
-        for char in filename
-    )
-    encoded_filename = quote(filename)
-    return (
-        f'attachment; filename="{ascii_filename}"; '
-        f"filename*=UTF-8''{encoded_filename}"
-    )
-
-
-def _download_response(request, artifact):
-    if artifact.owner != request.user:
-        return Response(
-            {"error": "You do not have permission to download this artifact"},
-            status=status.HTTP_403_FORBIDDEN,
-        )
-
-    makers = _DOWNLOADS.get(artifact.kind, {})
-    requested = (request.query_params.get("format") or "").lower().strip()
-    file_kind = requested or next(iter(makers), ArtifactKind.PDF)
-    if file_kind not in makers:
-        return Response(
-            {"error": f"{file_kind} download is not supported for {artifact.kind}"},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
-
-    try:
-        file = makers[file_kind](artifact.content)
-    except Exception as e:
-        logger.exception(f"Error generating {file_kind} artifact {artifact.id}: {e}")
-        return Response(
-            {"error": f"Failed to generate {file_kind}: {str(e)}"},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
-
-    response = HttpResponse(file, content_type=KINDS[file_kind].mime_type)
-    response["Content-Disposition"] = _attachment_disposition(
-        file_name(artifact.title, file_kind)
-    )
-    response["Content-Length"] = len(file)
-    return response
-
-
 class ArtifactDownloadView(APIView):
-    """Download generated binary files for artifact-backed formats."""
+    """The file of a PDF. The browser makes every other file itself."""
 
-    content_negotiation_class = ArtifactDownloadContentNegotiation
     permission_classes = [IsAuthenticated]
 
     def get(self, request, artifact_id):
-        artifact = (
-            _artifacts_within_assessment(Artifact._base_manager, request.user)
-            .filter(id=artifact_id)
-            .first()
+        pdfs = Artifact.active_objects.filter(kind=ArtifactKind.PDF)
+        artifact = get_object_or_404(
+            _artifacts_within_assessment(pdfs, request.user), id=artifact_id
         )
-
-        if not artifact:
-            logger.warning(
-                f"Artifact download requested for missing artifact id={artifact_id}"
+        if artifact.owner != request.user:
+            return Response(
+                {"error": "You do not have permission to download this artifact"},
+                status=status.HTTP_403_FORBIDDEN,
             )
-            raise Http404
 
-        if not artifact.is_active or artifact.is_deleted:
-            logger.warning(
-                "Artifact download requested for inactive/deleted artifact "
-                f"id={artifact_id}, is_active={artifact.is_active}, "
-                f"is_deleted={artifact.is_deleted}"
-            )
-            raise Http404
-
-        return _download_response(request, artifact)
+        # The finished file is kept as a data: address.
+        _, encoded = artifact.content.split(";base64,")
+        name = pdf_file_name(artifact.title)
+        return HttpResponse(
+            base64.b64decode(encoded),
+            content_type="application/pdf",
+            headers={"Content-Disposition": content_disposition_header(True, name)},
+        )

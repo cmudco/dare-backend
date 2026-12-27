@@ -93,7 +93,7 @@ Responses and events must have explicit serializers or schemas. Never make the f
 - A tool the model can call is one declaration: a name, typed arguments and one `run` function. Provider schemas and validation are derived from it.
 - Instructions for the model live in a skill's markdown file. A tool's own description is one or two sentences.
 - Something the model makes has one serializer; socket, REST and workflow payloads all use it.
-- Code written by a model never runs on our server or our origin, only in the locked frame or a provider's sandbox. One exception stands: `html`, `jsx` and `tsx` blocks in a reply still run in the frontend's old viewer.
+- Code written by a model never runs on our server or our origin, only in the locked frame or a provider's sandbox. One exception stands: an `html` or `svg` block of a reply that the user opens is shown by the frontend's own viewer.
 
 ## 8. Background work and concurrency
 

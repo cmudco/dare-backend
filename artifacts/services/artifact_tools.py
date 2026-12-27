@@ -1,6 +1,6 @@
 """The three tools a model makes things with, the same for every provider."""
 
-from typing import Literal
+from typing import Literal, get_args
 
 from asgiref.sync import sync_to_async
 from django.db import transaction
@@ -8,7 +8,6 @@ from pydantic import BaseModel, Field, model_validator
 
 from artifacts.constants import CHANGE, MAKE, SAVED, USE_SKILL, ArtifactKind
 from artifacts.domain.edits import Edit, EditError, apply_edits
-from artifacts.domain.kinds import KINDS
 from artifacts.models import Artifact
 from artifacts.services.artifact_service import (
     create_artifact_sync,
@@ -41,6 +40,11 @@ _FAILED = (
     "Put it right with change, or with make and replaces {id}."
 )
 
+# The browser runs these in the locked frame and reports whether that worked.
+MadeKind = Literal[
+    ArtifactKind.VISUAL, ArtifactKind.PAGE, ArtifactKind.SLIDES, ArtifactKind.DOCUMENT
+]
+
 
 class UseSkillArguments(BaseModel):
     """Open a skill's instructions before making something."""
@@ -51,12 +55,7 @@ class UseSkillArguments(BaseModel):
 class MakeArguments(BaseModel):
     """Make something the user can see, open or download."""
 
-    kind: Literal[
-        ArtifactKind.VISUAL,
-        ArtifactKind.PAGE,
-        ArtifactKind.SLIDES,
-        ArtifactKind.DOCUMENT,
-    ]
+    kind: MadeKind
     title: str = Field(min_length=1, max_length=200)
     source: str = Field(min_length=1, exclude=True)
     replaces: int | None = Field(
@@ -153,7 +152,7 @@ async def _show(artifact: Artifact, turn: ToolTurn) -> str:
     turn.kept[SAVED] = artifact.id
     with expect_report(artifact.id) as wait_for_report:
         await send_artifact(artifact, turn.host, turn.send)
-        will_report = turn.is_watched and KINDS[artifact.kind].is_run
+        will_report = turn.is_watched and artifact.kind in get_args(MadeKind)
         report = await wait_for_report() if will_report else None
     if report and report.error:
         raise ToolError(_FAILED.format(id=artifact.id, error=report.error))

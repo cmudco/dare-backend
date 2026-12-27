@@ -394,6 +394,9 @@ was designed to reverse safely.
 
 - Deploy `dare-frontend` together with this backend. The socket events and the REST shape of an artifact
   changed, so neither works with the other's previous version. Open tabs need a reload.
+- Charts, diagrams, React components, Markdown, Word and PowerPoint files and SVG images that chats
+  made before this release no longer show. Their rows stay in the database (`ArtifactManager` leaves
+  them out), and whoever wants one asks for it again.
 - Stop the RQ workers before the pull. The old code cannot read the new tables, nor the new code the
   old ones. On the reference host do it by hand; `devops/deploy.sh` starts them again at its end.
 - Restart right after `migrate`: until then no chat opens. If `collectstatic` fails, `devops/deploy.sh`

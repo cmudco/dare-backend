@@ -69,8 +69,8 @@ class ListQueryCountTests(APITestCase):
             message=message,
             title="a",
             content="x",
-            kind=ArtifactKind.CHART,
-            source_tool="create_chart",
+            kind=ArtifactKind.VISUAL,
+            source_tool="make",
         )
 
     def test_prompts_list(self):

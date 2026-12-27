@@ -19,8 +19,7 @@ from typing import Dict, List, Optional, Sequence
 
 from django.db.models.functions import Length
 
-from artifacts.constants import MAKE, SAVED
-from artifacts.domain.kinds import KINDS
+from artifacts.constants import MAKE, SAVED, ArtifactKind
 from artifacts.models import Artifact, ArtifactGroup
 from artifacts.services.artifact_service import standing_versions
 from conversations.constants import (
@@ -143,7 +142,7 @@ class ThingsMade:
             f'"{version.title}": artifact {version.id}, {version.kind}, '
             f"version {version.version}{by_hand}"
         ]
-        if KINDS[version.kind].in_lists:
+        if version.kind != ArtifactKind.PDF:
             why_not = SOURCE_LEFT_OUT if version.id in self._newest else REPLACED
             lines.append(self.sources.get(version.id, why_not))
         return "\n".join(lines)
@@ -154,7 +153,7 @@ def _read_sources(versions: List[Artifact]) -> Dict[int, str]:
     room = MAX_SOURCES_CHARS
     fitting = []
     for version in versions:
-        if KINDS[version.kind].in_lists and version.chars <= room:
+        if version.kind != ArtifactKind.PDF and version.chars <= room:
             room -= version.chars
             fitting.append(version.id)
     sources = Artifact.active_objects.filter(id__in=fitting)

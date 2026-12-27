@@ -46,9 +46,10 @@ class ArtifactShapeTests(TransactionTestCase):
             source_tool="a_tool",
         )
 
-    def make_pdf(self):
+    def make_pdf(self, title="Park visits"):
         encoded = base64.b64encode(PDF).decode()
-        return self.make(ArtifactKind.PDF, f"data:application/pdf;base64,{encoded}")
+        content = f"data:application/pdf;base64,{encoded}"
+        return self.make(ArtifactKind.PDF, content, title)
 
     def listed(self):
         return self.client.get(self.url).json()
@@ -67,7 +68,7 @@ class ArtifactShapeTests(TransactionTestCase):
         return event
 
     def test_list_detail_and_event_agree(self):
-        artifact = self.make(ArtifactKind.CHART, '{"type": "bar"}')
+        artifact = self.make(ArtifactKind.VISUAL, "bars()")
 
         detail = self.client.get(f"{self.url}{artifact.id}/").json()
 
@@ -76,11 +77,11 @@ class ArtifactShapeTests(TransactionTestCase):
             {
                 "id": artifact.id,
                 "groupId": artifact.group_id,
-                "kind": "chart",
+                "kind": "visual",
                 "title": "Park visits",
                 "version": 1,
                 "createdAt": detail["createdAt"],
-                "content": '{"type": "bar"}',
+                "content": "bars()",
                 "language": None,
                 "messageId": self.reply.id,
                 "isDraft": False,
@@ -102,7 +103,7 @@ class ArtifactShapeTests(TransactionTestCase):
         self.assertEqual(self.sent(artifact), light)
 
     def test_lists_carry_the_content_of_the_newest_version_only(self):
-        first = self.make(ArtifactKind.CHART, "one")
+        first = self.make(ArtifactKind.VISUAL, "one")
         second = create_artifact_version_sync(first, content="two")
 
         carried = {row["id"]: row["content"] for row in self.listed()}
@@ -112,7 +113,7 @@ class ArtifactShapeTests(TransactionTestCase):
         self.assertEqual(older["content"], "one")
 
     def test_a_list_loads_only_what_it_sends(self):
-        first = self.make(ArtifactKind.CHART, "one")
+        first = self.make(ArtifactKind.VISUAL, "one")
         second = create_artifact_version_sync(first, content="two")
         pdf = self.make_pdf()
 
@@ -181,28 +182,19 @@ class ArtifactShapeTests(TransactionTestCase):
             conversation=self.chat, sender_type=SenderType.AI_ASSISTANT, message=""
         )
 
-    def test_downloads_are_named_after_the_title_and_typed_by_the_format(self):
-        slides = self.make(ArtifactKind.PPTX, '{"title": "Parks", "slides": []}')
-        powerpoint = (
-            "application/vnd.openxmlformats-officedocument"
-            ".presentationml.presentation"
-        )
-        for artifact, query, name, mime_type, start in (
-            (slides, "", "park_visits.pptx", powerpoint, b"PK"),
-            (slides, "?format=pdf", "park_visits.pdf", "application/pdf", b"%PDF"),
-            (self.make_pdf(), "", "park_visits.pdf", "application/pdf", PDF),
+    def test_a_pdf_is_downloaded_as_the_file_it_is(self):
+        for title, name in (
+            ("Park visits", 'filename="park_visits.pdf"'),
+            ("Été", "filename*=utf-8''%C3%A9t%C3%A9.pdf"),
         ):
-            with self.subTest(kind=artifact.kind, query=query):
-                file = self.client.get(f"/api/artifacts/{artifact.id}/download/{query}")
-                self.assertEqual(file["Content-Type"], mime_type)
-                self.assertIn(f'filename="{name}"', file["Content-Disposition"])
-                self.assertTrue(file.content.startswith(start))
+            with self.subTest(title=title):
+                pdf = self.make_pdf(title)
+                file = self.client.get(f"/api/artifacts/{pdf.id}/download/")
+                self.assertEqual(file["Content-Type"], "application/pdf")
+                self.assertEqual(file["Content-Disposition"], f"attachment; {name}")
+                self.assertEqual(file.content, PDF)
 
-    def test_a_kind_without_that_format_is_refused(self):
-        chart = self.make(ArtifactKind.CHART, "{}")
-        for query, wanted in (("", "pdf"), ("?format=pptx", "pptx")):
-            answer = self.client.get(f"/api/artifacts/{chart.id}/download/{query}")
-            self.assertEqual(answer.status_code, 400)
-            self.assertEqual(
-                answer.json()["error"], f"{wanted} download is not supported for chart"
-            )
+    def test_only_a_pdf_has_a_file_on_the_server(self):
+        visual = self.make(ArtifactKind.VISUAL, "bars()")
+        answer = self.client.get(f"/api/artifacts/{visual.id}/download/")
+        self.assertEqual(answer.status_code, 404)

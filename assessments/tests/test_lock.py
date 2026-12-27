@@ -183,8 +183,8 @@ class ConversationScopeTests(AssessmentTestCase):
                 message=None,
                 title="Trail map",
                 content="Yosemite Falls",
-                kind=ArtifactKind.MARKDOWN,
-                source_tool="create_docx",
+                kind=ArtifactKind.DOCUMENT,
+                source_tool="make",
             )
             with self.subTest(chat=chat.title):
                 response = client.patch(

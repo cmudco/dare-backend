@@ -3,10 +3,17 @@ from typing import Any
 from django.db import models
 
 from artifacts.constants import ArtifactKind
-from artifacts.domain.kinds import KINDS
 from common.managers import ActiveObjectsManager
 from common.models import BaseModel
 from conversations.models import Conversation, Message
+
+
+class ArtifactManager(ActiveObjectsManager):
+    """Leaves out rows of a kind that is not in ``ArtifactKind``: the table keeps them,
+    but nothing can show them."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(kind__in=ArtifactKind.values)
 
 
 class ArtifactGroup(BaseModel):
@@ -108,7 +115,7 @@ class Artifact(BaseModel):
     kind = models.CharField(
         max_length=20,
         choices=ArtifactKind.choices,
-        help_text="What it is: decides how it is shown and downloaded.",
+        help_text="What it is: decides how it is shown.",
     )
     title = models.CharField(max_length=500, help_text="Title of the artifact.")
     content = models.TextField(
@@ -138,7 +145,7 @@ class Artifact(BaseModel):
         help_text="What the tool that made it keeps to recognize it.",
     )
 
-    active_objects = ActiveObjectsManager()
+    active_objects = ArtifactManager()
 
     # Not the tool: an edit by hand stands where the edited version stood, but no tool
     # made it.
@@ -194,7 +201,7 @@ class Artifact(BaseModel):
         version. A workflow has no view for a single version, so it sends all.
         """
         is_older_in_chat = self.conversation_id is not None and not self.is_newest
-        return KINDS[self.kind].in_lists and not is_older_in_chat
+        return self.kind != ArtifactKind.PDF and not is_older_in_chat
 
     def create_new_version(self, **changes: Any) -> "Artifact":
         """Save the group's next version: a copy of this one with ``changes``.

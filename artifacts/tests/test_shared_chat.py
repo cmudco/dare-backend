@@ -5,6 +5,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from artifacts.constants import ArtifactKind
+from artifacts.models import Artifact
 from artifacts.services.artifact_service import (
     create_artifact_sync,
     create_artifact_version_sync,
@@ -144,7 +145,27 @@ class SharedChatArtifactTests(TestCase):
             },
         )
 
+    def test_nobody_sees_a_version_of_a_kind_that_nothing_can_show(self):
+        page = create_artifact_version_sync(self.visual, kind="page", title="Page")
+        chart = self.make("Chart", self.reply)
+        rows = Artifact._base_manager.filter(id__in=(self.visual.id, chart.id))
+        rows.update(kind="chart")
+        self.publish()
+
+        for user in (self.owner, self.reader):
+            client = self.client_of(user)
+            self.assertEqual(self.titles(client), {"Page"})
+            for hidden in (self.visual, chart):
+                detail = client.get(f"{self.url}{hidden.id}/")
+                self.assertEqual(detail.status_code, 404)
+        [copied] = self.chat.clone(user=self.owner).artifacts.all()
+        self.assertEqual(copied.title, "Page")
+        after = create_artifact_version_sync(page, title="Page, corrected")
+        self.assertEqual((after.version, after.group), (3, self.visual.group))
+        self.assertEqual(rows.count(), 2)
+
     def test_a_visitor_changes_and_downloads_nothing(self):
+        Artifact.active_objects.update(kind=ArtifactKind.PDF)
         self.publish()
         block = {"messageId": self.reply.id, "language": "js", "content": "1"}
         artifact_url = f"/api/artifacts/{self.visual.id}/"
