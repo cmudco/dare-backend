@@ -15,6 +15,7 @@ from copy import deepcopy
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from artifacts.constants import USE_SKILL
 from conversations.constants import (
     OPEN_TOOL_CALLS,
     SEARCH_TOOL_RESULTS,
@@ -23,6 +24,7 @@ from conversations.constants import (
     ToolCallStatus,
 )
 from core.services.dtos.tool_dto import ToolCallRequest, ToolCallResult
+from skills.services.library import get_skill, has_skill
 
 from .things_made import saved_version
 
@@ -236,6 +238,9 @@ def _history_result_text(row: Any, call_id: str, web_quotes: str = "") -> str:
             "(Search results for this call were not stored. This does not "
             "mean the search returned nothing.)"
         )
+    if row.tool_name == USE_SKILL and has_skill(row.arguments["name"]):
+        # What is made later in the chat follows the same instructions.
+        return get_skill(row.arguments["name"]).text
     if (row.model_text_chars or 0) > TOOL_RESULT_HISTORY_MAX_CHARS:
         # Never a cut-off excerpt: seeing one, models retract the sound answer
         # they gave when they had the full text.
