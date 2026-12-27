@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from conversations.constants import SOCRATIC_HISTORY_LIMIT, RagMode, SenderType
 from core.services.dtos.ensemble_dto import EnsembleRequest
+from skills.services.library import has_skill
 
 
 class MessageValidationService:
@@ -85,6 +86,7 @@ class MessageValidationService:
             "audio_transcription_enabled": data.get("audio_transcription_enabled"),
             "audio_transcription_settings": data.get("audio_transcription_settings"),
             "artifacts_enabled": data.get("artifacts_enabled", False),
+            "skill": cls._get_skill(data),
             # Vision support (base64 encoded images)
             "images": cls._get_list(data, "images"),
             # Socratic learning features
@@ -133,6 +135,14 @@ class MessageValidationService:
         value = data.get(key, [])
         return value if isinstance(value, list) else []
 
+    @staticmethod
+    def _get_skill(data: Dict[str, Any]) -> Optional[str]:
+        """The skill picked for this message; the turn is refused for an unknown one."""
+        name = data.get("skill")
+        if name is not None and not has_skill(name):
+            raise ValueError(f"Unknown skill: {name}")
+        return name
+
     @classmethod
     def _get_rag_mode(cls, data: Dict[str, Any]) -> str:
         value = data.get("rag_mode", data.get("ragMode", cls.DEFAULT_RAG_MODE))
@@ -158,78 +168,3 @@ class MessageValidationService:
             if value is None or (isinstance(value, str) and not value.strip()):
                 return False, f"Missing required field: {field}"
         return True, None
-
-    @classmethod
-    def extract_llm_query_params(cls, data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Extract parameters specifically needed for LLM query.
-
-        Args:
-            data: Validated message data
-
-        Returns:
-            Dictionary of LLM query parameters
-        """
-        return {
-            "temperature": data.get("temperature", cls.DEFAULT_TEMPERATURE),
-            "effort": data.get("effort"),
-            "max_tokens": data.get("max_tokens", cls.DEFAULT_MAX_TOKENS),
-            "max_context_snippets": data.get(
-                "max_context_snippets", cls.DEFAULT_MAX_CONTEXT_SNIPPETS
-            ),
-            "document_similarity_threshold": data.get(
-                "document_similarity_threshold",
-                cls.DEFAULT_DOCUMENT_SIMILARITY_THRESHOLD,
-            ),
-            "rag_mode": cls._get_rag_mode(data),
-            "history_limit": data.get("history_limit", cls.DEFAULT_HISTORY_LIMIT),
-            "web_search_enabled": data.get("web_search_enabled"),
-            "web_fetch_enabled": data.get("web_fetch_enabled"),
-            "code_sandbox_enabled": bool(data.get("code_sandbox_enabled")),
-            "image_generation_enabled": data.get("image_generation_enabled"),
-            "image_generation_settings": data.get("image_generation_settings"),
-            "audio_transcription_enabled": data.get("audio_transcription_enabled"),
-            "audio_transcription_settings": data.get("audio_transcription_settings"),
-            "artifacts_enabled": data.get("artifacts_enabled", False),
-        }
-
-    @classmethod
-    def extract_context_ids(cls, data: Dict[str, Any]) -> Dict[str, List]:
-        """
-        Extract all context-related IDs from message data.
-
-        Args:
-            data: Validated message data
-
-        Returns:
-            Dictionary of ID lists
-        """
-        return {
-            "file_ids": data.get("file_ids", []),
-            "embedding_ids": data.get("embedding_ids", []),
-            "media_ids": data.get("media_ids", []),
-            "tag_ids": data.get("tag_ids", []),
-            "folder_ids": data.get("folder_ids", []),
-            "library_ids": data.get("library_ids", []),
-            "referenced_conversation_ids": data.get("referenced_conversation_ids", []),
-        }
-
-    @classmethod
-    def extract_socratic_params(cls, data: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Extract Socratic learning-specific parameters.
-
-        Args:
-            data: Validated message data
-
-        Returns:
-            Dictionary of Socratic parameters
-        """
-        return {
-            "enable_progress": data.get("enable_progress"),
-            "tracking_prompt": data.get("tracking_prompt", ""),
-            "learning_goals": data.get("learning_goals", ""),
-            "progress_llm_id": data.get("progress_llm_id"),
-            "bot_meta": data.get("bot_meta", {}),
-            "is_advanced": data.get("is_advanced"),
-        }

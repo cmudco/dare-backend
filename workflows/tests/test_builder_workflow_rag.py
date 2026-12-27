@@ -7,7 +7,7 @@ from core.services.dtos.builder import LLMQueryRequestBuilder
 
 
 def _llm(provider="openai"):
-    return SimpleNamespace(provider=provider)
+    return SimpleNamespace(provider=provider, supports_tools=provider != "llama")
 
 
 class WorkflowRequestBuilderRagTests(SimpleTestCase):

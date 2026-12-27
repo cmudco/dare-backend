@@ -1,10 +1,12 @@
 """Builder pattern for constructing LLMQueryRequest from dictionaries."""
 
 from dataclasses import replace
-from typing import Any, Dict, Optional, Tuple
+from typing import AbstractSet, Any, Dict, Optional, Set, Tuple
 
-from conversations.constants import SOCRATIC_HISTORY_LIMIT, Provider, RagMode
+from artifacts.constants import ARTIFACT_TOOL_NAMES
+from conversations.constants import SOCRATIC_HISTORY_LIMIT, RagMode
 from core.services.image_formats import to_provider_data_url
+from core.services.model_capabilities import can_use_tools
 from users.constants import AuthSourceChoice
 
 from .context_dto import ContextConfig
@@ -16,26 +18,27 @@ from .socratic_dto import SocraticConfig
 # Socratic models need room for a full answer; reasoning shares the output budget.
 SOCRATIC_MIN_MAX_TOKENS = 32000
 
-# Artifact-creating DARE tools require large output budgets because the entire
-# artifact payload (docx blocks, mermaid code, React component, etc.) is
-# serialized into the tool-call input. A 2048-token cap truncates the tool call
-# and silently drops the artifact.
-ARTIFACT_TOOL_SLUGS = frozenset(
-    {
-        "create_diagram",
-        "create_chart",
-        "create_docx",
-        "create_pptx",
-        "create_react_component",
-        "update_artifact",
-        "update_artifact_inline",
-    }
-)
-ARTIFACT_MIN_MAX_TOKENS = 8000
+# The source of a page or a deck is one argument of a tool call; a lower cap cuts the
+# call off and nothing gets made. The skills were tested with this much room.
+ARTIFACT_MIN_MAX_TOKENS = 16000
+
+# What the payload may ask for and a model without tools goes without.
+_NEEDS_TOOLS = {
+    "artifacts_enabled": False,
+    "skill": None,
+    "mcp_server_ids": [],
+    "dare_tool_slugs": [],
+}
 
 # Tools that belong to the memory feature and are switched by its toggle
 # rather than chosen from the tool drawer.
 MEMORY_TOOL_SLUGS = frozenset({"search_sessions"})
+
+
+def _switched(slugs: Set[str], names: AbstractSet[str], on: bool) -> Set[str]:
+    """``slugs`` with the tools of a switch, or without them: it owns its tools,
+    whatever the payload's own list says."""
+    return slugs | names if on else slugs - names
 
 
 def _provider_ready(image: Dict[str, Any]) -> Dict[str, Any]:
@@ -48,14 +51,14 @@ def _provider_ready(image: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def resolve_agentic_rag(
-    context: ContextConfig, llm: Optional[Any], selected_slugs: set
+    context: ContextConfig, has_tools: bool, selected_slugs: set
 ) -> ContextConfig:
     """Resolve agentic RAG for a request being built.
 
     Agentic mode exposes retrieval as the ``search_documents`` tool the model
     calls on demand instead of pre-injecting context. Fall back to advanced
-    pre-injection when there is nothing to search or the provider cannot call
-    tools (llama), so agentic never silently disables RAG. Mutates
+    pre-injection when there is nothing to search or the model cannot call
+    tools, so agentic never silently disables RAG. Mutates
     ``selected_slugs`` in place; returns the (possibly downgraded) context.
     """
     if context.rag_mode != RagMode.AGENTIC:
@@ -66,8 +69,7 @@ def resolve_agentic_rag(
         or context.folder_ids
         or context.library_ids
     )
-    provider_supports_tools = getattr(llm, "provider", None) != Provider.LLAMA.value
-    if has_sources and provider_supports_tools:
+    if has_sources and has_tools:
         selected_slugs.add("search_documents")
         return context
     return replace(context, rag_mode=RagMode.ADVANCED)
@@ -107,6 +109,11 @@ class LLMQueryRequestBuilder:
         Returns:
             Fully constructed LLMQueryRequest with conversation defaults applied
         """
+        has_tools = can_use_tools(llm)
+        if not has_tools:
+            message_data = {**message_data, **_NEEDS_TOOLS}
+            held_tools = ()
+
         # Build context config
         context = ContextConfig(
             file_ids=message_data.get("file_ids", []),
@@ -155,26 +162,19 @@ class LLMQueryRequestBuilder:
         if is_socratic_bots:
             max_tokens = max(max_tokens, SOCRATIC_MIN_MAX_TOKENS)
 
-        # The Artifacts toggle injects the full artifact toolkit (see the slug
-        # union below). The artifact token floor must therefore apply whenever the
-        # toggle is on OR an artifact tool was explicitly selected in the drawer:
-        # the artifact payload travels as the tool-call input, and a low cap
-        # truncates it mid-stream so the artifact is silently dropped.
-        artifacts_enabled = message_data.get("artifacts_enabled", False)
+        skill = message_data.get("skill")
+        makes_artifacts = bool(message_data.get("artifacts_enabled") or skill)
         requested_slugs = message_data.get("dare_tool_slugs") or []
 
         # The tool loop is shared with DARE chat, so gate defensively at the
         # boundary: Socratic Bots is a retrieval-only surface — no artifacts,
         # no MCP, whatever the payload claims.
         if is_socratic_bots:
-            artifacts_enabled = False
+            skill, makes_artifacts = None, False
             requested_slugs = [s for s in requested_slugs if s == "search_documents"]
 
-        loads_artifact_tools = artifacts_enabled or any(
-            slug in ARTIFACT_TOOL_SLUGS for slug in requested_slugs
-        )
-        if loads_artifact_tools and max_tokens < ARTIFACT_MIN_MAX_TOKENS:
-            max_tokens = ARTIFACT_MIN_MAX_TOKENS
+        if makes_artifacts:
+            max_tokens = max(max_tokens, ARTIFACT_MIN_MAX_TOKENS)
 
         # Build generation config
         generation = GenerationConfig(
@@ -198,6 +198,7 @@ class LLMQueryRequestBuilder:
                 "audio_transcription_settings"
             ),
             structured_spec=message_data.get("structured_spec"),
+            skill=skill,
         )
 
         # Build media config
@@ -218,27 +219,21 @@ class LLMQueryRequestBuilder:
             () if is_socratic_bots else tuple(message_data.get("mcp_server_ids") or [])
         )
 
-        # Extract DARE tool slugs from frontend payload. When the Artifacts toggle
-        # is on, inject the full artifact toolkit regardless of the drawer selection
-        # so the model can CREATE artifacts (create_docx/create_diagram/etc.), not
-        # just fork a new version off an existing one via update_artifact. The
-        # toggle is the source of truth here: it unions over the drawer selection.
         selected_slugs = set(requested_slugs)
-        if artifacts_enabled:
-            selected_slugs |= ARTIFACT_TOOL_SLUGS
 
         # Anonymous (public bot) sessions never run the agentic tool loop:
         # downgrade before resolution so no tool slug is ever added for them.
         if is_socratic_bots and user is None and context.rag_mode == RagMode.AGENTIC:
             context = replace(context, rag_mode=RagMode.ADVANCED)
 
-        context = resolve_agentic_rag(context, llm, selected_slugs)
+        context = resolve_agentic_rag(context, has_tools, selected_slugs)
 
-        # The memory toggle controls access to conversation search.
-        if context.use_memory:
-            selected_slugs |= MEMORY_TOOL_SLUGS
-        else:
-            selected_slugs -= MEMORY_TOOL_SLUGS
+        selected_slugs = _switched(
+            selected_slugs, ARTIFACT_TOOL_NAMES, on=makes_artifacts
+        )
+        selected_slugs = _switched(
+            selected_slugs, MEMORY_TOOL_SLUGS, on=has_tools and context.use_memory
+        )
 
         dare_tool_slugs = tuple(selected_slugs)
 
@@ -314,13 +309,15 @@ class LLMQueryRequestBuilder:
             library_ids: Shared library IDs to retrieve context from
             web_fetch_enabled: Enable provider web fetch for this step
             mcp_server_ids: Connected MCP servers whose tools the step may call
-            artifacts_enabled: Expose artifact-creating DARE tools to the step
+            artifacts_enabled: Let the step make things
 
         Returns:
             Fully constructed LLMQueryRequest for workflow execution
         """
-        if artifacts_enabled and max_tokens < ARTIFACT_MIN_MAX_TOKENS:
-            max_tokens = ARTIFACT_MIN_MAX_TOKENS
+        has_tools = can_use_tools(llm)
+        makes_artifacts = has_tools and artifacts_enabled
+        if makes_artifacts:
+            max_tokens = max(max_tokens, ARTIFACT_MIN_MAX_TOKENS)
 
         context = ContextConfig(
             file_ids=file_ids or [],
@@ -346,10 +343,8 @@ class LLMQueryRequestBuilder:
             web_fetch_enabled=web_fetch_enabled,
         )
 
-        selected_slugs: set = set()
-        if artifacts_enabled:
-            selected_slugs |= ARTIFACT_TOOL_SLUGS
-        context = resolve_agentic_rag(context, llm, selected_slugs)
+        selected_slugs = _switched(set(), ARTIFACT_TOOL_NAMES, on=makes_artifacts)
+        context = resolve_agentic_rag(context, has_tools, selected_slugs)
 
         return LLMQueryRequest(
             message=message,
@@ -359,6 +354,6 @@ class LLMQueryRequestBuilder:
             context=context,
             generation=generation,
             workflow_run_step_obj=workflow_run_step_obj,
-            mcp_server_ids=tuple(mcp_server_ids or []),
+            mcp_server_ids=tuple(mcp_server_ids or []) if has_tools else (),
             dare_tool_slugs=tuple(selected_slugs),
         )

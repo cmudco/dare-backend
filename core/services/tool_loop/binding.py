@@ -29,8 +29,7 @@ class ArtifactHost:
     Artifact tools and the MCP PDF bridge persist against exactly one host:
     chat provides ``message``+``conversation``, workflows provide
     ``workflow_run_step``. ``event_context`` carries the host's correlation
-    keys (already camelCase) merged into every ``artifact_created`` /
-    ``artifact_updated`` payload.
+    keys (already camelCase) merged into every ``artifact_saved`` payload.
     """
 
     message: Optional[Any] = None

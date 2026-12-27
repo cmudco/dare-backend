@@ -17,6 +17,7 @@ from channels.db import database_sync_to_async
 from django.db.models import Prefetch
 from django.db.models.functions import Left, Length
 
+from artifacts.domain.kinds import KINDS
 from artifacts.models import Artifact
 from conversations.constants import (
     MAX_TOOL_ROUNDS,
@@ -36,8 +37,9 @@ from .tool_turn_helpers import (
 
 logger = logging.getLogger(__name__)
 
-# Maximum artifact content to include in LLM context (chars, ~2k tokens)
-MAX_ARTIFACT_CONTENT_IN_CONTEXT = 8000
+# How much of an artifact's source the model sees again: whole pages, so that it can
+# change them by their parts.
+MAX_ARTIFACT_CONTENT_IN_CONTEXT = 24_000
 
 # Assistant messages (counted from the newest) whose tool calls replay as
 # full structured turns; older ones compress to a one-line usage note.
@@ -84,7 +86,10 @@ def _files_read(reply: Optional[Message]) -> List[str]:
 
 @database_sync_to_async
 def get_conversation_history(
-    conversation: Conversation, limit: int = 10, before: Optional[Message] = None
+    conversation: Conversation,
+    limit: int = 10,
+    before: Optional[Message] = None,
+    replay_calls: bool = True,
 ) -> list:
     """Retrieves recent chat history for AI context, including tool turns and artifacts.
 
@@ -99,6 +104,8 @@ def get_conversation_history(
     Args:
         conversation: Conversation instance
         limit: Maximum number of messages to retrieve
+        replay_calls: False for a model without tools, which refuses tool turns;
+            it gets the compact suffix for every message
 
     Returns:
         Flat list of message dictionaries in internal (OpenAI) format
@@ -204,7 +211,8 @@ def get_conversation_history(
             if call.tool_name not in REQUESTED_TOOLS
         ]
         replayed = (
-            bool(tool_calls)
+            replay_calls
+            and bool(tool_calls)
             and assistant_recency.get(msg.id, 0) < TOOL_HISTORY_MESSAGE_WINDOW
         )
 
@@ -302,7 +310,7 @@ def _format_artifact_for_history(artifact: "Artifact") -> str:
     Provides structured context that helps the LLM understand:
     - Artifact identity (ID, title, group)
     - Type and version for context
-    - Complete content for string-based modifications
+    - Complete content for string-based modifications, unless it is a finished file
 
     Args:
         artifact: Artifact model instance
@@ -310,6 +318,11 @@ def _format_artifact_for_history(artifact: "Artifact") -> str:
     Returns:
         Formatted string with artifact metadata and content
     """
+    header = f"""[Artifact #{artifact.id}] {artifact.title}
+Type: {artifact.kind} | Version: v{artifact.version} | Group: {artifact.group_id}"""
+    if not KINDS[artifact.kind].in_lists:
+        return header
+
     # Truncate very large artifacts to prevent context explosion
     content_to_include = artifact.content
     if len(content_to_include) > MAX_ARTIFACT_CONTENT_IN_CONTEXT:
@@ -318,8 +331,7 @@ def _format_artifact_for_history(artifact: "Artifact") -> str:
             + f"\n... [truncated, {len(artifact.content)} total chars]"
         )
 
-    return f"""[Artifact #{artifact.id}] {artifact.title}
-Type: {artifact.kind} | Version: v{artifact.version} | Group: {artifact.group_id}
+    return f"""{header}
 --- Content ---
 {content_to_include}
 --- End Content ---"""

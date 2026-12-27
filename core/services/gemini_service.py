@@ -430,7 +430,8 @@ class GeminiService:
                 func_decl = types.FunctionDeclaration(
                     name=func.get("name", ""),
                     description=func.get("description", ""),
-                    parameters=func.get("parameters", {}),
+                    # Not ``parameters``: Gemini refuses additionalProperties there.
+                    parameters_json_schema=func.get("parameters", {}),
                 )
                 function_declarations.append(func_decl)
 

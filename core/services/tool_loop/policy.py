@@ -22,6 +22,7 @@ class ToolRefusal(models.TextChoices):
     NEXT_STEP = "next_step", _(
         "Manual mode does one action per reply. Ask for this next."
     )
+    NOT_OFFERED = "not_offered", _("This chat has no such tool.")
     NEEDS_SINGLE_MODEL = "needs_single_model", _(
         "Only a single model can do this; a panel or council would do it once "
         "per model."
@@ -49,6 +50,10 @@ REFUSAL_NOTES = {
     ToolRefusal.NEXT_STEP: (
         "Not run: the user guides this chat one action at a time, and this reply's "
         "action has already run. Answer from what it returned."
+    ),
+    ToolRefusal.NOT_OFFERED: (
+        "Not run: you have no tool of this name. Use only the tools you were given in "
+        "this turn, or answer without one."
     ),
     ToolRefusal.NEEDS_SINGLE_MODEL: (
         "Not run: several models are answering together and each would do this "

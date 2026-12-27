@@ -5,8 +5,8 @@ from artifacts.models import Artifact
 
 
 class ArtifactSerializer(serializers.ModelSerializer):
-    """One version of an artifact, the same in REST, socket events, chat history and
-    workflow results.
+    """One version of an artifact, the same in REST, socket events and workflow
+    results.
 
     ``content`` is null for a PDF, which is large, and for the older versions in a chat.
     The detail view of a chat has it: ``context={"complete": True}``. Workflows have no

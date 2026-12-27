@@ -18,6 +18,7 @@ class SocraticTokenBudgetTests(SimpleTestCase):
             identifier="gemini-3.8-flash",
             provider="gemini",
             is_reasoning=reasoning,
+            supports_tools=True,
             supports_effort=True,
             default_effort="medium",
             supports_temperature=True,

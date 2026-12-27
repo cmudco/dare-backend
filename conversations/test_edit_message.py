@@ -56,13 +56,14 @@ class EditMessageTests(TransactionTestCase):
             llm=self.old_model,
         )
 
-    def _edit(self, message, text):
+    def _edit(self, message, text, **options):
         async_to_sync(self.coordinator.handle_edit_message)(
             MessageValidationService.validate_and_parse(
                 {
                     "message_id": message.id,
                     "message": text,
                     "model_id": str(self.new_model.id),
+                    **options,
                 }
             )
         )
@@ -93,6 +94,31 @@ class EditMessageTests(TransactionTestCase):
             [(event["type"], event["id"]) for event in self._sent()],
             [("edit_message", self.question.id), ("message", self.reply.id)],
         )
+
+    def test_the_question_keeps_the_skill_it_was_last_sent_with(self):
+        for options, skill in (({"skill": "visual"}, "visual"), ({}, None)):
+            with self.subTest(skill=skill):
+                self._edit(self.question, "Capital of Utah?", **options)
+
+                self.question.refresh_from_db()
+                self.assertEqual(self.question.skill, skill)
+                edited, reply = self._sent()[-2:]
+                self.assertEqual((edited["skill"], reply["skill"]), (skill, None))
+
+    def test_a_new_message_keeps_the_skill_it_was_sent_with(self):
+        async_to_sync(self.coordinator.handle_new_message)(
+            MessageValidationService.validate_and_parse(
+                {
+                    "message": "Draw the states",
+                    "model_id": str(self.new_model.id),
+                    "skill": "visual",
+                }
+            )
+        )
+
+        question = self.conversation.messages.get(message="Draw the states")
+        self.assertEqual(question.skill, "visual")
+        self.assertEqual([event["skill"] for event in self._sent()], ["visual", None])
 
     def test_a_second_edit_keeps_the_first_version(self):
         self._edit(self.question, "Capital of Utah?")

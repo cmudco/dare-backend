@@ -12,7 +12,7 @@ def context_for(payload):
     return LLMQueryRequestBuilder.from_message_data(
         message="Who shared an attorney?",
         user=None,
-        llm=SimpleNamespace(provider="openai"),
+        llm=SimpleNamespace(provider="openai", supports_tools=True),
         message_data=MessageValidationService.validate_and_parse(
             {"message": "Who shared an attorney?", **payload}
         ),

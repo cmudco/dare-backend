@@ -11,7 +11,6 @@ from conversations.services.ensemble_service import (
     _parse_evaluation,
     ensemble_enabled_for,
 )
-from core.services.dtos.builder import ARTIFACT_TOOL_SLUGS
 from core.services.dtos.ensemble_dto import EnsembleRequest
 from feature_flags.models import FeatureFlag, UserFeatureOverride
 from users.models import User
@@ -49,9 +48,10 @@ class RolePolicyTests(SimpleTestCase):
                 "message": "q",
                 "ensemble": object(),
                 "artifacts_enabled": True,
+                "skill": "page",
                 "web_search_enabled": True,
                 "mcp_server_ids": [7],
-                "dare_tool_slugs": ["create_chart", "search_documents"],
+                "dare_tool_slugs": ["search_documents"],
                 "use_memory": True,
             },
             user_message="q",
@@ -63,6 +63,7 @@ class RolePolicyTests(SimpleTestCase):
     def test_responders_keep_tools_but_never_create_artifacts(self):
         data = self._turn().message_data_for("responder-1")
         self.assertFalse(data["artifacts_enabled"])
+        self.assertIsNone(data["skill"])
         self.assertTrue(data["web_search_enabled"])
         self.assertEqual(data["dare_tool_slugs"], ["search_documents"])
         self.assertNotIn("ensemble", data)
@@ -72,14 +73,17 @@ class RolePolicyTests(SimpleTestCase):
         self.assertFalse(data["web_search_enabled"])
         self.assertEqual(data["mcp_server_ids"], [])
         self.assertEqual(data["dare_tool_slugs"], [])
+        self.assertFalse(data["artifacts_enabled"])
+        self.assertIsNone(data["skill"])
         self.assertFalse(data["use_memory"])
 
     def test_chairman_owns_artifacts_and_nothing_else(self):
         data = self._turn().message_data_for("chairman")
         self.assertTrue(data["artifacts_enabled"])
+        self.assertEqual(data["skill"], "page")
         self.assertFalse(data["web_search_enabled"])
         self.assertEqual(data["mcp_server_ids"], [])
-        self.assertTrue(set(data["dare_tool_slugs"]) <= ARTIFACT_TOOL_SLUGS)
+        self.assertEqual(data["dare_tool_slugs"], [])
 
 
 class EvaluationParsingTests(SimpleTestCase):

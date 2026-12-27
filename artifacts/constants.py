@@ -23,6 +23,12 @@ class ArtifactKind(models.TextChoices):
     SVG = "svg", "SVG Image"
 
 
+# The tools a model makes things with. A chat has all of them or none.
+USE_SKILL = "use_skill"
+MAKE = "make"
+CHANGE = "change"
+ARTIFACT_TOOL_NAMES = frozenset({USE_SKILL, MAKE, CHANGE})
+
 # How long a tool waits to hear from the browser whether a new version ran.
 REPORT_TIMEOUT_SECONDS = 5
 

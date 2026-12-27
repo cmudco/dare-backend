@@ -141,6 +141,7 @@ class QuillmarkExecutionBridgeTests(SimpleTestCase):
     async def test_a_refused_call_keeps_the_reason_the_service_gave(self):
         ctx = _chat_ctx()
         ctx.policy = RunFreely()
+        ctx.offered_tools = {"monid__run"}
         ctx.store = AsyncMock(turn_key="42")
         ctx.emitter = AsyncMock()
         refusal = {

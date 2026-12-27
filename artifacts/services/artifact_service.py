@@ -32,6 +32,7 @@ def create_artifact_sync(
     kind: str,
     source_tool: str,
     language: Optional[str] = None,
+    position: Optional[int] = None,
     metadata: Optional[Dict[str, Any]] = None,
     workflow_run_step=None,
 ) -> Artifact:
@@ -55,6 +56,7 @@ def create_artifact_sync(
             content=content,
             kind=kind,
             language=language,
+            position=position,
             source_tool=source_tool,
             metadata=metadata or {},
         )
@@ -102,15 +104,20 @@ def open_snippet_artifact(
     return artifact, True
 
 
-def create_artifact_version_sync(artifact: Artifact, **changes: Any) -> Artifact:
-    """Save the next version of the thing that ``artifact`` is any version of.
+def lock_newest_version(artifact: Artifact) -> Artifact:
+    """The newest version of the thing that ``artifact`` is any version of.
 
-    It is a copy of the newest one with ``changes``.
+    Until the transaction ends, whoever else wants to save a version waits here, then
+    finds the one saved meanwhile.
     """
-    with transaction.atomic():
-        # Whoever saves a version at the same time waits here, then finds this one.
-        group = ArtifactGroup.objects.select_for_update().get(id=artifact.group_id)
-        return group.versions.latest("version").create_new_version(**changes)
+    group = ArtifactGroup.objects.select_for_update().get(id=artifact.group_id)
+    return group.versions.latest("version")
+
+
+@transaction.atomic
+def create_artifact_version_sync(artifact: Artifact, **changes: Any) -> Artifact:
+    """Save the next version: a copy of the newest one with ``changes``."""
+    return lock_newest_version(artifact).create_new_version(**changes)
 
 
 create_artifact_version = sync_to_async(create_artifact_version_sync)

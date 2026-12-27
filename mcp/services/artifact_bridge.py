@@ -205,6 +205,7 @@ async def maybe_create_pdf_artifact(
         )
         source_tool = f"{server_slug}__{tool_name}"
         made = {
+            "kind": ArtifactKind.PDF,
             "message": host.message,
             "title": meta["title"],
             "content": data_uri,
@@ -221,17 +222,14 @@ async def maybe_create_pdf_artifact(
         )
         if existing:
             artifact = await create_artifact_version(existing, **made)
-            event_type = "artifact_updated"
         else:
             artifact = await create_artifact(
                 conversation=host.conversation,
                 workflow_run_step=host.workflow_run_step,
-                kind=ArtifactKind.PDF,
                 **made,
             )
-            event_type = "artifact_created"
 
-        await send_artifact(event_type, artifact, host, send_callback)
+        await send_artifact(artifact, host, send_callback)
 
         bridged = {
             "artifact_id": artifact.id,

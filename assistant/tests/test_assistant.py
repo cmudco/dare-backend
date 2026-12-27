@@ -678,6 +678,7 @@ class AssistantModeTests(AssistantTestCase):
             user=self.user,
             send_callback=AsyncMock(),
             policy=RunFreely(),
+            offered_tools=frozenset({PROPOSE_CHANGES}),
             account_host=AccountHost(mode=InteractionMode.AUTOMATED),
             emitter=AsyncMock(),
             store=AsyncMock(turn_key="reply"),

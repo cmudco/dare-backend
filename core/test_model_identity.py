@@ -2,6 +2,8 @@ from types import SimpleNamespace
 
 from django.test import SimpleTestCase
 
+from conversations.models import LLM
+from conversations.services.llm_filter_service import _litellm_entry, _llm_entry
 from core.services.custom_llm_service import CustomLLMService
 from core.services.dtos import LLMDescriptor
 from core.services.model_capabilities import ModelCapabilities
@@ -10,6 +12,7 @@ from core.services.model_identity import (
     gateway_web_search,
     normalize_identifier,
     resolve_family,
+    supports_tools,
     supports_vision,
 )
 
@@ -178,6 +181,57 @@ class GatewayWebSearchTests(SimpleTestCase):
         for model, route in cases.items():
             with self.subTest(model=model):
                 self.assertEqual(gateway_web_search(model), route)
+
+
+class SupportsToolsTests(SimpleTestCase):
+    WITHOUT = (
+        "bedrock/us.deepseek.r1-v1:0",
+        "wine-llama3-70b-instruct",
+        "us.meta.llama3-1-8b-instruct-v1:0",
+        "bedrock/us.meta.llama3-2-1b-instruct-v1:0",
+        "bedrock/us.meta.llama4-scout-17b-instruct-v1:0",
+        "bedrock/mistral.mistral-7b-instruct-v0:2",
+        "bedrock/mistral.mixtral-8x7b-instruct-v0:1",
+        "perplexity/sonar-pro",
+    )
+    WITH = (
+        "gpt-6.1-sol",
+        "wine-claude-opus-4-6",
+        "vertex_ai/gemini-3.1-flash-lite",
+        "bedrock/qwen.qwen3-32b-v1:0",
+        "bedrock/us.meta.llama3-3-70b-instruct-v1:0",
+        "bedrock/us.meta.llama3-2-90b-instruct-v1:0",
+        "groq/llama-3.1-8b-instant",
+        "groq/meta-llama/llama-4-scout-17b-16e-instruct",
+        # Only Bedrock's own address of these models is without tools.
+        "deepseek/deepseek-r1",
+        "deepseek/deepseek-reasoner",
+        "together_ai/deepseek-ai/DeepSeek-R1",
+        "fireworks_ai/accounts/fireworks/models/deepseek-r1",
+        "deepinfra/meta-llama/Meta-Llama-3-8B-Instruct",
+        "snowflake/llama4-maverick",
+        "together_ai/mistralai/Mixtral-8x7B-Instruct-v0.1",
+        "mistral-7b-instruct-v0.3",
+        "mistral/mistral-large-latest",
+        "a-model-nobody-knows",
+    )
+
+    def test_a_gateway_model_carries_what_its_name_says(self):
+        for names, expected in ((self.WITHOUT, False), (self.WITH, True)):
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertEqual(supports_tools(name), expected)
+                    handle = LLMDescriptor.from_litellm(
+                        None, name, "custom"
+                    ).to_dispatch_handle()
+                    self.assertEqual(handle.supports_tools, expected)
+                    entry = _litellm_entry(SimpleNamespace(pk=1), name)
+                    self.assertEqual(entry["supports_tools"], expected)
+
+    def test_the_picker_says_it_of_a_catalog_model_too(self):
+        for supported in (True, False):
+            entry = _llm_entry(LLM(supports_tools=supported))
+            self.assertEqual(entry["supports_tools"], supported)
 
 
 class SupportsVisionTests(SimpleTestCase):

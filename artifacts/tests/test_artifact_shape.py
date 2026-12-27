@@ -1,7 +1,6 @@
 """An artifact looks the same wherever the browser meets it."""
 
 import base64
-import json
 
 from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
@@ -16,7 +15,6 @@ from artifacts.services.artifact_service import (
 from artifacts.services.events import send_artifact
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
-from conversations.services.message_coordinator import MessageCoordinator
 from core.services.tool_loop.binding import ArtifactHost
 
 PDF = b"%PDF-1.4 Yosemite"
@@ -60,25 +58,12 @@ class ArtifactShapeTests(TransactionTestCase):
             events.append(event)
 
         host = ArtifactHost(message=self.reply, conversation=self.chat)
-        async_to_sync(send_artifact)("artifact_created", artifact, host, send)
+        async_to_sync(send_artifact)(artifact, host, send)
         [event] = events
-        self.assertEqual(event.pop("type"), "artifact_created")
+        self.assertEqual(event.pop("type"), "artifact_saved")
         return event
 
-    def history(self):
-        """The artifacts a chat gets when its socket opens."""
-        payloads = []
-
-        async def send(payload):
-            payloads.append(json.loads(payload))
-
-        coordinator = MessageCoordinator(
-            conversation=self.chat, user=self.user, platform="DARE", send_callback=send
-        )
-        async_to_sync(coordinator.send_conversation_history)()
-        return payloads[0]["artifacts"]
-
-    def test_list_detail_event_and_history_agree(self):
+    def test_list_detail_and_event_agree(self):
         artifact = self.make(ArtifactKind.CHART, '{"type": "bar"}')
 
         detail = self.client.get(f"{self.url}{artifact.id}/").json()
@@ -101,7 +86,6 @@ class ArtifactShapeTests(TransactionTestCase):
         )
         self.assertEqual(self.listed(), [detail])
         self.assertEqual(self.sent(artifact), detail)
-        self.assertEqual(self.history(), [detail])
 
     def test_only_the_detail_view_carries_a_pdf(self):
         artifact = self.make_pdf()
@@ -112,18 +96,27 @@ class ArtifactShapeTests(TransactionTestCase):
         light = {**detail, "content": None}
         self.assertEqual(self.listed(), [light])
         self.assertEqual(self.sent(artifact), light)
-        self.assertEqual(self.history(), [light])
 
     def test_lists_carry_the_content_of_the_newest_version_only(self):
         first = self.make(ArtifactKind.CHART, "one")
         second = create_artifact_version_sync(first, content="two")
 
-        carried = {second.id: "two", first.id: None}
-        for rows in (self.listed(), self.history()):
-            self.assertEqual({row["id"]: row["content"] for row in rows}, carried)
+        carried = {row["id"]: row["content"] for row in self.listed()}
+        self.assertEqual(carried, {second.id: "two", first.id: None})
         self.assertEqual(self.sent(second)["content"], "two")
         older = self.client.get(f"{self.url}{first.id}/").json()
         self.assertEqual(older["content"], "one")
+
+    def test_a_version_saved_by_hand_has_plain_line_endings(self):
+        page = self.make(ArtifactKind.PAGE, "<h1>Zion</h1>\n<p>Up</p>")
+
+        self.client.patch(
+            f"/api/artifacts/{page.id}/content/",
+            {"content": "<h1>Zion</h1>\r\n<p>Down</p>"},
+            format="json",
+        )
+
+        self.assertEqual(self.listed()[0]["content"], "<h1>Zion</h1>\n<p>Down</p>")
 
     def test_downloads_are_named_after_the_title_and_typed_by_the_format(self):
         slides = self.make(ArtifactKind.PPTX, '{"title": "Parks", "slides": []}')

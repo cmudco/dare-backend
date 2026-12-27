@@ -53,6 +53,7 @@ from core.services.dtos import (
     ToolCallRequest,
     ToolLoopConfig,
 )
+from core.services.llm_helpers.standard_message_helpers import with_system_note
 from core.services.llm_helpers.tool_turn_helpers import (
     build_assistant_tool_call_turn,
     build_tool_budget_spent_turn,
@@ -66,6 +67,7 @@ from core.services.provider_tool_requests import (
 )
 from core.services.tool_loop.binding import ToolLoopBinding
 from core.services.tool_loop.events import ToolEventEmitter
+from core.services.tool_loop.tool import tool_name
 from dare_tools.services.retrieval_tool_executor import RetrievalScope
 
 logger = logging.getLogger(__name__)
@@ -108,16 +110,6 @@ EMPTY_REPLY_NOTE = (
     "Important: return a substantive answer. Do not end the turn with empty content. "
     "If the request is ambiguous, state your interpretation and answer it directly."
 )
-
-
-def _with_system_note(
-    messages: List[Dict[str, Any]], note: str
-) -> List[Dict[str, Any]]:
-    """The prompt with ``note`` at the end of its system message."""
-    if messages and messages[0].get("role") == "system":
-        first, *rest = messages
-        return [{**first, "content": f"{first['content']}\n\n{note}"}, *rest]
-    return [{"role": "system", "content": note}, *messages]
 
 
 class ToolLoopService:
@@ -207,7 +199,7 @@ class ToolLoopService:
             return ToolLoopResult(cancelled=True)
         messages = list(prepared.messages)
         if note := await binding.policy.opening_note(prepared.tools or []):
-            messages = _with_system_note(messages, note)
+            messages = with_system_note(messages, note)
         logger.info(
             "[journey] mid=%s prepared: %d prompt turns, %d tools, regenerate=%s",
             turn_key,
@@ -234,6 +226,7 @@ class ToolLoopService:
             artifact_host=binding.artifact_host,
             account_host=binding.account_host,
             policy=binding.policy,
+            offered_tools=frozenset(map(tool_name, prepared.tools or [])),
         )
 
         result = ToolLoopResult()
@@ -483,8 +476,8 @@ class ToolLoopService:
                 if not round_has_text and not text_accum and not empty_stream_retried:
                     # Anthropic can occasionally close a successful HTTP 200
                     # stream with usage but no content block. Retry once with
-                    # the identical prepared turn; this is safe because no
-                    # text was emitted and no tool was executed.
+                    # the same turn and a note; this is safe because no text was
+                    # emitted and the round called no tool.
                     empty_stream_retried = True
                     logger.warning(
                         "[ToolLoopService] Provider returned an empty stream; "
@@ -498,6 +491,10 @@ class ToolLoopService:
                             if isinstance(prior_content, list)
                             else f"{prior_content}\n\n{EMPTY_REPLY_NOTE}"
                         )
+                    else:
+                        # The last turn is a tool's result: a model that made
+                        # something may think that nothing is left to say.
+                        messages.append({"role": "user", "content": EMPTY_REPLY_NOTE})
                     continue
                 break  # The model answered in text — the turn is done.
 
@@ -520,6 +517,7 @@ class ToolLoopService:
                     pending_calls,
                     replace(
                         ctx,
+                        position=len(text_accum),
                         after_hosted_tool=hosted_tool_ran,
                         earlier_calls=tuple(called),
                         held_tools=held_tools,
@@ -537,7 +535,10 @@ class ToolLoopService:
             messages.extend(
                 build_tool_result_turn(tool_result) for tool_result in tool_results
             )
-            called += [call.name for call in pending_calls]
+            # What nobody offered was refused, so it is no action either.
+            called += [
+                call.name for call in pending_calls if call.name in ctx.offered_tools
+            ]
             result.tool_calls_made = len(called)
             allowed = {
                 REQUESTED_TOOLS.get(tool_result.tool_name)

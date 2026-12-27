@@ -23,13 +23,15 @@ class KindTraits:
     mime_type: str
     # False: too large for lists and events, which carry null instead of the content.
     in_lists: bool = True
+    # The browser runs it in the locked frame and reports whether that worked.
+    is_run: bool = False
 
 
 KINDS = {
-    ArtifactKind.VISUAL: KindTraits("js", "text/javascript"),
-    ArtifactKind.PAGE: KindTraits("html", "text/html"),
-    ArtifactKind.SLIDES: KindTraits("pptx", _POWERPOINT),
-    ArtifactKind.DOCUMENT: KindTraits("docx", _WORD),
+    ArtifactKind.VISUAL: KindTraits("js", "text/javascript", is_run=True),
+    ArtifactKind.PAGE: KindTraits("html", "text/html", is_run=True),
+    ArtifactKind.SLIDES: KindTraits("pptx", _POWERPOINT, is_run=True),
+    ArtifactKind.DOCUMENT: KindTraits("docx", _WORD, is_run=True),
     ArtifactKind.MARKDOWN: KindTraits("md", "text/markdown"),
     ArtifactKind.CODE: KindTraits("txt", "text/plain"),
     ArtifactKind.DIAGRAM: KindTraits("mmd", "text/mermaid"),

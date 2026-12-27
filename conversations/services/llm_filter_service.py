@@ -44,7 +44,11 @@ from core.services.dtos.llm_descriptor_dto import (
     split_litellm_picker_id,
 )
 from core.services.model_capabilities import family_supports_temperature
-from core.services.model_identity import gateway_web_search, resolve_family
+from core.services.model_identity import (
+    gateway_web_search,
+    resolve_family,
+    supports_tools,
+)
 from feature_flags.services import is_flag_enabled_for_user
 
 # === Wallet metadata wire shape ============================================
@@ -109,6 +113,7 @@ def _llm_entry(model: LLM) -> Dict[str, Any]:
         "is_reasoning": model.is_reasoning,
         "supports_temperature": model.supports_temperature,
         "supports_effort": model.supports_effort,
+        "supports_tools": model.supports_tools,
         "supports_adaptive_thinking": model.supports_adaptive_thinking,
         "reasoning_level": model.reasoning_level,
         "default_effort": model.default_effort,
@@ -147,6 +152,7 @@ def _litellm_entry(litellm_key, model_name: str) -> Dict[str, Any]:
         "reasoning_level": None,
         "supports_temperature": family_supports_temperature(family, is_reasoning),
         "supports_effort": bool(family and family.supports_effort),
+        "supports_tools": supports_tools(model_name),
         "supports_adaptive_thinking": bool(
             family and family.supports_adaptive_thinking
         ),

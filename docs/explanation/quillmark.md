@@ -10,7 +10,7 @@ that speaks the Model Context Protocol.
 ```
 Browser ── Socket.IO ──> DARE web ── streamable-HTTP MCP ──> quillmark-mcp
    ▲                        │                                    │
-   │  artifact_created      │  fetches rendered PDF bytes        │  Typst render
+   │  artifact_saved        │  fetches rendered PDF bytes        │  Typst render
    └── (without the PDF) ◄──┘  over the compose network          ▼
                                                           cmu-quiver (templates)
 ```
@@ -46,9 +46,8 @@ served with `Content-Disposition: attachment`, so the browser cannot use it.
 4. Versions per quill+conversation: regenerating the same template in the
    same chat produces a new version in the same `ArtifactGroup` (version
    dropdown in the sidecar).
-5. Emits the standard `artifact_created` / `artifact_updated` websocket events, so the frontend
-   needs no new socket wiring. Their `content` is null: a PDF is large, so the browser fetches it
-   when it is opened.
+5. Emits the standard `artifact_saved` websocket event, so the frontend needs no new socket
+   wiring. Its `content` is null: a PDF is large, so the browser fetches it when it is opened.
 
 The hook lives in `conversations/services/tool_execution_service.py`. On a bridged result it
 rewrites the websocket payload and the LLM-facing result text, so no dead internal URL reaches the

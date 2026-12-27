@@ -2,6 +2,8 @@ from enum import Enum
 
 from django.db import models
 
+from artifacts.constants import USE_SKILL
+
 APP_NAME = "conversations"
 
 
@@ -97,6 +99,9 @@ class ToolApprovalDecision(models.TextChoices):
 # Longer tool results are searched in later turns instead of being replayed.
 TOOL_RESULT_HISTORY_MAX_CHARS = 2000
 SEARCH_TOOL_RESULTS = "search_tool_results"
+# Whose results are never searched: a search only copies passages of the others, and a
+# skill can simply be read again.
+UNSEARCHED_TOOLS = frozenset({SEARCH_TOOL_RESULTS, USE_SKILL})
 # A service can answer a failed call with a whole error page.
 MAX_TOOL_ERROR_CHARS = 2000
 

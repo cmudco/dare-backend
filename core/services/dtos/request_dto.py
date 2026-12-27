@@ -4,6 +4,8 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Optional
 
+from artifacts.constants import ARTIFACT_TOOL_NAMES
+
 from .context_dto import ContextConfig
 from .generation_dto import GenerationConfig
 from .llm_descriptor_dto import litellm_picker_id
@@ -135,6 +137,10 @@ class LLMQueryRequest:
     def requires_dare_tools(self) -> bool:
         """Check if DARE tools should be loaded."""
         return len(self.dare_tool_slugs) > 0
+
+    def can_make_artifacts(self) -> bool:
+        """Check if the model gets the tools to make things."""
+        return ARTIFACT_TOOL_NAMES.issubset(self.dare_tool_slugs)
 
     def with_conversation_defaults(self, conversation: Any) -> "LLMQueryRequest":
         """Apply conversation-level defaults for generation settings.

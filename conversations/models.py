@@ -72,6 +72,11 @@ class LLM(models.Model):
         default=True,
         help_text="Whether the model supports vision/image analysis (e.g., GPT-4V, Claude 3+, Gemini Pro Vision).",
     )
+    supports_tools = models.BooleanField(
+        default=True,
+        help_text="Whether this model can call tools. Without them a chat with it "
+        "searches documents up front and makes no visuals, pages or files.",
+    )
     supports_temperature = models.BooleanField(
         default=True,
         help_text="Whether this model accepts the temperature sampling parameter.",
@@ -195,6 +200,15 @@ class LLM(models.Model):
 
     class Meta:
         verbose_name_plural = "LLMs"
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(provider=Provider.LLAMA.value, supports_tools=True),
+                name="llama_without_tools",
+                violation_error_message=(
+                    "DARE passes no tools on to Llama models. Untick “Supports tools”."
+                ),
+            ),
+        ]
 
 
 class ModelGroup(models.Model):
@@ -594,7 +608,8 @@ class Conversation(BaseModel):
         default=False, help_text="Enable audio transcription for this conversation."
     )
     artifacts_enabled = models.BooleanField(
-        default=False, help_text="Enable artifact generation for long-form content."
+        default=True,
+        help_text="Let the model make visuals, pages, slides and documents.",
     )
     memory_enabled = models.BooleanField(
         default=False,
@@ -929,6 +944,7 @@ class Conversation(BaseModel):
                             else original_message.sender
                         ),
                         message=original_message.message,
+                        skill=original_message.skill,
                         llm=original_message.llm,
                         feedback_type=original_message.feedback_type,
                         feedback_text=original_message.feedback_text,
@@ -995,6 +1011,12 @@ class Message(BaseModel):
         help_text="Name or identifier of the sender.",
     )
     message = models.TextField(help_text="Content of the message.")
+    skill = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        help_text="Name of the skill the user picked for this message.",
+    )
     llm = models.ForeignKey(
         "conversations.LLM",
         on_delete=models.SET_NULL,

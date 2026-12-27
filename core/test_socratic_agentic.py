@@ -7,8 +7,9 @@ from unittest.mock import AsyncMock, patch
 from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase, TransactionTestCase
 
+from artifacts.constants import ARTIFACT_TOOL_NAMES
 from conversations.constants import RagMode
-from core.services.dtos.builder import ARTIFACT_TOOL_SLUGS, LLMQueryRequestBuilder
+from core.services.dtos.builder import LLMQueryRequestBuilder
 from core.services.dtos.context_dto import ContextConfig
 from core.services.dtos.generation_dto import GenerationConfig
 from core.services.dtos.media_dto import MediaConfig
@@ -23,7 +24,7 @@ from users.constants import AuthSourceChoice
 
 
 def _llm(provider="openai"):
-    return SimpleNamespace(provider=provider)
+    return SimpleNamespace(provider=provider, supports_tools=provider != "llama")
 
 
 class SocraticBuilderGatingTests(SimpleTestCase):
@@ -61,9 +62,11 @@ class SocraticBuilderGatingTests(SimpleTestCase):
         request = self._build(
             rag_mode=RagMode.AGENTIC,
             artifacts_enabled=True,
+            skill="page",
             mcp_server_ids=[3, 9],
-            dare_tool_slugs=["create_chart", "search_documents", "generate_image"],
+            dare_tool_slugs=["make", "search_documents", "generate_image"],
         )
+        self.assertIsNone(request.generation.skill)
         self.assertEqual(request.mcp_server_ids, ())
         self.assertEqual(request.dare_tool_slugs, ("search_documents",))
 
@@ -78,7 +81,7 @@ class SocraticBuilderGatingTests(SimpleTestCase):
             llm=_llm(),
             platform=None,
         )
-        self.assertLessEqual(ARTIFACT_TOOL_SLUGS, set(request.dare_tool_slugs))
+        self.assertLessEqual(ARTIFACT_TOOL_NAMES, set(request.dare_tool_slugs))
         self.assertEqual(request.mcp_server_ids, (3,))
 
 

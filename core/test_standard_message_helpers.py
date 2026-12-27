@@ -5,9 +5,16 @@ from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
+from artifacts.constants import ARTIFACT_TOOL_NAMES
 from conversations.constants import SenderType
-from conversations.models import Conversation, ConversationSummary, Message
-from core.services.dtos import ContextConfig, LLMQueryRequest
+from conversations.models import (
+    LLM,
+    Conversation,
+    ConversationSummary,
+    Message,
+    MessageToolCall,
+)
+from core.services.dtos import ContextConfig, GenerationConfig, LLMQueryRequest
 from core.services.llm_helpers.db_helpers import (
     get_audio_or_video_files,
     get_full_file_contents,
@@ -21,6 +28,7 @@ from core.services.llm_helpers.standard_message_helpers import (
     build_standard_messages,
 )
 from files.models import File
+from skills.services.library import get_skill, skills_note
 
 
 class SavedSystemPromptTests(SimpleTestCase):
@@ -74,28 +82,23 @@ class DocumentAccessStatusTests(SimpleTestCase):
         self.assertEqual(messages, [])
 
 
+@patch(
+    "core.services.llm_helpers.standard_message_helpers.get_selected_file_names",
+    new_callable=AsyncMock,
+    return_value=[],
+)
+@patch(
+    "core.services.llm_helpers.standard_message_helpers.add_semantic_context_to_messages",
+    new_callable=AsyncMock,
+    return_value=[],
+)
+@patch(
+    "core.services.llm_helpers.standard_message_helpers.get_prompt",
+    new_callable=AsyncMock,
+    return_value="Be brief.",
+)
 class FreshChatMessageTests(SimpleTestCase):
-    @patch(
-        "core.services.llm_helpers.standard_message_helpers.get_selected_file_names",
-        new_callable=AsyncMock,
-        return_value=[],
-    )
-    @patch(
-        "core.services.llm_helpers.standard_message_helpers.add_semantic_context_to_messages",
-        new_callable=AsyncMock,
-        return_value=[],
-    )
-    @patch(
-        "core.services.llm_helpers.standard_message_helpers.get_prompt",
-        new_callable=AsyncMock,
-        return_value=None,
-    )
-    async def test_plain_memory_off_chat_sends_only_the_user_message(
-        self,
-        _get_prompt,
-        _add_semantic_context,
-        _get_selected_file_names,
-    ):
+    async def test_plain_memory_off_chat_sends_only_the_user_message(self, *_):
         request = LLMQueryRequest(
             message="Hello",
             user=SimpleNamespace(id=1),
@@ -104,7 +107,33 @@ class FreshChatMessageTests(SimpleTestCase):
 
         result = await build_standard_messages(request, None, None)
 
-        self.assertEqual(result.messages, [{"role": "user", "content": "Hello"}])
+        self.assertEqual(
+            result.messages,
+            [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Hello"},
+            ],
+        )
+
+    async def test_a_chat_that_makes_things_knows_the_skills_and_the_picked_one(
+        self, *_
+    ):
+        request = LLMQueryRequest(
+            message="How visits changed",
+            user=SimpleNamespace(id=1),
+            generation=GenerationConfig(skill="slides"),
+            dare_tool_slugs=tuple(ARTIFACT_TOOL_NAMES),
+        )
+
+        result = await build_standard_messages(request, None, None)
+
+        system, skill, question = result.messages
+        self.assertEqual(system["content"], f"Be brief.\n\n{skills_note()}")
+        self.assertIn(get_skill("slides").text, skill["content"])
+        self.assertEqual(question["content"], "How visits changed")
+        stages = {stage["kind"]: stage for stage in result.context_trace["stages"]}
+        self.assertEqual(stages["skills"]["chars"], len(skills_note()))
+        self.assertEqual(stages["skill"]["name"], "slides")
 
 
 HELENS = {
@@ -138,7 +167,7 @@ class FileTurnHistoryTests(TransactionTestCase):
             user=self.user, conversation_id="file-turns", title="Volcanoes"
         )
 
-    def ask(self, text, file_ids):
+    def ask(self, text, file_ids, llm=None):
         """Build one turn's prompt, then store the reply as the chat flow does."""
         Message.active_objects.create(
             conversation=self.conversation,
@@ -154,6 +183,7 @@ class FileTurnHistoryTests(TransactionTestCase):
             message=text,
             user=self.user,
             conversation=self.conversation,
+            llm=llm,
             message_obj=reply,
             context=ContextConfig(file_ids=file_ids),
         )
@@ -181,6 +211,30 @@ class FileTurnHistoryTests(TransactionTestCase):
             ],
         )
         self.assertNotIn("57 people", str(second))
+
+    def test_a_model_without_tools_reads_of_earlier_calls_in_words(self, *_):
+        self.ask("Draw the eruption", [])
+        reply = self.conversation.messages.latest("created_at")
+        MessageToolCall.objects.create(
+            message=reply,
+            tool_call_id="call-1",
+            tool_name="make",
+            server_slug="dare",
+            status="completed",
+            round_index=1,
+            arguments={"kind": "visual"},
+            result="{}",
+            model_text="Made as artifact 12.",
+        )
+
+        for supports_tools in (True, False):
+            with self.subTest(supports_tools=supports_tools):
+                turns = self.ask("Go on", [], llm=LLM(supports_tools=supports_tools))
+                called = [turn for turn in turns if "tool_calls" in turn]
+                roles = {turn["role"] for turn in turns}
+                self.assertEqual((bool(called), "tool" in roles), (supports_tools,) * 2)
+                in_words = "[used tools: make]" in str(turns)
+                self.assertEqual(in_words, not supports_tools)
 
 
 class FileOwnerScopeTests(TestCase):

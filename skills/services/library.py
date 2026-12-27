@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from functools import cache
 from operator import attrgetter
 from pathlib import Path
+from typing import Any
 
 from skills.domain.skill import Skill, parse_skill
 
@@ -24,8 +25,13 @@ def get_skill(name: str, folder: Path = LIBRARY) -> Skill:
     return _read_folder(folder)[name]
 
 
+def has_skill(name: Any) -> bool:
+    """For a name from outside, which may be anything."""
+    return name in [skill.name for skill in list_skills()]
+
+
 def skills_note(folder: Path = LIBRARY) -> str:
-    """What a model is told about the skills when the user picked none."""
+    """What a model is told when it can make things, also beside a picked skill."""
     lines = [f"- {skill.name}: {skill.description}" for skill in list_skills(folder)]
     return _NOTE.format(skills="\n".join(lines))
 

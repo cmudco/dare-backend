@@ -452,7 +452,7 @@ class BackgroundModelServiceTests(TestCase):
         self.assertEqual(source, BackgroundModelSource.PLATFORM_DEFAULT)
 
     def test_models_without_structured_output_are_not_offered(self):
-        llama = self._model("test-llama", provider="llama")
+        llama = self._model("test-llama", provider="llama", supports_tools=False)
         self._choose(llama)
 
         with self.assertLogs("core.services.background_model_service", level="WARNING"):

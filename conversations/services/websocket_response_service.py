@@ -138,6 +138,7 @@ class WebSocketResponseService:
             "type": message_type,
             "id": message.id,
             "message": message.message,
+            "skill": message.skill,
             "artifactId": artifact_id,
             "artifactIds": artifact_ids,
             "senderType": message.sender_type,

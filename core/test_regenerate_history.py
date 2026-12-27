@@ -2,6 +2,8 @@ from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
 from django.test import TransactionTestCase
 
+from artifacts.constants import ArtifactKind
+from artifacts.services.artifact_service import create_artifact_sync
 from conversations.constants import MAX_TOOL_ROUNDS, SenderType, ToolCallOrigin
 from conversations.models import Conversation, Message, MessageToolCall
 from conversations.services.message_helpers.db_helpers import (
@@ -52,6 +54,39 @@ class RegenerateHistoryTests(TransactionTestCase):
         )
 
 
+class ArtifactHistoryTests(TransactionTestCase):
+    def test_the_model_sees_a_source_again_but_never_a_files_bytes(self):
+        user = get_user_model().objects.create_user(
+            email="parks@example.test", password="test-only"
+        )
+        chat = Conversation.active_objects.create(user=user, title="Parks")
+        reply = Message.active_objects.create(
+            conversation=chat, sender_type=SenderType.AI_ASSISTANT, message="Here."
+        )
+        for kind, content in (
+            (ArtifactKind.PAGE, "<h1>Zion</h1>"),
+            (ArtifactKind.PDF, "data:application/pdf;base64,JVBERi0x"),
+        ):
+            create_artifact_sync(
+                conversation=chat,
+                message=reply,
+                title=f"A {kind}",
+                content=content,
+                kind=kind,
+                source_tool="a_tool",
+            )
+        for _ in range(2):  # the turn being answered
+            Message.active_objects.create(
+                conversation=chat, sender_type=SenderType.PLAYER, message="now"
+            )
+
+        [turn] = async_to_sync(get_conversation_history)(chat)
+
+        self.assertIn("<h1>Zion</h1>", turn["content"])
+        self.assertIn("A pdf", turn["content"])
+        self.assertNotIn("base64", turn["content"])
+
+
 class ToolBudgetHistoryTests(TransactionTestCase):
     def setUp(self):
         user = get_user_model().objects.create_user(
@@ -76,7 +111,7 @@ class ToolBudgetHistoryTests(TransactionTestCase):
             MessageToolCall.objects.create(
                 message=reply,
                 tool_call_id=f"call-{round_index}",
-                tool_name="update_artifact",
+                tool_name="change",
                 server_slug="dare",
                 origin=ToolCallOrigin.DARE,
                 status="completed",

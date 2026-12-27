@@ -24,7 +24,6 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from redis.exceptions import RedisError
 
-from artifacts.api.serializers import ArtifactSerializer
 from artifacts.models import Artifact
 from assessments.services.lock import gate_turn
 from billing.constants import LITELLM_SPEND_LIMIT_REACHED
@@ -111,7 +110,7 @@ from core.services.sb_client import SocraticBooksClient
 from core.services.tool_loop.events import ToolEventEmitter
 from core.services.tool_loop.policy import RunFreely, ToolLoopPolicy
 from dare_tools.services.retrieval_tool_executor import RetrievalScope
-from feature_flags.constants import ENABLE_RAG
+from feature_flags.constants import ENABLE_ARTIFACTS, ENABLE_RAG
 from feature_flags.services import is_flag_enabled_for_user
 from memory.tasks import run_memory_writer
 from notifications.services import announce
@@ -136,6 +135,7 @@ _DISPATCH_ERROR_CODES = {
 # Regenerating an older reply is rare; a reconnect checks only the recent ones.
 RECENT_REPLIES_CHECKED = 20
 ONLY_A_NEXT_STEP = _("The next step is below.")
+ONLY_WHAT_WAS_MADE = _("Here is what I made.")
 INTERRUPTED_REPLY = (
     "*This answer was interrupted before it finished. "
     "Your request is saved, so you can regenerate it.*"
@@ -467,6 +467,7 @@ class MessageCoordinator:
                 tag_ids=message_data.get("tag_ids"),
                 embedding_ids=message_data.get("embedding_ids"),
                 descriptor=descriptor,
+                skill=message_data.get("skill"),
             )
 
             # Send user message to client
@@ -657,7 +658,9 @@ class MessageCoordinator:
 
         if new_text is not None:
             turn_data["message"] = new_text
-            await self.conversation_service.edit_message(user_message, new_text)
+            await self.conversation_service.edit_message(
+                user_message, new_text, skill=message_data.get("skill")
+            )
             await self.send(
                 await WebSocketResponseService.format_message(
                     message=user_message, message_type="edit_message", is_sender=True
@@ -838,21 +841,19 @@ class MessageCoordinator:
         await self.send_error(refusal.value, str(refusal.label))
         return True
 
-    async def _drop_disabled_sources(self, message_data: Dict[str, Any]) -> None:
-        """Empty the turn's document sources when they are switched off.
+    async def _drop_disabled_features(self, message_data: Dict[str, Any]) -> None:
+        """Take out of the turn what is switched off for its user.
 
-        The picker is hidden with the flag, but a conversation saved earlier
-        still replays its selection, so the turn runs without sources rather
-        than failing.
+        The app hides what is off, but a conversation saved earlier still
+        replays its selection, so the turn runs without it rather than failing.
         """
-        if not any(message_data.get(key) for key in SOURCE_KEYS):
-            return
-        if await database_sync_to_async(is_flag_enabled_for_user)(
-            self.user, ENABLE_RAG
-        ):
-            return
-        for key in SOURCE_KEYS:
-            message_data[key] = []
+        is_on = database_sync_to_async(is_flag_enabled_for_user)
+        if any(message_data.get(key) for key in SOURCE_KEYS):
+            if not await is_on(self.user, ENABLE_RAG):
+                message_data.update({key: [] for key in SOURCE_KEYS})
+        if message_data.get("artifacts_enabled") or message_data.get("skill"):
+            if not await is_on(self.user, ENABLE_ARTIFACTS):
+                message_data.update(artifacts_enabled=False, skill=None)
 
     def cancel_generation(self, message_id: int) -> bool:
         """Cancel the in-flight AI turn; returns True when a cancel was issued."""
@@ -1000,7 +1001,7 @@ class MessageCoordinator:
                 message_data.get("artifacts_enabled", False),
                 message_data.get("web_search_enabled", False),
             )
-            await self._drop_disabled_sources(message_data)
+            await self._drop_disabled_features(message_data)
             if self.user is not None:
                 await database_sync_to_async(add_group_files)(self.user, message_data)
             await database_sync_to_async(hold_to_readable_files)(
@@ -1116,6 +1117,9 @@ class MessageCoordinator:
                 # bill the accumulated usage, and be honest about the cut.
                 await self._finalize_timed_out_turn(message_obj, result, regenerate)
                 return
+
+            if not result.text.strip() and await message_obj.artifacts.aexists():
+                result.text = str(ONLY_WHAT_WAS_MADE)
 
             # Persist provider observability even when no visible text was
             # emitted. Hidden thinking can consume the entire token budget.
@@ -1669,7 +1673,7 @@ class MessageCoordinator:
         return await fetch_preceding_user_message(self.conversation, before)
 
     async def send_conversation_history(self):
-        """Send conversation history and artifacts to client."""
+        """Send conversation history to client."""
         try:
             # Use the existing fetch_chat_history_from_db method
             # which returns already formatted and camelized history
@@ -1677,25 +1681,12 @@ class MessageCoordinator:
                 self.conversation
             )
 
-            # Fetch all artifacts for this conversation
-            artifacts = await self._fetch_conversation_artifacts()
-
-            # Send as conversation_history message with artifacts
-            payload = {
-                "type": "conversation_history",
-                "conversationHistory": history,
-                "artifacts": artifacts,  # Include artifacts for preloading
-            }
-            await self.send(payload)
+            await self.send(
+                {"type": "conversation_history", "conversationHistory": history}
+            )
 
         except Exception as e:
             logger.exception(f"Error sending conversation history: {str(e)}")
-
-    @database_sync_to_async
-    def _fetch_conversation_artifacts(self):
-        """Every version of the conversation's artifacts, as the REST list has them."""
-        artifacts = self.conversation.artifacts.select_related("group")
-        return ArtifactSerializer(artifacts, many=True).data
 
     async def send_latest_learning_progress(self):
         """Send latest learning progress assessment to client (Socratic only)."""

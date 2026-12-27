@@ -1,14 +1,14 @@
-"""Tool schema and executor for DARE PowerPoint artifacts."""
+"""The PowerPoint presentation that the Presenter writes as JSON."""
 
 import logging
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-PptxToolArguments = Dict[str, object]
-PptxToolResult = Dict[str, object]
+PptxContent = Dict[str, object]
+PptxCheck = Dict[str, object]
 PptxSlide = Dict[str, object]
-PptxToolSchema = Dict[str, object]
+PptxSchema = Dict[str, object]
 
 MAX_PPTX_SLIDES = 20
 MAX_PPTX_BULLETS_PER_SLIDE = 5
@@ -16,8 +16,8 @@ MAX_PPTX_BULLET_CHARS = 120
 MAX_PPTX_TABLE_ROWS = 8
 
 
-def execute_create_pptx(arguments: PptxToolArguments) -> PptxToolResult:
-    """Validate and normalize the create_pptx tool arguments."""
+def check_pptx_content(arguments: PptxContent) -> PptxCheck:
+    """The checked presentation under ``ppt_config``, or why it cannot be shown."""
     try:
         title = _clean_pptx_text(arguments.get("title"), 90)
         subtitle = _clean_pptx_text(arguments.get("subtitle"), 140)
@@ -67,94 +67,62 @@ def execute_create_pptx(arguments: PptxToolArguments) -> PptxToolResult:
             },
         }
     except Exception as e:
-        logger.exception(f"Error executing create_pptx: {e}")
+        logger.exception(f"Error checking a PowerPoint presentation: {e}")
         return _error(str(e))
 
 
-def get_create_pptx_tool_openai() -> PptxToolSchema:
-    """Get create_pptx tool definition in OpenAI format."""
+def pptx_schema() -> PptxSchema:
     return {
-        "type": "function",
-        "function": {
-            "name": "create_pptx",
-            "description": (
-                "Create a NEW styled PowerPoint presentation artifact. "
-                "Use this when the user asks for slides, a deck, a PowerPoint, "
-                "or a presentation. Return a concise, presentation-ready deck "
-                "with 5-10 slides unless the user asks for a different length. "
-                "Each slide must use one of the supported layouts and include "
-                "short slide text, not long paragraphs. Keep bullet slides to "
-                "3-5 bullets, and keep each bullet under 120 characters. "
-                "Use speakerNotes for citations, explanations, and details "
-                "that should not crowd the slide. Do not answer with plain "
-                "text when a PowerPoint is requested."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "title": {
-                        "type": "string",
-                        "description": "Presentation title.",
-                    },
-                    "subtitle": {
-                        "type": "string",
-                        "description": "Optional subtitle for the title slide.",
-                    },
-                    "theme": {
-                        "type": "object",
-                        "description": (
-                            "Optional style hints. Use professional, "
-                            "high-contrast colors. Do not overuse purple."
-                        ),
-                        "properties": {
-                            "primaryColor": {
-                                "type": "string",
-                                "description": "Primary accent hex color, e.g. #2563EB.",
-                            },
-                            "accentColor": {
-                                "type": "string",
-                                "description": "Secondary accent hex color.",
-                            },
-                            "backgroundColor": {
-                                "type": "string",
-                                "description": "Slide background hex color.",
-                            },
-                            "textColor": {
-                                "type": "string",
-                                "description": "Primary text hex color.",
-                            },
-                            "mutedTextColor": {
-                                "type": "string",
-                                "description": "Secondary text hex color.",
-                            },
-                            "fontFamily": {
-                                "type": "string",
-                                "description": "PowerPoint font family, e.g. Aptos.",
-                            },
-                        },
-                    },
-                    "slides": _pptx_slides_schema(),
-                },
-                "required": ["title", "slides"],
+        "type": "object",
+        "properties": {
+            "title": {
+                "type": "string",
+                "description": "Presentation title.",
             },
+            "subtitle": {
+                "type": "string",
+                "description": "Optional subtitle for the title slide.",
+            },
+            "theme": {
+                "type": "object",
+                "description": (
+                    "Optional style hints. Use professional, "
+                    "high-contrast colors. Do not overuse purple."
+                ),
+                "properties": {
+                    "primaryColor": {
+                        "type": "string",
+                        "description": "Primary accent hex color, e.g. #2563EB.",
+                    },
+                    "accentColor": {
+                        "type": "string",
+                        "description": "Secondary accent hex color.",
+                    },
+                    "backgroundColor": {
+                        "type": "string",
+                        "description": "Slide background hex color.",
+                    },
+                    "textColor": {
+                        "type": "string",
+                        "description": "Primary text hex color.",
+                    },
+                    "mutedTextColor": {
+                        "type": "string",
+                        "description": "Secondary text hex color.",
+                    },
+                    "fontFamily": {
+                        "type": "string",
+                        "description": "PowerPoint font family, e.g. Aptos.",
+                    },
+                },
+            },
+            "slides": _pptx_slides_schema(),
         },
+        "required": ["title", "slides"],
     }
 
 
-def get_create_pptx_tool_claude() -> PptxToolSchema:
-    """Get create_pptx tool definition in Claude/Anthropic format."""
-    openai_spec = get_create_pptx_tool_openai()
-    func = openai_spec["function"]
-    if not isinstance(func, dict):
-        return {}
-    return {
-        "name": func["name"],
-        "description": func["description"],
-        "input_schema": func["parameters"],
-    }
-
-
-def _normalize_slide(index: int, slide: PptxSlide) -> PptxToolResult:
+def _normalize_slide(index: int, slide: PptxSlide) -> PptxCheck:
     layout = str(slide.get("layout", "bullets"))
     if layout not in _allowed_layouts():
         return _error(f"Unsupported layout for slide {index + 1}: {layout}")
@@ -213,7 +181,7 @@ def _copy_list_fields(
     index: int,
     source: PptxSlide,
     target: PptxSlide,
-) -> PptxToolResult:
+) -> PptxCheck:
     for list_key in ["bullets", "leftBullets", "rightBullets", "headers"]:
         values = source.get(list_key, [])
         if values:
@@ -229,7 +197,7 @@ def _normalize_table_slide(
     source: PptxSlide,
     target: PptxSlide,
     layout: str,
-) -> PptxToolResult:
+) -> PptxCheck:
     if layout != "table":
         return {"success": True}
 
@@ -268,7 +236,7 @@ def _normalize_two_column_slide(
     index: int,
     slide: PptxSlide,
     layout: str,
-) -> PptxToolResult:
+) -> PptxCheck:
     if layout != "twoColumn":
         return {"success": True}
 
@@ -369,11 +337,11 @@ def _allowed_layouts() -> set[str]:
     }
 
 
-def _error(message: str) -> PptxToolResult:
+def _error(message: str) -> PptxCheck:
     return {"success": False, "error": message}
 
 
-def _pptx_slides_schema() -> PptxToolSchema:
+def _pptx_slides_schema() -> PptxSchema:
     return {
         "type": "array",
         "description": (
@@ -469,7 +437,7 @@ def _pptx_slides_schema() -> PptxToolSchema:
     }
 
 
-def _bullet_schema(description: str) -> PptxToolSchema:
+def _bullet_schema(description: str) -> PptxSchema:
     return {
         "type": "array",
         "items": {"type": "string", "maxLength": 120},

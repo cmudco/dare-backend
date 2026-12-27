@@ -572,6 +572,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "conversation",
             "sender_type",
             "message",
+            "skill",
             "sender_name",
             "files",
             "tags",

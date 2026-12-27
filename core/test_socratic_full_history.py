@@ -28,7 +28,7 @@ def request_for(
         message="Continue the interview",
         conversation=conversation,
         user=conversation.user if conversation else None,
-        llm=SimpleNamespace(provider="gemini"),
+        llm=SimpleNamespace(provider="gemini", supports_tools=True),
         platform=platform,
         message_data=MessageValidationService.validate_and_parse(
             {"message": "Continue the interview", **payload}

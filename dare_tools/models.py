@@ -2,7 +2,7 @@
 DARE Tools models.
 
 Models:
-- DareTool: Internal DARE tool definition (seeded by admin/fixtures)
+- DareTool: Internal DARE tool definition (rows come from migrations)
 - DareToolExecution: Audit trail for tool executions
 """
 

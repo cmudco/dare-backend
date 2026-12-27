@@ -22,6 +22,7 @@ from core.utils.db import db_reconnect_on_stale
 import socketio
 from django.utils.translation import gettext as _
 
+from artifacts.services.reports import deliver_report
 from conversations.socket_server import sio
 from conversations.models import Conversation
 from conversations.constants import (
@@ -32,7 +33,10 @@ from conversations.constants import (
 )
 from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.message_validation_service import MessageValidationService
-from conversations.api.socket_serializers import ToolApprovalSerializer
+from conversations.api.socket_serializers import (
+    ArtifactReportSerializer,
+    ToolApprovalSerializer,
+)
 from conversations.services.tool_approval_service import (
     ToolApprovalClosed,
     answer_tool_approvals,
@@ -657,6 +661,40 @@ class ChatNamespace(socketio.AsyncNamespace):
                 'manualTools': conversation.manual_tools,
             }
         )
+        return {'success': True}
+
+    async def on_artifact_report(self, sid: str, data: dict) -> dict:
+        """
+        Hear from the owner's browser whether a new version of an artifact ran.
+
+        Args:
+            sid: Socket session ID
+            data: {'conversationId': 'uuid', 'artifactId': int,
+                'error': str, or None when it ran}
+
+        Returns:
+            {'success': True} or {'error': 'message'}
+        """
+        session = self.sessions.get(sid)
+        if not session or not session['user']:
+            return {'error': 'Not authenticated'}
+
+        serializer = ArtifactReportSerializer(data=data)
+        if not serializer.is_valid():
+            return {'error': 'Invalid artifact report'}
+        report = serializer.validated_data
+
+        # The model reads the error, so nobody may write into someone else's turn.
+        conversation = await self.conversation_service.get_conversation(
+            report['conversationId'], session['user']
+        )
+        if (
+            conversation is None
+            or not await conversation.artifacts.filter(id=report['artifactId']).aexists()
+        ):
+            return {'error': 'Artifact not found'}
+
+        deliver_report(report['artifactId'], report['error'])
         return {'success': True}
 
     # ==================== Helper Methods ====================

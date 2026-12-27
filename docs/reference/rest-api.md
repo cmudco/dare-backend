@@ -42,6 +42,7 @@ a client that keeps cookies.
 | Files | `/api/files/` | Upload, processing, folders, tags |
 | Workflows | `/api/workflows/` | Workflow CRUD, runs, versions |
 | Prompts | `/api/prompts/` | Prompt template management |
+| Skills | `/api/skills/` | What a user can pick to have made: `name`, `label`, `icon`, `hint` |
 | Agents | `/api/agents/` | AI agent configuration |
 | LLM Models | `/api/llms/` | Available models and pricing |
 | Billing | `/api/billing/` | Token usage and cost tracking |

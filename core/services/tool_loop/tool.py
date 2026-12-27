@@ -16,6 +16,8 @@
 
 The model reads the docstring, those of nested models and the field descriptions, so
 write them for it. Its schema requires every field: an optional one is ``X | None``.
+A field with ``exclude=True`` is large and saved elsewhere, so the browser and the
+history get the call without it.
 '''
 
 from collections.abc import Awaitable, Callable
@@ -28,6 +30,12 @@ from core.services.llm_utils.strict_schema import strict_json_schema
 from core.services.tool_loop.binding import ArtifactHost
 
 Arguments = TypeVar("Arguments", bound=BaseModel)
+
+
+def tool_name(schema: dict[str, Any]) -> str | None:
+    """The name in a schema, in OpenAI's format or in Claude's. A tool that the provider
+    runs itself may have none."""
+    return (schema.get("function") or schema).get("name")
 
 
 class ToolError(Exception):
@@ -73,6 +81,12 @@ class Tool(Generic[Arguments]):
             "description": parameters.pop("description"),
             parameters_key: parameters,
         }
+
+    def recorded(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        """The arguments as they are shown and kept: without excluded fields."""
+        fields = self.arguments.model_fields
+        excluded = {name for name, field in fields.items() if field.exclude}
+        return {name: arguments[name] for name in arguments if name not in excluded}
 
     async def call(self, arguments: dict[str, Any], turn: ToolTurn) -> str:
         """Check what the model wrote and run; it gets to read any ``ToolError``."""

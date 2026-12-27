@@ -19,6 +19,12 @@ def family_supports_temperature(
     return family.supports_temperature if family else True
 
 
+def can_use_tools(llm: Optional[Any]) -> bool:
+    """The one question before a model is offered tools. Without a model the default
+    one answers, and that has them."""
+    return llm is None or llm.supports_tools
+
+
 @dataclass(frozen=True)
 class ModelCapabilities:
     """Provider request capabilities for one resolved model."""

@@ -77,7 +77,9 @@ class ChatSwitchRetrievalTests(SimpleTestCase):
                                 message=message,
                                 user=SimpleNamespace(id=7),
                                 platform=AuthSourceChoice.SOCRATIC_BOTS,
-                                llm=SimpleNamespace(provider="gemini"),
+                                llm=SimpleNamespace(
+                                    provider="gemini", supports_tools=True
+                                ),
                                 message_data={
                                     "embedding_ids": [2452],
                                     "file_owner_id": 27,

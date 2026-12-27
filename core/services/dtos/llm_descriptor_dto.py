@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
 from core.services.model_capabilities import family_supports_temperature
-from core.services.model_identity import resolve_family
+from core.services.model_identity import resolve_family, supports_tools
 
 LITELLM_ID_PREFIX = "litellm:"
 
@@ -62,6 +62,7 @@ class LLMDescriptor:
     provider: str
     is_reasoning: bool = False
     is_active: bool = True
+    supports_tools: bool = True
     supports_temperature: bool = True
     supports_effort: bool = False
     supports_adaptive_thinking: bool = False
@@ -82,6 +83,7 @@ class LLMDescriptor:
             provider=llm.provider,
             is_reasoning=bool(getattr(llm, "is_reasoning", False)),
             is_active=bool(getattr(llm, "is_active", True)),
+            supports_tools=bool(getattr(llm, "supports_tools", True)),
             supports_temperature=bool(getattr(llm, "supports_temperature", True)),
             supports_effort=bool(getattr(llm, "supports_effort", False)),
             supports_adaptive_thinking=bool(
@@ -135,6 +137,7 @@ class LLMDescriptor:
             identifier=model_name,
             provider=provider or "custom",
             is_reasoning=is_reasoning,
+            supports_tools=supports_tools(model_name),
             supports_temperature=family_supports_temperature(family, is_reasoning),
             supports_effort=bool(family and family.supports_effort),
             supports_adaptive_thinking=bool(
@@ -194,6 +197,7 @@ class LLMDescriptor:
             name=self.identifier,
             is_reasoning=self.is_reasoning,
             is_active=self.is_active,
+            supports_tools=self.supports_tools,
             supports_temperature=self.supports_temperature,
             supports_effort=self.supports_effort,
             supports_adaptive_thinking=self.supports_adaptive_thinking,

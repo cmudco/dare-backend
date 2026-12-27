@@ -51,6 +51,8 @@ Send a chat message. Triggers LLM streaming response.
 |---|---|---|---|
 | `conversationId` | `string` | Yes | Conversation UUID |
 | `message` | `string` | Yes | User message text |
+| `artifacts_enabled` | `boolean` | No | The chat's switch: the model may make visuals, pages, slides and documents |
+| `skill` | `string` | No | The skill the user picked for this message, a `name` from `GET /api/skills/`. An unknown name refuses the turn |
 | *(additional fields)* | `any` | No | Model config, file IDs, etc. |
 
 **Callback response:** `{ success: boolean, error?: string }`
@@ -93,6 +95,22 @@ Regenerate an AI response for a specific message.
 
 **Callback response:** `{ success: boolean, error?: string }`
 
+Send the `skill` of the user message that is answered again; the server does not look it up.
+
+#### `artifact_report`
+
+Say whether a new version of an artifact ran in the browser. The tool that made it waits up to
+`REPORT_TIMEOUT_SECONDS` for the first report, and the model reads the error, so it can repair its
+own work. Only the chat's owner can report, and only on an artifact of that chat.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `conversationId` | `string` | Yes | Conversation UUID |
+| `artifactId` | `number` | Yes | `id` of the version from `artifact_saved` |
+| `error` | `string \| null` | Yes | What went wrong, or `null` when it ran |
+
+**Callback response:** `{ success: true }` or `{ error: string }`
+
 #### `respond_tool_approval`
 
 Answer the tool calls that are waiting for the user (see [interaction modes](../explanation/tool-loop.md#3-interaction-modes)). Only the conversation's owner can answer, from any connected tab.
@@ -114,19 +132,24 @@ All server-to-client events in the `/chat` namespace are sent as a single `messa
 
 #### `message` (type: `conversation_history`)
 
-Sent immediately after `subscribe_conversation`. Contains full message history and every
-version of the chat's artifacts, newest first.
+Sent immediately after `subscribe_conversation`. Contains full message history. A chat's
+artifacts come from `GET /api/conversations/<id>/artifacts/`, which also serves shared chats.
 
 ```typescript
 {
   type: 'conversation_history',
-  conversationHistory: Message[],
-  artifacts: Artifact[]
+  conversationHistory: Message[]
 }
 ```
 
+#### `message` (type: `artifact_saved`)
+
+A model or an MCP tool saved a version, the first of something or the next one: `type` and the
+fields of `Artifact`. In a workflow run it comes as a `workflow_event` with `workflowRunId`,
+`nodeId` and `runStepId` too.
+
 An `Artifact` is one version of something made in a chat or a workflow run. REST answers,
-workflow results and the events below carry it in this shape (`ArtifactSerializer`):
+workflow results and this event carry it in this shape (`ArtifactSerializer`):
 
 ```typescript
 {
@@ -140,16 +163,11 @@ workflow results and the events below carry it in this shape (`ArtifactSerialize
                               // REST detail view has it (for a workflow's PDF, the download)
   language: string | null,    // set for a code block that was opened as an artifact
   messageId: number | null,   // the reply it was made in
-  position: number | null,    // how many characters of that reply came before it
+  position: number | null,    // how many characters of that reply came before it, counted as
+                              // [...text].length does in JavaScript
   conversationId: string | null  // null in a workflow run
 }
 ```
-
-#### `message` (type: `artifact_created`, `artifact_updated`)
-
-A model or an MCP tool made an artifact, or a new version of one: `type` and the fields of
-`Artifact`. In a workflow run they come as a `workflow_event` with `workflowRunId`, `nodeId` and
-`runStepId` too.
 
 #### `message` (type: `message`)
 
@@ -160,6 +178,7 @@ A complete message (user or assistant). Sent when a message is fully processed.
   type: 'message',
   id: number,
   message: string,
+  skill: string | null,      // the skill the user picked for it
   senderType: string,        // 'human' | 'ai'
   senderName: string,
   artifactId?: string,

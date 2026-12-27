@@ -30,7 +30,7 @@ class ToolFetcher:
 
     Responsibilities:
     - Fetch MCP tools from user's connected servers
-    - Fetch DARE native tools (diagrams, charts, etc.)
+    - Fetch DARE native tools (making things, retrieval, etc.)
     - Combine tools for LLM requests
     """
 
@@ -94,14 +94,11 @@ class ToolFetcher:
 
         try:
             # Lazy import to keep this module independent
-            from dare_tools.services.registry import get_dare_tool_schemas
+            from dare_tools.services.registry import DareToolRegistry
 
-            tools = get_dare_tool_schemas(
-                # A set's order differs between workers, and any change in the
-                # tool list empties the provider's prompt cache.
-                tool_slugs=sorted(tool_slugs),
-                provider=provider,
-            )
+            # A set's order differs between workers, and any change in the tool list
+            # empties the provider's prompt cache.
+            tools = DareToolRegistry.schemas(sorted(tool_slugs), provider)
 
             if tools:
                 logger.info(f"[ToolFetcher] Loaded {len(tools)} DARE tools")

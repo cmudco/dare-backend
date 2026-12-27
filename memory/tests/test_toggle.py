@@ -122,7 +122,7 @@ class EpisodicToolGateTests(TestCase):
                 "dare_tool_slugs": list(selected),
             },
             conversation=self.conversation,
-            llm=SimpleNamespace(provider="claude", name="test-model"),
+            llm=SimpleNamespace(supports_tools=True),
         )
         return request.dare_tool_slugs
 
@@ -139,5 +139,5 @@ class EpisodicToolGateTests(TestCase):
         self.assertNotIn("search_sessions", slugs)
 
     def test_other_selected_tools_are_untouched(self):
-        slugs = self.slugs(use_memory=False, selected=("create_docx",))
-        self.assertIn("create_docx", slugs)
+        slugs = self.slugs(use_memory=False, selected=("search_documents",))
+        self.assertIn("search_documents", slugs)

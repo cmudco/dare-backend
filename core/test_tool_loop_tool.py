@@ -96,6 +96,20 @@ class ToolSchemaTests(SimpleTestCase):
         with self.assertRaisesRegex(TypeError, "plan_trip.*Undescribed"):
             Tool(name="plan_trip", arguments=Undescribed, run=plan_trip)
 
+    def test_an_excluded_field_is_asked_for_but_not_recorded(self):
+        class NoteArguments(BaseModel):
+            """Write a note about a park."""
+
+            park: str
+            text: str = Field(exclude=True)
+
+        tool = Tool(name="write_note", arguments=NoteArguments, run=plan_trip)
+
+        parameters = tool.claude_schema["input_schema"]
+        self.assertEqual(parameters["required"], ["park", "text"])
+        written = {"park": "Zion", "text": "Go early.", "mood": "calm"}
+        self.assertEqual(tool.recorded(written), {"park": "Zion", "mood": "calm"})
+
 
 class ToolCallTests(SimpleTestCase):
     turn = ToolTurn(

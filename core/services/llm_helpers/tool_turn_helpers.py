@@ -18,6 +18,7 @@ from conversations.constants import (
     OPEN_TOOL_CALLS,
     SEARCH_TOOL_RESULTS,
     TOOL_RESULT_HISTORY_MAX_CHARS,
+    UNSEARCHED_TOOLS,
     ToolCallStatus,
 )
 from core.services.dtos.tool_dto import ToolCallRequest, ToolCallResult
@@ -225,16 +226,18 @@ def _history_result_text(row: Any, call_id: str, web_quotes: str = "") -> str:
     if (row.model_text_chars or 0) > TOOL_RESULT_HISTORY_MAX_CHARS:
         # Never a cut-off excerpt: seeing one, models retract the sound answer
         # they gave when they had the full text.
-        # A search only copies passages of other results, so it is not itself searched.
-        source = (
-            "" if row.tool_name == SEARCH_TOOL_RESULTS else f"; tool_call_id: {call_id}"
+        how_to_see_it = (
+            "Call the tool again if you need it"
+            if row.tool_name in UNSEARCHED_TOOLS
+            else f"{SEARCH_TOOL_RESULTS}, when offered, finds any part of it; "
+            f"tool_call_id: {call_id}"
         )
         return (
             f"[Full text, {row.model_text_chars} characters, was in the prompt for "
             "this turn. Tool results this long are dropped from history after "
             "their turn, so later turns see only this note; your answer on this "
             "turn was grounded in that text. "
-            f"{SEARCH_TOOL_RESULTS}, when offered, finds any part of it{source}]"
+            f"{how_to_see_it}]"
         )
     text = row.model_text_start or row.result or ""
     if row.tool_name == "web_search":

@@ -73,7 +73,7 @@ flowchart TD
     CAP --> S
 ```
 
-Failure semantics: `ToolExecutionService` **never raises**. A failed call becomes a `ToolCallResult` whose content is `"Error: …"` — persisted, emitted to the FE as `status:"failed"`, and appended as a `role:"tool"` turn so the model can acknowledge or retry in the next round.
+Failure semantics: `ToolExecutionService` **never raises**. A failed call becomes a `ToolCallResult` whose content is `"Error: …"` — persisted, emitted to the FE as `status:"failed"`, and appended as a `role:"tool"` turn so the model can acknowledge or retry in the next round. A call to a tool that this turn did not offer, for example one the model knows from the history, is refused before anyone is asked about it.
 
 ## 3. Interaction modes
 
@@ -81,7 +81,7 @@ The loop asks its host's **policy** (`core/services/tool_loop/policy.py`) five t
 
 | Mode | Web Search, Web Fetch, Code sandbox | Steps per reply | A connected service (MCP) |
 |---|---|---|---|
-| Manual | Asks first, unless the user turned it on for the chat | One action, then the model answers and the user decides. Calls made together are one action, and so is a web search or code run by the provider: calls that follow it in the same reply are refused. Inside that one search or run the provider may work several times, which DARE cannot pause. Preparing does not count: a search of saved tool results, asking to use a tool, or a service's setup tools. A skipped call does count | Asks first |
+| Manual | Asks first, unless the user turned it on for the chat | One action, then the model answers and the user decides. Calls made together are one action, and so is a web search or code run by the provider: calls that follow it in the same reply are refused. Inside that one search or run the provider may work several times, which DARE cannot pause. Preparing does not count: a search of saved tool results, reading a skill, asking to use a tool, or a service's setup tools. A skipped call does count | Asks first |
 | Augmented (default for new accounts) | As set in the chat | Up to the round cap | Asks first |
 | Automated | As set in the chat | Up to the round cap | Runs |
 
@@ -166,7 +166,7 @@ Emitted by `conversations/services/tool_event_service.py` (`ToolEventEmitter`), 
 | `tool_call_args_progress` | messageId, toolCallId, argsChars | live char counter (throttled ≥400ms; big artifact payloads get visible progress) |
 | `tool_call_awaiting_approval` | pending fields + `arguments` (parsed dict) | show the approval card; answer with `respond_tool_approval` |
 | `tool_approvals_answered` | messageId, calls (id, status, arguments), approvedTools, manualTools | the user answered waiting calls, in this tab or another |
-| `tool_call_executing` | pending fields + `arguments` (parsed dict) | tool is running |
+| `tool_call_executing` | pending fields + `arguments` (parsed dict) | tool is running; the `source` of `make` is left out, because `artifact_saved` carries it |
 | `tool_call_result` | pending fields + status `completed`\|`failed`\|`cancelled`, error?, exactly one of `dareResult`/`mcpResult`/`providerResult` | done — typed result matches the persisted-history shape |
 | `tool_rounds_capped` | messageId, round | loop hit the cap; final answer is being forced |
 
@@ -196,7 +196,9 @@ Every round is billed: a 3-call turn bills all 3 calls, not only the last one, a
 | Interaction modes: what may run, what must ask | `conversations/services/interaction_policy.py`, `tool_approval_service.py` |
 | The next step at the end of a reply | `conversations/services/next_step.py` |
 | Asking for and releasing a provider tool | `core/services/provider_tool_requests.py` |
-| Tool execution + persistence (routes DARE retrieval / artifact / registry, MCP) | `conversations/services/tool_execution_service.py` |
+| Tool execution + persistence (declared tools, DARE's own routes, MCP) | `conversations/services/tool_execution_service.py` |
+| Declaring a tool | `core/services/tool_loop/tool.py` |
+| Making things: the three tools, the skills | `artifacts/services/artifact_tools.py`, `skills/library/` |
 | FE event vocabulary + throttling | `conversations/services/tool_event_service.py` |
 | Cross-round usage accumulation | `conversations/services/message_helpers/usage_helpers.py` |
 | Stream event DTOs | `core/services/dtos/stream_event_dto.py`, `tool_dto.py`, `prepared_chat_dto.py` |
@@ -208,19 +210,34 @@ Every round is billed: a 3-call turn bills all 3 calls, not only the last one, a
 | Round cap constant | `conversations/constants.py` (`MAX_TOOL_ROUNDS`) |
 | Coordinator (thin orchestration + media single-pass path) | `conversations/services/message_coordinator.py` |
 
-## 9. Adding a new DARE tool
+## 9. Making things
 
-1. Schema pair + registry entry in `dare_tools/services/registry.py` (`get_<tool>_tool_openai/_claude`, `TOOLS` entry).
-2. Model-facing result text branch in `dare_tools/services/result_formatters.py`.
-3. Seed migration for the `DareTool` row (pattern: `dare_tools/migrations/0003_add_search_documents_tool.py`).
-4. Executor: plain sync function → registry `executor`; needs request context / async / ORM → route it in `ToolExecutionService._execute_dare` like `RETRIEVAL_TOOLS` / `ARTIFACT_TOOLS`.
+With the chat's `artifacts_enabled` switch on, or a skill picked for the message, the model gets three tools, the same for every provider:
 
-Nothing else: events, persistence, rounds, history replay and billing come from the loop.
+| Tool | What it does |
+|---|---|
+| `use_skill(name)` | Returns the instructions of a skill in `skills/library/`. It only prepares |
+| `make(kind, title, source, replaces)` | Saves version 1, or the next version of the artifact named in `replaces` |
+| `change(artifact_id, title, edits)` | Applies text edits to the newest version, also of an older kind |
 
-## 10. Known follow-ups (not built)
+- **The prompt** lists the skills at the end of the system message. The text of a picked skill goes right before the user's message.
+- **The browser answers.** `make` and `change` send `artifact_saved` and, while someone has the chat open, wait a few seconds for `artifact_report`. An error becomes the tool's result, so the model can repair its work. Without an answer the model is told that nobody confirmed it. Workflows never wait.
+- **Position.** An artifact stores how long the reply's text was when it was made, so a visual sits where the model put it.
+- **Who gets them.** Socratic Bots never do, in a panel or council only the chairman does, and in an assessment the artifacts feature decides. Without the `enable_artifacts` feature flag nobody does.
+- **Models without tools.** `LLM.supports_tools` says whether a model can call tools at all; a gateway model gets it from its name (`supports_tools` in `core/services/model_identity.py`, unknown names count as able). The request builder asks it once and leaves out every tool, the picked skill and the higher token floor, and documents are searched up front instead. Earlier calls appear in its history as a one-line note, because such a model refuses tool turns.
+- **Later turns** see the newest version of each artifact with up to 24,000 characters of its source. The recorded call leaves the source out.
 
-- **Progressive artifact rendering** — args-progress events exist; the artifact panel still renders whole. A `generating` artifact state + partial-args streaming is the natural next rung.
+## 10. Adding a new DARE tool
+
+1. Declare it as a `Tool`: typed arguments and one `run` function (`core/services/tool_loop/tool.py` has an example). The docstrings and field descriptions are what the model reads, and a `ToolError` is how it hears why something did not work.
+2. Add it to `DareToolRegistry.TOOLS` in `dare_tools/services/registry.py`, and decide in `core/services/dtos/builder.py` when a turn gets it.
+3. Add its `DareTool` row in a migration, which audit rows point at (pattern: `dare_tools/migrations/0006_three_tools_to_make_things.py`).
+
+Nothing else: schemas, validation, events, persistence, rounds, history replay and billing come from the loop. The tools in the registry's `RoutedTool` rows are older; they still have a hand-written schema, a route in `ToolExecutionService._execute_dare` and a text in `result_formatters.py`.
+
+## 11. Known follow-ups (not built)
+
+- **Progressive rendering** — args-progress events exist; what a model makes still appears whole.
 - **CRAG-style corrective retrieval** — grade retrieved passages, re-search on weak results. The loop is the prerequisite; the grounding stage already computes confidence.
-- **Tool-keyed skill prompts** — inject guidance fragments (docs conventions, citation discipline) when specific tool bundles are exposed.
 - **Socket request validation layer** — the FE→BE socket payload path has known duplication; next cleanup round.
 - **Socratic bots / workflows** keep their pre-loop retrieval paths.
