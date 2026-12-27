@@ -10,6 +10,7 @@ from conversations.services.tool_result_search import (
 )
 from core.services.dtos import LLMQueryRequest
 from core.services.llm_helpers.history_helpers import get_conversation_history
+from skills.services.library import get_skill
 from users.models import User
 
 
@@ -82,12 +83,13 @@ class ToolResultSearchTests(TransactionTestCase):
         history = async_to_sync(get_conversation_history)(chat)
         return [turn["content"] for turn in history if turn["role"] == "tool"]
 
-    def test_a_skill_is_read_again_and_not_searched(self):
+    def test_an_opened_skill_stays_whole_and_is_not_searched(self):
         chat = self._chat()
-        self._result(chat, "call-5", "a rule " * 700, tool_name="use_skill")
+        call = self._result(chat, "call-5", "a rule " * 700, tool_name="use_skill")
+        call.arguments = {"name": "visual"}
+        call.save()
         self.assertFalse(self._offered(chat))
-        [text] = self._replayed(chat)
-        self.assertIn("Call the tool again if you need it", text)
+        self.assertEqual(self._replayed(chat), [get_skill("visual").text])
 
     def test_history_replaces_a_long_result_without_loading_it(self):
         self._result(self.chat, "call-4", "a short one")

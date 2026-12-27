@@ -6,7 +6,6 @@ from core.services.llm_helpers.tool_turn_helpers import (
     _history_result_text,
     build_history_tool_turns,
 )
-from skills.services.library import get_skill
 
 
 def _row(**overrides):
@@ -57,12 +56,6 @@ class HistoryResultTextTests(SimpleTestCase):
         self.assertNotIn("xx", text)
         self.assertIn("Full text, 5000 characters", text)
         self.assertIn("tool_call_id: call-1", text)
-
-    def test_an_opened_skill_stays_whole(self):
-        row = _row(
-            tool_name="use_skill", arguments={"name": "visual"}, model_text_chars=5000
-        )
-        self.assertEqual(_history_result_text(row, "call-1"), get_skill("visual").text)
 
 
 class HistoryTurnReplayTests(SimpleTestCase):

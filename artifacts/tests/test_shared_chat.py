@@ -165,7 +165,6 @@ class SharedChatArtifactTests(TestCase):
         self.assertEqual(rows.count(), 2)
 
     def test_a_visitor_changes_and_downloads_nothing(self):
-        Artifact.active_objects.update(kind=ArtifactKind.PDF)
         self.publish()
         block = {"messageId": self.reply.id, "language": "js", "content": "1"}
         artifact_url = f"/api/artifacts/{self.visual.id}/"
@@ -176,6 +175,7 @@ class SharedChatArtifactTests(TestCase):
                 edited = client.patch(
                     f"{artifact_url}content/", {"content": "2"}, format="json"
                 )
+                Artifact.active_objects.update(kind=ArtifactKind.PDF)
                 file = client.get(f"{artifact_url}download/")
                 self.assertEqual(
                     [each.status_code for each in (opened, edited, file)],
