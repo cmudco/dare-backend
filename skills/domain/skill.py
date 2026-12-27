@@ -27,7 +27,6 @@ class Skill:
     name: Annotated[str, _at("name")]
     description: Annotated[str, _at("description")]
     label: Annotated[str, _at("metadata", "label")]
-    icon: Annotated[str, _at("metadata", "icon")]
     hint: Annotated[str, _at("metadata", "hint")]
     order: Annotated[int, _at("metadata", "order")]
     text: Annotated[str, Field(min_length=1)]

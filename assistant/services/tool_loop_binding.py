@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from assistant.models import AssistantMessage
 from core.services.llm_helpers.retrieval_targets import TransientRetrievalTarget
-from core.services.tool_loop.binding import AccountHost, ArtifactHost
+from core.services.tool_loop.binding import AccountHost
 from core.services.tool_loop.policy import RunFreely
 
 
@@ -31,7 +31,7 @@ class AssistantToolLoopStore:
         call: Any,
         server_slug: str,
         origin: str,
-        arguments: Dict[str, Any],
+        arguments: Optional[Dict[str, Any]],
         raw_result: Dict[str, Any],
         model_text: str,
         status: str,
@@ -90,4 +90,4 @@ class AssistantToolLoopBinding:
         self.user = user
         self.message = None
         self.conversation = None
-        self.artifact_host = ArtifactHost()
+        self.artifact_host = None

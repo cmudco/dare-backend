@@ -15,9 +15,10 @@ round) plus the ``DareToolExecution`` audit row for DARE tools, and returns type
 in its ``role:"tool"`` turn. Failures never raise — they come back as
 error results so the model can see and react to them.
 
-Only a tool that the turn offered can run: a model may also call one that it knows
-from the history. Before such a call runs, the host's policy reviews it: it may let the
-call through, wait for the user's approval, or refuse it.
+Only a readable call to a tool that the turn offered can run: a model may also call one
+that it knows from the history, and a reply may reach its token limit inside a call. Before
+such a call runs, the host's policy reviews it: it may let the call through, wait for the
+user's approval, or refuse it.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from typing import (
 from asgiref.sync import sync_to_async
 from channels.db import database_sync_to_async
 
+from artifacts.constants import SAVED
 from assistant.constants import ACCOUNT_TOOLS, SEARCH_PLATFORM_DOCS
 from assistant.services.account_tools import execute_account_tool
 from conversations.constants import (
@@ -101,7 +103,7 @@ class ToolExecutionContext:
 
     ``message``/``conversation`` are chat-only. What declared tools and the MCP
     PDF bridge make belongs to ``artifact_host``: a chat message or a workflow
-    step. ``position`` is the length of the reply's text before this round.
+    step. ``position`` is the length of the text that the reply shows before this round.
     """
 
     message: Optional[Message]
@@ -113,12 +115,23 @@ class ToolExecutionContext:
     policy: ToolLoopPolicy
     offered_tools: AbstractSet[str]
     retrieval_scope: Optional[RetrievalScope] = None
-    artifact_host: ArtifactHost = field(default_factory=ArtifactHost)
+    artifact_host: Optional[ArtifactHost] = None
     account_host: Optional[AccountHost] = None
     position: int = 0
     after_hosted_tool: bool = False
     earlier_calls: Tuple[str, ...] = ()
     held_tools: Mapping[str, HeldTool] = field(default_factory=dict)
+
+
+def refusal_of(
+    call: ToolCallRequest, offered_tools: AbstractSet[str]
+) -> Optional[ToolRefusal]:
+    """Why a call cannot run, whatever the host's policy would say."""
+    if call.name not in offered_tools:
+        return ToolRefusal.NOT_OFFERED
+    if call.parsed_arguments is None:
+        return ToolRefusal.CUT_OFF if call.cut_off else ToolRefusal.UNREADABLE
+    return None
 
 
 def _search_sessions(ctx: ToolExecutionContext, arguments: Dict) -> Dict:
@@ -168,8 +181,9 @@ class ToolExecutionService:
             One ToolCallResult per call — errors included, never raises.
         """
         proposed = [self._propose(call, ctx, round_index) for call in tool_calls]
-        offered = [call for call in proposed if call.name in ctx.offered_tools]
-        await ctx.policy.ask(offered, ctx.emitter)
+        await ctx.policy.ask(
+            [call for call in proposed if not call.refusal], ctx.emitter
+        )
         return [await self._execute_one(call, ctx) for call in proposed]
 
     def _propose(
@@ -183,7 +197,8 @@ class ToolExecutionService:
             origin=origin,
             server_slug=server_slug,
             bare_name=bare_tool_name,
-            arguments=self._parse_arguments(call.arguments),
+            arguments=call.parsed_arguments,
+            refusal=refusal_of(call, ctx.offered_tools),
             round_index=round_index,
             after_hosted_tool=ctx.after_hosted_tool,
             earlier_calls=ctx.earlier_calls,
@@ -193,9 +208,7 @@ class ToolExecutionService:
     async def _execute_one(
         self, call: ProposedCall, ctx: ToolExecutionContext
     ) -> ToolCallResult:
-        if call.name not in ctx.offered_tools:
-            return await self._refuse(call, ToolRefusal.NOT_OFFERED, ctx)
-        reviewed = await ctx.policy.review(call)
+        reviewed = call.refusal or await ctx.policy.review(call)
         if isinstance(reviewed, ToolRefusal):
             return await self._refuse(call, reviewed, ctx)
         if call.name in ACCOUNT_TOOLS:
@@ -310,6 +323,7 @@ class ToolExecutionService:
             content=content,
             is_error=is_error,
             raw_result=raw_result,
+            made=not is_error and SAVED in raw_result,
         )
 
     async def _refuse(
@@ -453,7 +467,7 @@ class ToolExecutionService:
 
         # The PDF artifact bridge renders into the host's artifact panel —
         # without an artifact host the raw MCP text is the result.
-        if not ctx.artifact_host.can_create:
+        if ctx.artifact_host is None:
             return raw_dict, self._extract_mcp_result_text(raw_result), False
 
         bridge_result = await maybe_create_pdf_artifact(
@@ -496,12 +510,9 @@ class ToolExecutionService:
         return {"success": False, "error": error}, f"Error: {error}", True
 
     @staticmethod
-    def _sanitize_bridged_document_result(result: Any, bridged: Dict) -> Any:
+    def _sanitize_bridged_document_result(result: Dict, bridged: Dict) -> Dict:
         """Replace an internal PDF URL with the resulting DARE artifact."""
-        if not isinstance(result, dict):
-            return result
-
-        sanitized = dict(result)
+        sanitized = {**result, SAVED: bridged["artifact_id"]}
         sanitized["content"] = [
             {
                 "type": "text",
@@ -531,14 +542,6 @@ class ToolExecutionService:
                         return block["text"]
             return str(result)
         return str(result)
-
-    @staticmethod
-    def _parse_arguments(arguments: str) -> Dict:
-        try:
-            parsed = json.loads(arguments or "{}")
-            return parsed if isinstance(parsed, dict) else {}
-        except (TypeError, ValueError):
-            return {}
 
     # ========== Persistence ==========
 

@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 
 from artifacts.constants import ArtifactKind
-from artifacts.services.artifact_service import create_artifact_sync
+from artifacts.services.artifact_service import create_artifact_sync, turn_into_drafts
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
 from conversations.services.reply_news import (
@@ -52,9 +52,14 @@ class AwayFromTheChatTests(TestCase):
             source_tool="create_chart",
         )
         announce_finished_reply(chart)
+        turn_into_drafts(chart)
+        announce_finished_reply(chart)
 
-        *replies, made = Notification.objects.order_by("pk")
-        self.assertEqual([news.title for news in replies], ["Your reply is ready"] * 2)
+        *replies, made, written_anew = Notification.objects.order_by("pk")
+        self.assertEqual(
+            [news.title for news in (*replies, written_anew)],
+            ["Your reply is ready"] * 3,
+        )
         self.assertEqual(made.title, "Chart “Park visits” is ready")
         self.assertEqual((made.message, made.project), ("In “Zion”.", self.project))
 

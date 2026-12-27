@@ -5,7 +5,6 @@ description: >-
   practice with, an architecture diagram, a complete workflow.
 metadata:
   label: Page
-  icon: app-window
   hint: Beside the chat
   order: 2
 ---

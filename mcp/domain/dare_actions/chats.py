@@ -40,7 +40,7 @@ _GRAPH_SEARCH = {
 _TOOLS = {
     "web_search_enabled": switch("Let the model search the web.", "Web search"),
     "web_fetch_enabled": switch("Let the model open web pages.", "Read web pages"),
-    "artifacts_enabled": switch("Let the model make artifacts.", "Artifacts"),
+    "artifacts_enabled": switch("Let the model make artifacts.", "Visuals and files"),
     "code_sandbox_enabled": switch("Let the model run code.", "Run code"),
     "image_generation_enabled": switch("Let the model make images.", "Images"),
 }

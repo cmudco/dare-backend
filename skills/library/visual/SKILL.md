@@ -9,7 +9,6 @@ description: >-
   page, never a visual.
 metadata:
   label: Visual
-  icon: chart-column
   hint: In the reply
   order: 1
 ---

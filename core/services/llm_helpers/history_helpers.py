@@ -97,7 +97,8 @@ def get_conversation_history(
     compact "[used tools: ...]" suffix instead.
 
     What a reply made stands there with its source, so that the model can change it by
-    its parts: in the call that wrote it, or else in a note before the reply's text.
+    its parts: in the call that wrote it, or else in a note before the reply's text. A call
+    that nobody could read is left out.
 
     Args:
         conversation: Conversation instance
@@ -220,7 +221,7 @@ def get_conversation_history(
         if not has_stored_web_search_results(shown_calls):
             content = _append_web_sources(msg, content)
 
-        note = things_made.note(msg.id, shown_calls)
+        note = things_made.note(msg.id, tool_calls, shown_calls)
         if note:
             result.append({"role": "user", "content": note})
         result.append({"role": "assistant", "content": content})

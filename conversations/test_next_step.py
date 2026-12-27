@@ -48,32 +48,6 @@ class NextStepTests(SimpleTestCase):
             with self.subTest(text=text):
                 self.assertEqual(take_next_step(text), (shown, step))
 
-    def test_a_note_of_dares_own_never_reaches_the_reader(self):
-        note = '<dare-note>\nArtifact 12, "Visits", visual, version 1.\n</dare-note>'
-        for text, shown in (
-            (f"Two parks grew.\n\n{note}", "Two parks grew."),
-            (f"{note}\n\nTwo parks grew.", "Two parks grew."),
-            (f"One.\n\n{note}\n\nTwo.", "One.\n\nTwo."),
-            ("Two parks grew.\n\n<dare-note>\nArtifact 12", "Two parks grew."),
-            (note, ""),
-        ):
-            with self.subTest(text=text):
-                self.assertEqual(take_next_step(text), (shown, None))
-                parts = [shown_while_streaming(text[:end]) for end in range(len(text))]
-                self.assertFalse([part for part in parts if "dare" in part])
-                self.assertFalse([part for part in parts if "Artifact" in part])
-
-    def test_text_about_the_note_is_no_note(self):
-        for text in (
-            "Write `<dare-note>` before it. Then go on.",
-            "It ends in <dare-note>",
-            "So:\n\n```html\n<dare-note>\nBread\n</dare-note>\n```\n\nThat is all.",
-            "So:\n\n~~~\n<dare-note>\nBread",
-        ):
-            with self.subTest(text=text):
-                self.assertEqual(take_next_step(text), (text, None))
-                self.assertEqual(shown_while_streaming(text), text)
-
     def test_no_part_of_the_marker_shows_while_it_streams(self):
         reply = "Found 3. a < b\n\n<dare-next-step>\nGet posts\n</dare-next-step>"
         seen = {shown_while_streaming(reply[:end]) for end in range(len(reply) + 1)}

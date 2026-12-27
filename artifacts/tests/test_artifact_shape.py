@@ -12,7 +12,7 @@ from artifacts.models import Artifact
 from artifacts.services.artifact_service import (
     create_artifact_sync,
     create_artifact_version_sync,
-    detach_artifacts,
+    turn_into_drafts,
     with_listed_content,
 )
 from artifacts.services.events import send_artifact
@@ -83,6 +83,7 @@ class ArtifactShapeTests(TransactionTestCase):
                 "content": '{"type": "bar"}',
                 "language": None,
                 "messageId": self.reply.id,
+                "isDraft": False,
                 "position": None,
                 "conversationId": self.chat.conversation_id,
             },
@@ -162,12 +163,18 @@ class ArtifactShapeTests(TransactionTestCase):
         draft = create_artifact_version_sync(
             first, title="Second try", content="lines()", message=again
         )
-        detach_artifacts(again)
+        turn_into_drafts(again)
+        self.reply_again()
 
         edited = self.edit(draft, "lines(1)")
 
         self.assertEqual((edited.version, edited.content), (3, "lines(1)"))
-        self.assertEqual((edited.title, edited.message), ("Second try", None))
+        self.assertEqual(edited.title, "Second try")
+        self.assertEqual((edited.message, edited.is_draft), (again, True))
+        drafts = {
+            row["version"]: row["messageId"] for row in self.listed() if row["isDraft"]
+        }
+        self.assertEqual(drafts, {2: again.id, 3: again.id})
 
     def reply_again(self):
         return Message.active_objects.create(

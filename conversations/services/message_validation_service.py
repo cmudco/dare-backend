@@ -24,26 +24,19 @@ class MessageValidationService:
     DEFAULT_RAG_MODE = RagMode.ADVANCED
 
     @classmethod
-    def validate_and_parse(
-        cls,
-        data: Dict[str, Any],
-        default_message: Optional[str] = None,
-        is_new: bool = True,
-    ) -> Dict[str, Any]:
+    def validate_and_parse(cls, data: Dict[str, Any]) -> Dict[str, Any]:
         """
         Validate and extract message data from WebSocket payload.
 
         Args:
             data: Raw message data from WebSocket
-            default_message: Default message text if not provided
-            is_new: False when a saved question is answered again
 
         Returns:
             Dictionary with validated and typed message data
         """
         return {
             # Core message fields
-            "message": (data.get("message", default_message or "").strip()),
+            "message": data.get("message", "").strip(),
             "sender_type": data.get("sender_type", SenderType.PLAYER),
             "message_id": data.get("message_id"),  # For regeneration
             # Context and files
@@ -90,7 +83,6 @@ class MessageValidationService:
             "audio_transcription_enabled": data.get("audio_transcription_enabled"),
             "audio_transcription_settings": data.get("audio_transcription_settings"),
             "artifacts_enabled": data.get("artifacts_enabled", False),
-            "skill": cls._get_skill(data, is_new),
             # Vision support (base64 encoded images)
             "images": cls._get_list(data, "images"),
             # Socratic learning features
@@ -113,6 +105,12 @@ class MessageValidationService:
             # Whether to search user's memory store for context
             "use_memory": bool(data.get("use_memory", False)),
         }
+
+    @classmethod
+    def parse_new_message(cls, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Only a new message says which skill the user picked for it: a saved question
+        knows its own."""
+        return {**cls.validate_and_parse(data), "skill": cls._get_skill(data)}
 
     @staticmethod
     def _get_history_window(data: Dict[str, Any], key: str) -> int:
@@ -138,15 +136,11 @@ class MessageValidationService:
         return value if isinstance(value, list) else []
 
     @staticmethod
-    def _get_skill(data: Dict[str, Any], is_new: bool) -> Optional[str]:
-        """The skill picked for this message. An unknown one refuses a new message; a
-        saved question may outlive its skill, and is then answered without."""
+    def _get_skill(data: Dict[str, Any]) -> Optional[str]:
         name = data.get("skill")
-        if name is None or has_skill(name):
-            return name
-        if is_new:
+        if name is not None and not has_skill(name):
             raise ValueError(f"Unknown skill: {name}")
-        return None
+        return name
 
     @classmethod
     def _get_rag_mode(cls, data: Dict[str, Any]) -> str:

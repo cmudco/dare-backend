@@ -8,6 +8,8 @@ from artifacts.constants import ArtifactKind
 from artifacts.services.artifact_service import (
     create_artifact_sync,
     create_artifact_version_sync,
+    edit_by_hand,
+    turn_into_drafts,
 )
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
@@ -98,19 +100,48 @@ class SharedChatArtifactTests(TestCase):
         self.assertEqual(self.titles(signed_out), {"Visits"})
 
     def test_what_no_reply_shows_any_more_is_the_owners_alone(self):
-        deleted, draft = self.add_reply(), self.make("Draft", None)
+        deleted, block = self.add_reply(), self.make("Code block", None)
         page = self.make("Page of a deleted reply", deleted)
         deleted.soft_delete()
         self.publish()
 
         reader = self.client_of(self.reader)
         self.assertEqual(self.titles(reader), {"Visits"})
-        for hidden in (draft, page):
+        for hidden in (block, page):
             answer = reader.get(f"{self.url}{hidden.id}/")
             self.assertEqual(answer.status_code, 404)
         self.assertEqual(
             self.titles(self.client_of(self.owner)),
-            {"Visits", "Draft", "Page of a deleted reply"},
+            {"Visits", "Code block", "Page of a deleted reply"},
+        )
+
+    def test_a_reader_never_sees_a_draft(self):
+        """Also not when its owner corrected it after the new answer had stood."""
+        turn_into_drafts(self.reply)
+        create_artifact_version_sync(self.visual, title="Anew", message=self.reply)
+        self.visual.refresh_from_db()
+        self.add_reply()
+        by_hand = edit_by_hand(self.visual, "Corrected")
+        self.publish()
+
+        reader = self.client_of(self.reader)
+        self.assertEqual(self.titles(reader), {"Anew"})
+        for draft in (self.visual, by_hand):
+            detail = reader.get(f"{self.url}{draft.id}/")
+            self.assertEqual(detail.status_code, 404)
+        for owner in (self.owner, self.reader):
+            [copied] = self.chat.clone(user=owner).artifacts.all()
+            self.assertEqual((copied.title, copied.is_draft), ("Anew", False))
+        self.assertEqual(
+            {
+                (row["title"], row["version"], row["isDraft"], row["messageId"])
+                for row in self.client_of(self.owner).get(self.url).json()
+            },
+            {
+                ("Visits", 1, True, self.reply.id),
+                ("Anew", 2, False, self.reply.id),
+                ("Visits", 3, True, self.reply.id),
+            },
         )
 
     def test_a_visitor_changes_and_downloads_nothing(self):

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import secrets
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -119,6 +120,19 @@ class _Scripted(_OneToolThenAnswer):
                     id=f"c{number}{place}", name=name, arguments='{"query": "x"}'
                 )
             )
+
+
+class _BreaksOffOnce(_Scripted):
+    """Reaches its token limit inside the call of the first round."""
+
+    async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
+        stream = super().stream_round(prepared, messages, tools, allow_tool_calls)
+        async for event in stream:
+            if event.tool_call and len(self.seen) == 1:
+                call = replace(event.tool_call, arguments='{"query": "x')
+                yield LLMStreamEvent.out_of_tokens()
+                event = LLMStreamEvent.tool_call_ready(call)
+            yield event
 
 
 def _asks_for_web_search():
@@ -457,6 +471,16 @@ class InteractionModeTests(TransactionTestCase):
         self.run_tool.assert_awaited_once()
         refused = await MessageToolCall.objects.aget(tool_call_id="c20")
         self.assertEqual(refused.error, str(ToolRefusal.NEXT_STEP.label))
+
+    async def test_a_call_that_broke_off_asks_nobody_and_is_no_action(self):
+        await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
+        turn = await self.start(_BreaksOffOnce([TOOL], [TOOL]))
+        await self.approve_card("c20")
+        await turn
+        self.run_tool.assert_awaited_once()
+        self.assertEqual(
+            self.llm.seen[1][-1]["content"], REFUSAL_NOTES[ToolRefusal.CUT_OFF]
+        )
 
     async def test_manual_does_not_count_a_services_setup_tools(self):
         await MCPServer.all_objects.acreate(

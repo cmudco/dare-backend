@@ -107,7 +107,7 @@ async def change(arguments: ChangeArguments, turn: ToolTurn) -> str:
 
 @sync_to_async
 def _save_made(arguments: MakeArguments, turn: ToolTurn) -> Artifact:
-    host = _host(turn)
+    host = turn.host
     made = {
         "kind": arguments.kind,
         "title": arguments.title,
@@ -129,7 +129,7 @@ def _save_made(arguments: MakeArguments, turn: ToolTurn) -> Artifact:
 @sync_to_async
 @transaction.atomic
 def _save_changed(arguments: ChangeArguments, turn: ToolTurn) -> Artifact:
-    host = _host(turn)
+    host = turn.host
     newest = lock_newest_version(_find(arguments.artifact_id, host))
     return newest.create_new_version(
         title=arguments.title or newest.title,
@@ -138,12 +138,6 @@ def _save_changed(arguments: ChangeArguments, turn: ToolTurn) -> Artifact:
         position=turn.position,
         source_tool=CHANGE,
     )
-
-
-def _host(turn: ToolTurn) -> ArtifactHost:
-    if not turn.host.can_create:
-        raise ToolError("Nothing can be made here.")
-    return turn.host
 
 
 def _find(artifact_id: int, host: ArtifactHost) -> Artifact:

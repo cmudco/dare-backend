@@ -24,7 +24,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from redis.exceptions import RedisError
 
-from artifacts.services.artifact_service import detach_artifacts
+from artifacts.services.artifact_service import turn_into_drafts
 from assessments.services.lock import gate_turn
 from billing.constants import LITELLM_SPEND_LIMIT_REACHED
 from billing.exceptions import BotModelUnavailable, PaymentRequiredError
@@ -114,6 +114,7 @@ from feature_flags.constants import ENABLE_ARTIFACTS, ENABLE_RAG
 from feature_flags.services import is_flag_enabled_for_user
 from memory.tasks import run_memory_writer
 from notifications.services import announce
+from skills.services.library import has_skill
 from users.constants import AuthSourceChoice
 from users.utils import should_run_learning_progress
 
@@ -135,7 +136,6 @@ _DISPATCH_ERROR_CODES = {
 # Regenerating an older reply is rare; a reconnect checks only the recent ones.
 RECENT_REPLIES_CHECKED = 20
 ONLY_A_NEXT_STEP = _("The next step is below.")
-ONLY_WHAT_WAS_MADE = _("Here is what I made.")
 INTERRUPTED_REPLY = (
     "*This answer was interrupted before it finished. "
     "Your request is saved, so you can regenerate it.*"
@@ -516,9 +516,6 @@ class MessageCoordinator:
             The regenerated AI message object if successful, None otherwise
         """
         try:
-            if await self._refused_by_assessment(message_data):
-                return None
-
             # Get message_id from message_data
             message_id = message_data.get("message_id")
             if not message_id:
@@ -576,9 +573,6 @@ class MessageCoordinator:
             The AI message that answers the edit, None when it was refused
         """
         try:
-            if await self._refused_by_assessment(message_data):
-                return None
-
             new_text = message_data["message"]
             if not new_text:
                 await self.send_error(
@@ -618,6 +612,13 @@ class MessageCoordinator:
         ``new_text`` replaces the user message's text. It is saved only once
         nothing can refuse the turn, so a refused edit changes nothing.
         """
+        # First, because an assessment or a switched-off feature takes it out again. The
+        # library may have lost the skill since.
+        skill = user_message.skill
+        message_data["skill"] = skill if has_skill(skill) else None
+        if await self._refused_by_assessment(message_data):
+            return None
+
         # Two turns on one reply would take each other's calls and text. It can be
         # open for long: a call may wait half an hour for the user.
         if reply and await generation_registry.live_ids(
@@ -658,9 +659,7 @@ class MessageCoordinator:
 
         if new_text is not None:
             turn_data["message"] = new_text
-            await self.conversation_service.edit_message(
-                user_message, new_text, skill=message_data.get("skill")
-            )
+            await self.conversation_service.edit_message(user_message, new_text)
             await self.send(
                 await WebSocketResponseService.format_message(
                     message=user_message, message_type="edit_message", is_sender=True
@@ -722,14 +721,13 @@ class MessageCoordinator:
         The reply is billed and labelled by its recorded model, so it takes
         the one that is about to answer.
 
-        Artifacts are detached, not deleted: they remain available in the
-        conversation artifact library while the regenerated message gets a
-        clean set of cards and model-visible artifact associations.
+        Artifacts are not deleted: the owner keeps them as drafts of this
+        reply, and neither the model nor anyone else sees them.
         """
         Snippet.active_objects.filter(message=ai_message).delete()
         WebSearchSource.active_objects.filter(message=ai_message).delete()
         MessageToolCall.objects.filter(message=ai_message).delete()
-        detach_artifacts(ai_message)
+        turn_into_drafts(ai_message)
         # Capture the pre-regeneration text NOW: the placeholder sender blanks
         # ai_message.message in memory right after this, so waiting until
         # finalization (the old behavior) captured an empty string.
@@ -1116,9 +1114,6 @@ class MessageCoordinator:
                 # bill the accumulated usage, and be honest about the cut.
                 await self._finalize_timed_out_turn(message_obj, result, regenerate)
                 return
-
-            if not result.text.strip() and await message_obj.artifacts.aexists():
-                result.text = str(ONLY_WHAT_WAS_MADE)
 
             # Persist provider observability even when no visible text was
             # emitted. Hidden thinking can consume the entire token budget.

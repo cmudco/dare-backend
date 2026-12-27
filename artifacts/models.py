@@ -90,6 +90,11 @@ class Artifact(BaseModel):
         related_name="artifacts",
         help_text="The reply this version was made in.",
     )
+    is_draft = models.BooleanField(
+        default=False,
+        help_text="Made by an answer of that reply which has since been written anew. "
+        "Only the owner of the chat sees it.",
+    )
     group = models.ForeignKey(
         ArtifactGroup,
         on_delete=models.CASCADE,
@@ -141,6 +146,7 @@ class Artifact(BaseModel):
         "conversation",
         "workflow_run_step",
         "message",
+        "is_draft",
         "position",
         "group",
         "kind",
@@ -196,6 +202,9 @@ class Artifact(BaseModel):
         To number versions safely, go through ``create_artifact_version``.
         """
         kept = {name: getattr(self, name) for name in self.KEPT_BY_NEW_VERSIONS}
+        if "message" in changes:
+            # An answer that stands made it, whatever became of the version before.
+            kept["is_draft"] = False
         highest = self.group.versions.aggregate(models.Max("version"))["version__max"]
         artifact = Artifact.active_objects.create(
             **{**kept, **changes}, version=highest + 1

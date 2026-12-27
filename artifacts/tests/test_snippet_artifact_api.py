@@ -47,7 +47,8 @@ class SnippetArtifactApiTests(TestCase):
         self.assertEqual(edited.data["title"], "Counter")
         self.assertEqual(edited.data["language"], "jsx")
 
-        again = self.client.post(self.url, self.body, format="json")
+        from_windows = {**self.body, "content": COMPONENT.replace("\n", "\r\n")}
+        again = self.client.post(self.url, from_windows, format="json")
         self.assertEqual(again.status_code, 200)
         self.assertEqual(again.data["id"], edited.data["id"])
 

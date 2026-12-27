@@ -7,6 +7,7 @@ from django.utils import timezone
 from artifacts.services.artifact_service import (
     create_artifact_sync,
     create_artifact_version_sync,
+    turn_into_drafts,
 )
 from assessments.constants import AssessmentFeature, JoinRefusal
 from assessments.models import Assessment
@@ -266,8 +267,9 @@ class TranscriptTests(AssessmentTestCase):
 
     def test_the_record_names_what_a_reply_made(self):
         reply = self.exam_chat.messages.get(sender_type=SenderType.AI_ASSISTANT)
-        visual, page = (
-            create_artifact_sync(
+
+        def make(kind, title):
+            return create_artifact_sync(
                 conversation=self.exam_chat,
                 message=reply,
                 title=title,
@@ -275,8 +277,11 @@ class TranscriptTests(AssessmentTestCase):
                 kind=kind,
                 source_tool="make",
             )
-            for kind, title in (("visual", "How a bill passes"), ("page", "Draft"))
-        )
+
+        make("slides", "Of an answer that was written anew")
+        turn_into_drafts(reply)
+        make("visual", "How a bill passes")
+        page = make("page", "Draft")
         create_artifact_version_sync(page, title="The mandate, step by step")
         made = "Visual: How a bill passes; Page: The mandate, step by step"
 

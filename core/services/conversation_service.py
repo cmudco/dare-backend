@@ -202,17 +202,14 @@ class ConversationService:
             title = title[:119].rstrip() + "…"
         return title or "New Chat"
 
-    async def edit_message(
-        self, message: Message, new_content: str, skill: Optional[str]
-    ) -> None:
-        """Replace a user message's text, keeping the first version, and its skill."""
+    async def edit_message(self, message: Message, new_content: str) -> None:
+        """Replace a user message's text, keeping the first version."""
         if not message.is_edited:
             message.original_message = message.message
             message.is_edited = True
         message.message = new_content
-        message.skill = skill
         await database_sync_to_async(message.save)(
-            update_fields=["message", "original_message", "is_edited", "skill"]
+            update_fields=["message", "original_message", "is_edited"]
         )
 
     def finalize_ai_message_with_billing(

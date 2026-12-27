@@ -6,9 +6,10 @@ chat is then read from there at the full price, but only once, while a source th
 paid for with every question.
 
 The source stands in the call that wrote it. A model that finds anything else there, or
-nothing, believes that it had sent just that, so a call whose source is gone is not shown.
-Everything else stands in a note before the reply. The note is DARE's and not a part of the
-reply, because a model copies the form of what it seems to have said itself.
+nothing, believes that it had sent just that. So a source is whole or left out, and a call
+without its source is not shown. Everything else stands in a note before the reply, also
+what a refused call would have made. The note is DARE's and not a part of the reply,
+because a model copies the form of what it seems to have said itself.
 """
 
 import json
@@ -16,11 +17,12 @@ import re
 from operator import attrgetter
 from typing import Dict, List, Optional, Sequence
 
-from django.db.models.functions import Left, Length
+from django.db.models.functions import Length
 
 from artifacts.constants import MAKE, SAVED
 from artifacts.domain.kinds import KINDS
 from artifacts.models import Artifact, ArtifactGroup
+from artifacts.services.artifact_service import standing_versions
 from conversations.constants import (
     DARE_NOTE_END,
     DARE_NOTE_START,
@@ -29,23 +31,20 @@ from conversations.constants import (
 )
 from conversations.models import Message, MessageToolCall
 
-# How much of a source the model reads again: whole pages, so that it can change them by
-# their parts.
-MAX_SOURCE_CHARS = 24_000
-# The same for all of them together. The newest thing always fits, and that is the one
-# being worked on.
+# How much the model reads again of all sources together. A reply seldom has room to write
+# more, so the thing being worked on fits.
 MAX_SOURCES_CHARS = 60_000
 
 REPLACED = "(It was replaced since, so its source is left out here.)"
 SOURCE_LEFT_OUT = (
-    "(Its source is left out here, because newer ones took the room. You cannot quote or "
-    "edit what it says, only make it anew.)"
+    "(There was no room for its source here. You cannot quote or edit what it says, only "
+    "give it another title or make it anew.)"
 )
 _NOTE = f"""\
 {DARE_NOTE_START}
 DARE wrote this note for you. The user has not seen it, so do not mention it. What follows \
-was made by the next reply or changed since. The user saw it. They know it by its title \
-and see no number, so call it by its title.
+was made by the next reply or changed since, unless it says that it was not made. The \
+user saw it. They know it by its title and see no number, so call it by its title.
 
 {{things}}
 {DARE_NOTE_END}"""
@@ -81,27 +80,37 @@ class ThingsMade:
 
     def can_show(self, call: MessageToolCall) -> bool:
         """Whether a call can stand in the history as the model wrote it."""
-        wrote_a_source = call.tool_name == MAKE and call.status in (
-            ToolCallStatus.COMPLETED,
-            ToolCallStatus.FAILED,
-        )
-        return not wrote_a_source or saved_version(call) in self.sources
+        if call.tool_name == MAKE:
+            return saved_version(call) in self.sources
+        return call.arguments is not None
 
     def note(
-        self, reply_id: int, shown_calls: Sequence[MessageToolCall]
+        self,
+        reply_id: int,
+        calls: Sequence[MessageToolCall],
+        shown_calls: Sequence[MessageToolCall],
     ) -> Optional[str]:
-        """What goes before a reply: the versions of its own that no call shows."""
+        """What goes before a reply: the versions of its own that no call shows, and what
+        it was not allowed to make."""
         in_calls = {saved_version(call) for call in shown_calls}
         described = [
             self._describe(version)
             for version in self._versions.get(reply_id, [])
             if version.id not in in_calls
         ]
-        return _NOTE.format(things="\n\n".join(described)) if described else None
+        described += [
+            f'"{call.arguments.get("title")}": not made. DARE told the user: {call.error}'
+            for call in calls
+            if call.tool_name == MAKE
+            and call.status == ToolCallStatus.CANCELLED
+            and call.arguments
+        ]
+        things = _TAG.sub(" ", "\n\n".join(described))
+        return _NOTE.format(things=things) if things else None
 
     def _read_versions(self) -> List[Artifact]:
         """What the replies made, and how each of these things is now, oldest first."""
-        made = Artifact.active_objects.filter(message__in=self._replies)
+        made = standing_versions().filter(message__in=self._replies)
         things = ArtifactGroup.active_objects.filter(versions__in=made)
         newest = Artifact.active_objects.filter(id__in=things.values("latest_version"))
         return list(
@@ -137,26 +146,16 @@ class ThingsMade:
         if KINDS[version.kind].in_lists:
             why_not = SOURCE_LEFT_OUT if version.id in self._newest else REPLACED
             lines.append(self.sources.get(version.id, why_not))
-        return _TAG.sub(" ", "\n".join(lines))
+        return "\n".join(lines)
 
 
 def _read_sources(versions: List[Artifact]) -> Dict[int, str]:
-    """Their sources by id, the long ones cut off, as far as there is room."""
+    """Their sources by id, each of them whole, as far as there is room."""
     room = MAX_SOURCES_CHARS
     fitting = []
     for version in versions:
-        chars = min(version.chars, MAX_SOURCE_CHARS)
-        if KINDS[version.kind].in_lists and chars <= room:
-            room -= chars
+        if KINDS[version.kind].in_lists and version.chars <= room:
+            room -= version.chars
             fitting.append(version.id)
-    starts = Artifact.active_objects.filter(id__in=fitting).values_list(
-        "id", Left("content", MAX_SOURCE_CHARS), Length("content")
-    )
-    return {
-        version_id: (
-            start
-            if chars <= MAX_SOURCE_CHARS
-            else f"{start}\n... [truncated, {chars} total chars]"
-        )
-        for version_id, start, chars in starts
-    }
+    sources = Artifact.active_objects.filter(id__in=fitting)
+    return dict(sources.values_list("id", "content"))

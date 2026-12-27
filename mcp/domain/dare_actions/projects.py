@@ -30,7 +30,9 @@ ACTIONS = (
             "name": text("New name.", "New name", max_length=120),
             "description": text("New description.", "About", max_length=500),
             "web_search_enabled": switch("New chats search the web.", "Web search"),
-            "artifacts_enabled": switch("New chats make artifacts.", "Artifacts"),
+            "artifacts_enabled": switch(
+                "New chats make artifacts.", "Visuals and files"
+            ),
             "memory_enabled": switch("New chats use memories.", "Memory"),
             "memory_scope": choice(
                 "Which memories its chats may use: all, or only this project's.",

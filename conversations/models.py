@@ -1277,7 +1277,10 @@ class MessageToolCall(BaseModel):
         max_length=200, help_text="Name of the tool (e.g., 'channels_list')."
     )
     arguments = models.JSONField(
-        default=dict, help_text="Arguments passed to the tool."
+        default=dict,
+        null=True,
+        help_text="Arguments passed to the tool. Null when the call broke off, so that "
+        "nobody could read them.",
     )
     round_index = models.PositiveSmallIntegerField(
         default=0,

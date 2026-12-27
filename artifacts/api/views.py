@@ -129,8 +129,7 @@ class ArtifactContentView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # A browser may send Windows line endings, which no edit by a model would match.
-        new_artifact = edit_by_hand(artifact, new_content.replace("\r\n", "\n"))
+        new_artifact = edit_by_hand(artifact, new_content)
 
         logger.info(
             f"Artifact {artifact_id} content updated via manual edit, "

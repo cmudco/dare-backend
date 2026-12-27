@@ -352,17 +352,13 @@ class ChatNamespace(socketio.AsyncNamespace):
     # ==================== Message Events ====================
 
     @staticmethod
-    async def _parse_turn(
-        coordinator: MessageCoordinator,
-        data: dict,
-        default_message: Optional[str] = None,
-        is_new: bool = True,
-    ) -> Dict[str, Any]:
-        if coordinator.user is None:
-            data = await database_sync_to_async(visitor_turn)(
-                data, coordinator.conversation.bot_id
-            )
-        return MessageValidationService.validate_and_parse(data, default_message, is_new)
+    async def _payload(coordinator: MessageCoordinator, data: dict) -> Dict[str, Any]:
+        """What the sender may decide about the turn: for a visitor, only the words."""
+        if coordinator.user is not None:
+            return data
+        return await database_sync_to_async(visitor_turn)(
+            data, coordinator.conversation.bot_id
+        )
 
     async def on_send_message(self, sid: str, data: dict) -> dict:
         """
@@ -389,7 +385,9 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
 
-            message_data = await self._parse_turn(coordinator, data)
+            message_data = MessageValidationService.parse_new_message(
+                await self._payload(coordinator, data)
+            )
 
             # Determine sender name based on auth type
             user = session.get('user')
@@ -519,7 +517,9 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
 
-            message_data = await self._parse_turn(coordinator, data, is_new=False)
+            message_data = MessageValidationService.validate_and_parse(
+                await self._payload(coordinator, data)
+            )
 
             await coordinator.handle_edit_message(message_data=message_data)
             return {'success': True}
@@ -553,7 +553,9 @@ class ChatNamespace(socketio.AsyncNamespace):
                 return {'error': 'Conversation not initialized'}
             
             # Validate message data
-            message_data = await self._parse_turn(coordinator, data, "", is_new=False)
+            message_data = MessageValidationService.validate_and_parse(
+                await self._payload(coordinator, data)
+            )
             
             await coordinator.handle_regenerate_response(message_data=message_data)
             return {'success': True}

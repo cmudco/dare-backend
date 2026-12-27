@@ -84,7 +84,6 @@ class WebSocketResponseService:
                 "tags",
                 "snippets__library",
                 "web_search_sources",
-                "artifacts",
             ).get(id=message.id)
             return MessageSerializer(msg).data
 

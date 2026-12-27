@@ -35,12 +35,18 @@ def host_artifacts(host: ArtifactHost) -> QuerySet[Artifact]:
     )
 
 
+def standing_versions() -> QuerySet[Artifact]:
+    """All but the drafts. Whoever asks what a reply made starts from here, because a
+    draft still names the reply whose earlier answer made it."""
+    return Artifact.active_objects.filter(is_draft=False)
+
+
 def last_versions_in(replies: Iterable) -> QuerySet[Artifact]:
     """Of each thing that each of these replies worked on, the version it made last."""
-    later = Artifact.active_objects.filter(
+    later = standing_versions().filter(
         message=OuterRef("message"), group=OuterRef("group"), id__gt=OuterRef("id")
     )
-    return Artifact.active_objects.filter(~Exists(later), message__in=replies)
+    return standing_versions().filter(~Exists(later), message__in=replies)
 
 
 def visible_artifacts(conversation: Conversation, user) -> QuerySet[Artifact]:
@@ -148,21 +154,22 @@ def open_snippet_artifact(
 
 
 @transaction.atomic
-def detach_artifacts(message: Message) -> None:
+def turn_into_drafts(message: Message) -> None:
     """Before a reply is written anew: what it had made stays with the owner as a draft.
 
-    Each thing goes back to its newest version that still has a reply, because the new
-    answer has to start from what the old one started from.
+    Each thing goes back to the newest version that a reply still stands for, because the
+    new answer has to start from what the old one started from.
     """
-    drafts = Artifact.active_objects.filter(message=message)
+    drafts = standing_versions().filter(message=message)
     groups = list(
         ArtifactGroup.objects.select_for_update().filter(
             id__in=drafts.values("group_id")
         )
     )
-    drafts.update(message=None)
+    drafts.update(is_draft=True)
     for group in groups:
-        newest = group.versions.exclude(message=None).order_by("version").last()
+        standing = standing_versions().filter(group=group).exclude(message=None)
+        newest = standing.order_by("version").last()
         if newest:
             group.latest_version = newest
             group.save(update_fields=["latest_version", "updated_at"])
@@ -214,6 +221,6 @@ def edit_by_hand(artifact: Artifact, content: str) -> Artifact:
     """Save the next version: a copy of the one that was open, which may be an older one
     or a draft, with the text as its owner corrected it."""
     _lock_group(artifact)
-    # Its reply may have been discarded while we waited.
-    artifact.refresh_from_db(fields=["message"])
+    # Its reply may have been written anew while we waited.
+    artifact.refresh_from_db(fields=["is_draft"])
     return artifact.create_new_version(content=content)

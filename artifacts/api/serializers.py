@@ -29,6 +29,7 @@ class ArtifactSerializer(serializers.ModelSerializer):
             "content",
             "language",
             "message_id",
+            "is_draft",
             "position",
             "conversation_id",
         ]
@@ -43,6 +44,10 @@ class ArtifactContentRequestSerializer(serializers.Serializer):
     """The source as its owner corrected it by hand."""
 
     content = serializers.CharField(max_length=200_000, trim_whitespace=False)
+
+    def validate_content(self, content: str) -> str:
+        """A browser may send Windows line endings, which no edit by a model would match."""
+        return content.replace("\r\n", "\n")
 
 
 class SnippetArtifactRequestSerializer(ArtifactContentRequestSerializer):

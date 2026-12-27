@@ -268,13 +268,3 @@ class ArtifactToolTests(TransactionTestCase):
                             f"There is no artifact {chart.id} here.",
                         )
         self.assertEqual(Artifact.active_objects.count(), len(charts))
-
-    def test_a_turn_without_a_chat_or_a_run_makes_nothing(self):
-        for name, arguments in (
-            ("make", VISUAL),
-            ("change", {"artifact_id": self.old_chart().id, "title": "Mine"}),
-        ):
-            with self.subTest(tool=name):
-                refusal = self.refusal(name, arguments, host=ArtifactHost())
-                self.assertEqual(refusal, "Nothing can be made here.")
-        self.assertEqual(Artifact.active_objects.count(), 1)

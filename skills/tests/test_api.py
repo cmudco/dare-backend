@@ -28,7 +28,6 @@ class SkillListTests(TestCase):
             {
                 "name": "visual",
                 "label": "Visual",
-                "icon": "chart-column",
                 "hint": "In the reply",
             },
         )

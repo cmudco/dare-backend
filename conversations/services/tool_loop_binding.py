@@ -65,7 +65,7 @@ class ChatToolLoopStore:
         call: Any,
         server_slug: str,
         origin: str,
-        arguments: Dict[str, Any],
+        arguments: Optional[Dict[str, Any]],
         raw_result: Dict[str, Any],
         model_text: str,
         status: str,

@@ -17,6 +17,7 @@ from artifacts.services.artifact_service import (
     create_artifact_sync,
     create_artifact_version_sync,
     edit_by_hand,
+    turn_into_drafts,
 )
 from conversations.constants import (
     DARE_NOTE_END,
@@ -117,6 +118,14 @@ class HistoryOfThingsTests(TransactionTestCase):
         self.call(reply, failed, status="failed", error="It failed in the browser.")
         self.call(reply, repaired)
         self.call(reply, status="failed", error="make did not run. title: too long")
+        self.call(reply, status="cancelled", error="It broke off.", arguments=None)
+        self.call(
+            reply,
+            status="cancelled",
+            error="It broke off.",
+            arguments=None,
+            name="slack__post",
+        )
         self.call(reply, name="search_documents", arguments={"query": "visits"})
 
         *_, calls, _, _, note, answer = self.read_now()
@@ -130,11 +139,19 @@ class HistoryOfThingsTests(TransactionTestCase):
         self.assertIn(REPLACED, note["content"])
         self.assertNotIn("version 2", note["content"])
 
-    def test_what_the_user_did_not_allow_is_still_told(self):
+    def test_a_refused_make_is_told_in_the_note(self):
+        """It never ran, so nobody kept the source that it was sent with."""
         _, reply = self.turn("visits")
-        self.call(reply, status=ToolCallStatus.CANCELLED, error="They said no.")
+        refused = {"status": ToolCallStatus.CANCELLED, "error": "They said no."}
+        self.call(reply, result=None, **refused)
+        self.call(reply, name="slack__post", arguments={"text": "Hi"}, **refused)
 
-        self.assertIn("They said no.", str(self.read_now()))
+        *_, calls, result, note, _ = self.read_now()
+
+        [call] = calls["tool_calls"]
+        self.assertEqual(call["function"]["name"], "slack__post")
+        self.assertIn("They said no.", result["content"])
+        self.assertIn('"Visits": not made. DARE told the user: They', note["content"])
 
     def test_no_text_can_end_a_note(self):
         """What came after it would read like words of the user."""
@@ -229,16 +246,29 @@ class HistoryOfThingsTests(TransactionTestCase):
 
         self.assertIn("version 3, edited by the user\nbars(by hand)", note)
 
+    def test_what_an_answer_written_anew_had_made_is_gone(self):
+        _, reply = self.turn("visits")
+        visual = self.make(reply, "bars(1)")
+        self.make(reply, "bars(2)", title="Forgotten")
+        turn_into_drafts(reply)
+        self.change(visual, reply, "bars(3)")
+
+        prompt = str(self.read_now())
+
+        self.assertIn("bars(3)", prompt)
+        for part in ("bars(1)", "bars(2)", "Forgotten", "version 1"):
+            self.assertNotIn(part, prompt)
+
     def test_sources_share_one_room_and_the_newest_come_first(self):
-        for number, size in enumerate((30_000, 5_000, 23_000, 10_000, 25_000)):
+        for number, size in enumerate((9_000, 61_000, 20_000, 10_000, 31_000)):
             _, reply = self.turn(f"page {number}")
             self.make(reply, str(number) * size, title=f"Page {number}")
 
         prompt = str(self.read_now())
 
-        # 24,000 characters at most of one thing, 60,000 of all of them.
+        # 60,000 characters of all of them, and each is whole or left out.
         shown = [prompt.count(str(number) * 100) * 100 for number in range(5)]
-        self.assertEqual(shown, [0, 0, 23_000, 10_000, 24_000])
+        self.assertEqual(shown, [9_000, 0, 0, 10_000, 31_000])
         self.assertEqual(prompt.count(SOURCE_LEFT_OUT), 2)
 
     def test_things_made_cost_no_query_each(self):

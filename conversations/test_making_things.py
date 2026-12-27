@@ -19,17 +19,22 @@ from artifacts.services.artifact_service import (
     create_artifact_version_sync,
 )
 from conversations.api.serializers import MessageSerializer
-from conversations.constants import ErrorMessage, RagMode, SenderType, ToolCallStatus
+from conversations.constants import (
+    MAX_TOOL_ROUNDS,
+    ErrorMessage,
+    RagMode,
+    SenderType,
+    ToolCallStatus,
+)
 from conversations.models import LLM, Conversation, Message, MessageToolCall
 from conversations.namespaces.chat import ChatNamespace
-from conversations.services.message_coordinator import (
-    ONLY_WHAT_WAS_MADE,
-    MessageCoordinator,
-)
+from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.message_validation_service import MessageValidationService
+from conversations.services.next_step import take_next_step
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import (
-    EMPTY_REPLY_NOTE,
+    ONLY_WHAT_WAS_MADE,
+    OUT_OF_TOKENS_NOTE,
     ToolLoopResult,
     ToolLoopService,
 )
@@ -37,7 +42,6 @@ from core.services.dtos import (
     LLMDescriptor,
     LLMQueryRequestBuilder,
     LLMStreamEvent,
-    StreamEventKind,
     ToolCallRequest,
 )
 from core.services.tool_loop.policy import REFUSAL_NOTES, RunFreely, ToolRefusal
@@ -83,16 +87,31 @@ class _MakesWithoutTheTool(_MakesThenAnswers):
     tools = []
 
 
-class _MakesInSilence(_MakesThenAnswers):
-    """Finds nothing to add to what it made, unless it is asked for an answer."""
+CUT = LLMStreamEvent.out_of_tokens()
+
+
+def _says(text):
+    return LLMStreamEvent.text_delta(text)
+
+
+def _makes(source=SOURCE, written=None):
+    """``written``: how many characters of the call arrive."""
+    arguments = json.dumps({"kind": "visual", "title": "Parks", "source": source})
+    return LLMStreamEvent.tool_call_ready(
+        ToolCallRequest(id="call-1", name="make", arguments=arguments[:written])
+    )
+
+
+class _Plays(_MakesThenAnswers):
+    """Does this, round by round, and is silent after that."""
+
+    def __init__(self, rounds):
+        self.rounds = list(rounds)
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
-        silent = messages[-1]["role"] == "tool"
-        async for event in super().stream_round(prepared, messages, tools):
-            if event.kind is StreamEventKind.TOOL_CALL_READY or not (
-                silent or event.text == INTRODUCTION
-            ):
-                yield event
+        self.messages = list(messages)
+        for event in self.rounds.pop(0) if self.rounds else ():
+            yield event
 
 
 class MakingInAChatTests(TransactionTestCase):
@@ -156,6 +175,9 @@ class MakingInAChatTests(TransactionTestCase):
         self.told = self.llm.messages[-1]["content"]
         return result
 
+    async def play(self, *rounds, **options):
+        return await self.run_turn(llm=lambda: _Plays(rounds), **options)
+
     async def test_a_visual_knows_its_place_in_the_reply(self):
         result = await self.run_turn()
 
@@ -185,12 +207,61 @@ class MakingInAChatTests(TransactionTestCase):
         artifact = await Artifact.active_objects.aget()
         self.assertEqual(json.loads(call.result)[SAVED], artifact.id)
 
-    async def test_a_model_that_only_makes_something_is_asked_for_words(self):
-        result = await self.run_turn(llm=_MakesInSilence)
+    async def test_a_model_that_only_makes_something_is_done(self):
+        result = await self.play([_makes()])
 
-        self.assertEqual(result.text, "The others shrank.")
-        self.assertEqual(self.llm.messages[-1]["content"], EMPTY_REPLY_NOTE)
-        self.assertEqual(await Artifact.active_objects.acount(), 1)
+        self.assertEqual((result.text, result.rounds_used), (ONLY_WHAT_WAS_MADE, 2))
+        self.assertIn("Made as artifact", self.told)
+
+    async def test_silence_after_a_failure_is_no_answer(self):
+        sorry = [_says("It did not work.")]
+        in_the_browser = await self.play([_makes()], [], sorry, error="No rows")
+        after_a_success = await self.play([_makes()], [_makes(source="")], [], sorry)
+
+        for result in (in_the_browser, after_a_success):
+            self.assertEqual(result.text, "It did not work.")
+
+    async def test_a_call_that_was_cut_off_is_said_to_be_cut_off(self):
+        for written in (-20, 0):
+            with self.subTest(written=written):
+                await self.play([_makes(written=written), CUT], [_says("Sorry.")])
+
+                self.assertEqual(self.told, REFUSAL_NOTES[ToolRefusal.CUT_OFF])
+                # Providers take back nothing but an object.
+                [sent] = self.llm.messages[-2]["tool_calls"]
+                self.assertEqual(sent["function"]["arguments"], "{}")
+        self.assertFalse(await Artifact.active_objects.aexists())
+        self.assertFalse(await DareToolExecution.all_objects.aexists())
+        call = await MessageToolCall.objects.aget()
+        self.assertEqual(
+            (call.status, call.error, call.arguments),
+            ("cancelled", str(ToolRefusal.CUT_OFF.label), None),
+        )
+
+    async def test_a_reply_says_that_it_was_cut_short_only_where_it_ends(self):
+        note = str(OUT_OF_TOKENS_NOTE)
+        for rounds, text in (
+            ([[_says("Two pa"), CUT]], f"Two pa\n\n{note}"),
+            ([[_makes()], [CUT]], f"{ONLY_WHAT_WAS_MADE}\n\n{note}"),
+            # Every call is cut off, and then the model has nothing to say.
+            ([[_makes(written=-20), CUT]] * MAX_TOOL_ROUNDS, note),
+            # The model went on.
+            ([[_says("Look."), _makes(written=9), CUT], [_makes()]], "Look."),
+        ):
+            with self.subTest(text=text, rounds=len(rounds)):
+                result = await self.play(*rounds)
+
+                self.assertEqual(result.text, text)
+                self.assertEqual(bool(result.provider_failure), note in text)
+
+    async def test_a_next_step_that_is_not_shown_takes_no_place(self):
+        named = _says(f"{INTRODUCTION}\n<dare-next-step>Draw it</dare-next-step>")
+        result = await self.play([named, _makes()], [_says("The others shrank.")])
+
+        shown, _ = take_next_step(result.text)
+        artifact = await Artifact.active_objects.aget()
+        self.assertEqual(shown[: artifact.position], INTRODUCTION)
+        self.assertEqual(shown, f"{INTRODUCTION}\n\nThe others shrank.")
 
     async def test_a_tool_that_was_not_offered_does_not_run(self):
         with (
@@ -258,7 +329,7 @@ class CoordinatorTests(TransactionTestCase):
         """Run a turn whose loop ends with ``result``; returns the loop's request."""
         run = self.coordinator.tool_loop_service.run = AsyncMock(return_value=result)
         async_to_sync(self.coordinator.stream_ai_response)(
-            message_data=MessageValidationService.validate_and_parse(
+            message_data=MessageValidationService.parse_new_message(
                 {"message": "Which parks grew?", **payload}
             ),
             message_obj=self.reply,
@@ -298,21 +369,6 @@ class CoordinatorTests(TransactionTestCase):
 
         made.group.refresh_from_db()
         self.assertEqual(made.group.latest_version, made)
-
-    def test_a_thing_made_without_a_word_is_no_failure(self):
-        create_artifact_sync(
-            conversation=self.chat,
-            message=self.reply,
-            title="Parks",
-            content=SOURCE,
-            kind="visual",
-            source_tool="make",
-        )
-
-        self.answer(ToolLoopResult(text="", tool_calls_made=1))
-
-        self.assertEqual(self.reply.message, str(ONLY_WHAT_WAS_MADE))
-        self.assertIsNone(self.chat.last_error)
 
     def test_a_tool_that_made_nothing_still_needs_an_answer(self):
         self.answer(ToolLoopResult(text="", tool_calls_made=1))
@@ -382,7 +438,7 @@ class SwitchTests(SimpleTestCase):
         self.assertEqual(request.generation.max_tokens, 2048)
 
     def test_a_skill_nobody_has_is_refused(self):
-        parse = MessageValidationService.validate_and_parse
+        parse = MessageValidationService.parse_new_message
         self.assertEqual(parse({"skill": "slides"})["skill"], "slides")
         self.assertIsNone(parse({})["skill"])
         for name in ("poster", "", {"name": "page"}):
@@ -390,11 +446,11 @@ class SwitchTests(SimpleTestCase):
                 parse({"skill": name})
 
 
-class GoneSkillTests(SimpleTestCase):
-    """A skill can leave the library while the questions that used it stay."""
+class SkillInThePayloadTests(SimpleTestCase):
+    """Only a new message says which skill it is for: a saved question knows its own."""
 
     def send(self, event, skill):
-        """The answer to the browser, and the skill that the turn runs with."""
+        """The answer to the browser, and what the turn hears of the skill."""
         coordinator = AsyncMock()
         namespace = ChatNamespace()
         user = SimpleNamespace(email="ranger@example.test")
@@ -404,21 +460,23 @@ class GoneSkillTests(SimpleTestCase):
             "tab", {"conversationId": "chat", "message": "Draw it", "skill": skill}
         )
         turns = [call.kwargs["message_data"] for call in coordinator.method_calls]
-        return answer, [turn["skill"] for turn in turns]
+        return answer, [turn.get("skill") for turn in turns]
 
-    def test_a_saved_question_is_answered_again_without_it(self):
+    def test_an_old_tab_that_sends_one_with_a_saved_question_does_no_harm(self):
         for event in ("on_edit_message", "on_regenerate_response"):
-            for skill, kept in (("visual", "visual"), ("poster", None)):
+            for skill in ("visual", "poster"):
                 with self.subTest(event=event, skill=skill):
                     self.assertEqual(
-                        self.send(event, skill), ({"success": True}, [kept])
+                        self.send(event, skill), ({"success": True}, [None])
                     )
 
-    def test_a_new_message_with_it_is_refused(self):
-        self.assertEqual(
-            self.send("on_send_message", "poster"),
-            ({"error": "Unknown skill: poster"}, []),
-        )
+    def test_a_new_message_carries_one_that_exists(self):
+        for skill, answer in (
+            ("visual", ({"success": True}, ["visual"])),
+            ("poster", ({"error": "Unknown skill: poster"}, [])),
+        ):
+            with self.subTest(skill=skill):
+                self.assertEqual(self.send("on_send_message", skill), answer)
 
 
 class MigrationTestCase(TransactionTestCase):

@@ -75,7 +75,9 @@ def build_assistant_tool_call_turn(
             "type": "function",
             "function": {
                 "name": call.name,
-                "arguments": call.arguments or "{}",
+                # Providers take back an object only. For a call that broke off, its
+                # result says that this is not what the model wrote.
+                "arguments": call.arguments if call.parsed_arguments else "{}",
             },
         }
         if getattr(call, "thought_signature", None):

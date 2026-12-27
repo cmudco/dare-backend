@@ -7,7 +7,7 @@ from django.db.models import Count, Max, Prefetch, Q, QuerySet
 from django.utils import timezone
 from django.utils.text import slugify
 
-from artifacts.models import Artifact
+from artifacts.services.artifact_service import standing_versions
 from assessments.models import Assessment
 from assessments.services.participation import participants
 from conversations.constants import SenderType
@@ -69,7 +69,7 @@ def transcript_messages(
     messages = Message._base_manager.filter(conversation__assessment=assessment)
     if student_id is not None:
         messages = messages.filter(conversation__user_id=student_id)
-    versions = Artifact.active_objects.defer("content").order_by("version")
+    versions = standing_versions().defer("content").order_by("version")
     return (
         messages.select_related("conversation__user", "llm")
         .prefetch_related(Prefetch("artifacts", queryset=versions))

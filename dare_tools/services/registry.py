@@ -1,7 +1,7 @@
 """The tools DARE itself offers to models, by name."""
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from artifacts.services.artifact_tools import ARTIFACT_TOOLS
 from assistant.domain.tool_schemas import (
@@ -219,10 +219,12 @@ class DareToolRegistry:
         return name in cls.TOOLS
 
     @classmethod
-    def recorded(cls, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    def recorded(
+        cls, name: str, arguments: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
         """What the browser and the history get of a call, whoever's tool it is."""
         tool = cls.TOOLS.get(name)
-        return tool.recorded(arguments) if tool else arguments
+        return tool.recorded(arguments) if tool and arguments else arguments
 
     @classmethod
     def schemas(cls, names: Iterable[str], provider: str) -> List[Dict[str, Any]]:

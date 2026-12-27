@@ -14,7 +14,6 @@ name: poster
 description: One large sheet for a wall.
 metadata:
   label: Poster
-  icon: image
   hint: On the wall
   order: 1
 ---
@@ -36,7 +35,6 @@ class ParseSkillTests(SimpleTestCase):
                 name="poster",
                 description="One large sheet for a wall.",
                 label="Poster",
-                icon="image",
                 hint="On the wall",
                 order=1,
                 text="Make a poster.\n\n---\n\nKeep it short.",

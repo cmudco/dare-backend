@@ -36,14 +36,19 @@ from dataclasses import dataclass, field, replace
 from itertools import count
 from typing import Any, Dict, List, Optional
 
+from django.utils.translation import gettext_lazy as _
+
+from artifacts.constants import CHANGE, MAKE
 from conversations.constants import MAX_TOOL_ROUNDS, ProviderTool
 from conversations.services.message_helpers.usage_helpers import (
     UsageAccumulator,
     estimate_usage,
 )
+from conversations.services.next_step import take_next_step
 from conversations.services.tool_execution_service import (
     ToolExecutionContext,
     ToolExecutionService,
+    refusal_of,
     tool_execution_service,
 )
 from core.services.code_sandbox import SANDBOX_TOOL_TYPE, SandboxFile
@@ -101,7 +106,8 @@ class ToolLoopResult:
     timed_out: bool = False
     cancelled: bool = False
     error_response: Optional[Dict[str, Any]] = None
-    # What the provider said when it failed; ``text`` ends with it too.
+    # What the provider said when it failed, or that the reply was cut short; ``text``
+    # ends with it too.
     provider_failure: Optional[str] = None
     rounds_capped: bool = False
 
@@ -109,6 +115,17 @@ class ToolLoopResult:
 EMPTY_REPLY_NOTE = (
     "Important: return a substantive answer. Do not end the turn with empty content. "
     "If the request is ambiguous, state your interpretation and answer it directly."
+)
+# The reply of a model that made something and had nothing to add. It needs some text:
+# an empty reply counts as one that died, and no provider takes one back as history.
+ONLY_WHAT_WAS_MADE = _("Here is what I made.")
+# Ends a reply that its token limit cut short.
+OUT_OF_TOKENS_NOTE = _(
+    "_The response stopped because the model ran out of output tokens. "
+    "Raise Max Tokens in this chat's settings and try again._"
+)
+OUT_OF_TOKENS_REASON = _(
+    "The model ran out of output tokens: the reply reached this chat's Max Tokens."
 )
 
 
@@ -244,6 +261,8 @@ class ToolLoopService:
         tools_open = True
         hosted_tool_ran = False
         called: List[str] = []
+        made_something = False
+        cut_short = False
         notes_due: List[Dict[str, Any]] = []
         held_tools = dict(prepared.held_tools)
         for stream_index in range(1, self.config.max_rounds + 3):
@@ -262,6 +281,7 @@ class ToolLoopService:
             round_thinking_blocks: List[Dict[str, str]] = []
             round_provider_content: Dict[int, Dict[str, Any]] = {}
             round_stop_reason = None
+            round_cut = False
             server_call_waits = False
             logger.info(
                 "[journey] mid=%s round %d start (tools=%s)",
@@ -351,6 +371,9 @@ class ToolLoopService:
                                 )
                             )
                         pending_calls.append(call)
+
+                    elif event.kind is StreamEventKind.OUT_OF_TOKENS:
+                        round_cut = True
 
                     elif event.kind is StreamEventKind.USAGE and event.usage:
                         observed_usage = dict(event.usage)
@@ -446,6 +469,8 @@ class ToolLoopService:
             )
             if result.interrupted:
                 break
+            if round_cut and pending_calls:
+                pending_calls[-1] = replace(pending_calls[-1], cut_off=True)
             if pending_calls and not tools_open:
                 # The budget is spent; a call made anyway is not run.
                 logger.warning(
@@ -454,6 +479,9 @@ class ToolLoopService:
                     len(pending_calls),
                 )
                 pending_calls = []
+            # Silence changes nothing: the turn still ends where it was cut off.
+            if round_cut or round_text.strip() or pending_calls:
+                cut_short = round_cut
             if (
                 not pending_calls
                 and round_stop_reason == "pause_turn"
@@ -473,7 +501,13 @@ class ToolLoopService:
                 )
                 continue
             if not pending_calls:
-                if not round_has_text and not text_accum and not empty_stream_retried:
+                if made_something and not text_accum.strip():
+                    text_accum += str(ONLY_WHAT_WAS_MADE)
+                if cut_short:
+                    text_accum += "\n\n" if text_accum else ""
+                    text_accum += str(OUT_OF_TOKENS_NOTE)
+                    result.provider_failure = str(OUT_OF_TOKENS_REASON)
+                elif not text_accum and not empty_stream_retried:
                     # Anthropic can occasionally close a successful HTTP 200
                     # stream with usage but no content block. Retry once with
                     # the same turn and a note; this is safe because no text was
@@ -492,11 +526,9 @@ class ToolLoopService:
                             else f"{prior_content}\n\n{EMPTY_REPLY_NOTE}"
                         )
                     else:
-                        # The last turn is a tool's result: a model that made
-                        # something may think that nothing is left to say.
                         messages.append({"role": "user", "content": EMPTY_REPLY_NOTE})
                     continue
-                break  # The model answered in text — the turn is done.
+                break  # The turn is done.
 
             messages.append(
                 build_assistant_tool_call_turn(
@@ -512,12 +544,14 @@ class ToolLoopService:
             # After the last round there is no other in which to use a released tool.
             if round_index == self.config.max_rounds:
                 held_tools = {}
+            # A next step named before a tool runs is not shown, so it takes no place.
+            shown_text, _step = take_next_step(text_accum)
             try:
                 tool_results = await self.execution_service.execute_round(
                     pending_calls,
                     replace(
                         ctx,
-                        position=len(text_accum),
+                        position=len(shown_text),
                         after_hosted_tool=hosted_tool_ran,
                         earlier_calls=tuple(called),
                         held_tools=held_tools,
@@ -535,11 +569,17 @@ class ToolLoopService:
             messages.extend(
                 build_tool_result_turn(tool_result) for tool_result in tool_results
             )
-            # What nobody offered was refused, so it is no action either.
+            # What could not run is no action either, so the model may try again.
             called += [
-                call.name for call in pending_calls if call.name in ctx.offered_tools
+                call.name
+                for call in pending_calls
+                if not refusal_of(call, ctx.offered_tools)
             ]
             result.tool_calls_made = len(called)
+            # The latest attempt decides: after one that failed, silence is no answer.
+            for tool_result in tool_results:
+                if tool_result.made or tool_result.tool_name in (MAKE, CHANGE):
+                    made_something = tool_result.made
             allowed = {
                 REQUESTED_TOOLS.get(tool_result.tool_name)
                 for tool_result in tool_results

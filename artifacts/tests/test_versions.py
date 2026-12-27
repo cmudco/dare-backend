@@ -9,7 +9,7 @@ from artifacts.models import Artifact
 from artifacts.services.artifact_service import (
     create_artifact_sync,
     create_artifact_version_sync,
-    detach_artifacts,
+    turn_into_drafts,
 )
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
@@ -59,22 +59,26 @@ class NewVersionTests(TestCase):
         )
         second = create_artifact_version_sync(first, content="Mist 2", message=again)
 
-        detach_artifacts(again)
+        turn_into_drafts(again)
 
         second.refresh_from_db()
-        self.assertIsNone(second.message)
+        self.assertEqual((second.message, second.is_draft), (again, True))
         third = create_artifact_version_sync(second, title="Falls", message=again)
         self.assertEqual((third.version, third.content), (3, "Mist"))
+        self.assertFalse(third.is_draft)
         self.assertEqual(third.group.latest_version, third)
 
     def test_a_thing_without_any_reply_left_keeps_its_newest_version(self):
         first = make_artifact()
         create_artifact_version_sync(first, content="Vernal Fall")
 
-        detach_artifacts(first.message)
+        turn_into_drafts(first.message)
 
-        third = create_artifact_version_sync(first, title="Falls")
+        third = create_artifact_version_sync(
+            first, title="Falls", message=first.message
+        )
         self.assertEqual((third.version, third.content), (3, "Vernal Fall"))
+        self.assertFalse(third.is_draft)
 
 
 class VersionsAtOnceTests(TransactionTestCase):

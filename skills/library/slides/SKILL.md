@@ -3,7 +3,6 @@ name: slides
 description: A PowerPoint file.
 metadata:
   label: Slides
-  icon: presentation
   hint: PowerPoint file
   order: 3
 ---

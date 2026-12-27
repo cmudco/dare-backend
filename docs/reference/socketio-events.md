@@ -72,7 +72,7 @@ Send an audio recording for transcription + LLM response.
 
 #### `edit_message`
 
-Replace the text of the latest user message and answer it again in place of the earlier reply (or with a new reply if that one was deleted). The edit is saved only when the turn may run; otherwise an `error` event says why and nothing changes. An older message is refused with `invalid_edit`.
+Replace the text of the latest user message and answer it again in place of the earlier reply (or with a new reply if that one was deleted). The edit is saved only when the turn may run; otherwise an `error` event says why and nothing changes. An older message is refused with `invalid_edit`. The question keeps the skill it was sent with; a `skill` in the payload is ignored.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -95,8 +95,8 @@ Regenerate an AI response for a specific message.
 
 **Callback response:** `{ success: boolean, error?: string }`
 
-Send the `skill` of the user message that is answered again; the server does not look it up. One that
-no longer exists is left out, here and in `edit_message`.
+The reply uses the skill saved with the question that is answered again, here and in `edit_message`,
+and does without one that no longer exists. A `skill` in the payload is ignored.
 
 #### `artifact_report`
 
@@ -164,6 +164,7 @@ workflow results and this event carry it in this shape (`ArtifactSerializer`):
                               // REST detail view has it (for a workflow's PDF, the download)
   language: string | null,    // set for a code block that was opened as an artifact
   messageId: number | null,   // the reply it was made in
+  isDraft: boolean,           // made by an answer of that reply that was written anew since
   position: number | null,    // how many characters of that reply came before it, counted as
                               // [...text].length does in JavaScript
   conversationId: string | null  // null in a workflow run

@@ -1,7 +1,8 @@
 """The browser's word on whether a new version ran, for the tool that waits for it.
 
 It lives in the process that runs the turn. When the browser's socket is in another one,
-for example after a reconnect, the wait times out.
+for example after a reconnect, nobody seems to have the chat open here (``is_watched``), and
+the tool usually does not wait at all.
 """
 
 import asyncio

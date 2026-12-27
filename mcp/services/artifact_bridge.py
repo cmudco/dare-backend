@@ -15,7 +15,8 @@ from artifacts.constants import ArtifactKind
 from artifacts.domain.kinds import file_name
 from artifacts.models import Artifact
 from artifacts.services.artifact_service import (create_artifact,
-                                                 create_artifact_version)
+                                                 create_artifact_version,
+                                                 standing_versions)
 from artifacts.services.events import send_artifact
 from core.helpers.public_http import AsyncPublicHTTPTransport
 from core.services.tool_loop.binding import ArtifactHost
@@ -164,7 +165,8 @@ def _find_existing_artifact(
     quill: str,
     title: str,
 ) -> Optional[Artifact]:
-    """Find an earlier, unambiguous document on the same host to version."""
+    """Find an earlier, unambiguous document on the same host to version. What this
+    answer itself rendered stays: two documents of one answer are two."""
     if not quill or title == "CMU Document":
         return None
     queryset = Artifact.active_objects.filter(
@@ -178,7 +180,8 @@ def _find_existing_artifact(
     else:
         queryset = queryset.filter(workflow_run_step=host.workflow_run_step)
     if host.message is not None:
-        queryset = queryset.exclude(message=host.message)
+        rendered = standing_versions().filter(message=host.message)
+        queryset = queryset.exclude(group__in=rendered.values("group"))
     return queryset.first()
 
 

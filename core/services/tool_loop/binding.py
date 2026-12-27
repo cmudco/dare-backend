@@ -37,11 +37,6 @@ class ArtifactHost:
     workflow_run_step: Optional[Any] = None
     event_context: Dict[str, Any] = field(default_factory=dict)
 
-    @property
-    def can_create(self) -> bool:
-        chat = self.message is not None and self.conversation is not None
-        return chat or self.workflow_run_step is not None
-
 
 @dataclass(frozen=True)
 class AccountHost:
@@ -75,7 +70,7 @@ class ToolLoopStore(Protocol):
         call: Any,
         server_slug: str,
         origin: str,
-        arguments: Dict[str, Any],
+        arguments: Optional[Dict[str, Any]],
         raw_result: Dict[str, Any],
         model_text: str,
         status: str,
@@ -116,7 +111,8 @@ class ToolLoopBinding(Protocol):
     """Chat's Message, or None — tools that require chat context must
     error cleanly when absent."""
     conversation: Optional[Any]
-    artifact_host: ArtifactHost
-    """The host object artifact tools persist and emit against."""
+    artifact_host: Optional[ArtifactHost]
+    """The host object artifact tools persist and emit against; None for a host whose
+    turns make nothing."""
     account_host: Optional[AccountHost]
     """Set only by a host allowed to work on the user's account."""

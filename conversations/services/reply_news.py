@@ -4,7 +4,7 @@ from typing import Iterable, List
 
 from django.utils.translation import gettext as _
 
-from artifacts.models import Artifact
+from artifacts.services.artifact_service import standing_versions
 from conversations.constants import (
     DEFAULT_CONVERSATION_TITLE,
     TOOL_APPROVAL_TIMEOUT_SECONDS,
@@ -56,7 +56,7 @@ def announce_finished_reply(message: Message) -> None:
     chat = _own_chat(message.conversation_id)
     if chat is None or is_watched(chat.conversation_id):
         return
-    made = Artifact.active_objects.filter(message=message).order_by("id").first()
+    made = standing_versions().filter(message=message).order_by("id").first()
     if made is not None:
         title = _("{kind} “{title}” is ready").format(
             kind=made.get_kind_display(), title=made.title

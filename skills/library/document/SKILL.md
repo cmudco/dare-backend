@@ -3,7 +3,6 @@ name: document
 description: A Word file.
 metadata:
   label: Document
-  icon: file-text
   hint: Word file
   order: 4
 ---

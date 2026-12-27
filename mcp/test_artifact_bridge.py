@@ -1,10 +1,22 @@
 """Tests for the generic MCP-result to PDF-artifact bridge."""
 
-from django.test import SimpleTestCase
+from asgiref.sync import sync_to_async
+from django.contrib.auth import get_user_model
+from django.test import SimpleTestCase, TransactionTestCase
 
+from artifacts.constants import ArtifactKind
+from artifacts.services.artifact_service import (
+    create_artifact,
+    create_artifact_version,
+    turn_into_drafts,
+)
+from conversations.constants import SenderType
+from conversations.models import Conversation, Message
+from core.services.tool_loop.binding import ArtifactHost
 from mcp.services.artifact_bridge import (
     _detect_pdf_url,
     _extract_document_meta,
+    _find_existing_artifact,
     _validate_artifact_url,
 )
 
@@ -50,6 +62,40 @@ class DetectPdfUrlTests(SimpleTestCase):
                 }
             )
         )
+
+
+class ExistingDocumentTests(TransactionTestCase):
+    async def test_documents_rendered_anew_are_their_next_versions(self):
+        user = await get_user_model().objects.acreate(email="ranger@example.test")
+        chat = await Conversation.active_objects.acreate(user=user)
+        reply = await Message.active_objects.acreate(
+            conversation=chat, sender_type=SenderType.AI_ASSISTANT, message=""
+        )
+        host = ArtifactHost(message=reply, conversation=chat)
+        rendered = {
+            "message": reply,
+            "title": "Trail memo",
+            "content": "",
+            "kind": ArtifactKind.PDF,
+            "source_tool": "quillmark__create_document",
+            "metadata": {"quill": "memo"},
+        }
+
+        async def render():
+            earlier = await _find_existing_artifact(
+                host, rendered["source_tool"], "memo", rendered["title"]
+            )
+            if earlier:
+                return await create_artifact_version(earlier, **rendered)
+            return await create_artifact(conversation=chat, **rendered)
+
+        # Two documents of one answer are two, whatever they are called.
+        first = {(await render()).group_id for _ in range(2)}
+        self.assertEqual(len(first), 2)
+        await sync_to_async(turn_into_drafts)(reply)
+        anew = [await render() for _ in range(2)]
+        self.assertEqual({memo.group_id for memo in anew}, first)
+        self.assertEqual([memo.version for memo in anew], [2, 2])
 
 
 class ArtifactUrlValidationTests(SimpleTestCase):

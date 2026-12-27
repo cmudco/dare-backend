@@ -5,6 +5,7 @@ from typing import Literal
 from django.test import SimpleTestCase
 from pydantic import BaseModel, Field, model_validator
 
+from core.services.dtos import ToolCallRequest
 from core.services.tool_loop.binding import ArtifactHost
 from core.services.tool_loop.tool import Tool, ToolError, ToolTurn
 
@@ -109,6 +110,23 @@ class ToolSchemaTests(SimpleTestCase):
         self.assertEqual(parameters["required"], ["park", "text"])
         written = {"park": "Zion", "text": "Go early.", "mood": "calm"}
         self.assertEqual(tool.recorded(written), {"park": "Zion", "mood": "calm"})
+
+
+class ReadingArgumentsTests(SimpleTestCase):
+    def test_only_what_is_no_object_cannot_be_read(self):
+        for written, cut_off, read in (
+            ('{"park": "Zion"}', False, {"park": "Zion"}),
+            ('{"park": "Zi', False, None),
+            ('["Zion"]', False, None),
+            ("null", False, {}),
+            ("", False, {}),
+            # Cut off before the first argument, and right after the last.
+            ("", True, None),
+            ('{"park": "Zion"}', True, {"park": "Zion"}),
+        ):
+            with self.subTest(written=written, cut_off=cut_off):
+                call = ToolCallRequest("1", "find_park", written, cut_off=cut_off)
+                self.assertEqual(call.parsed_arguments, read)
 
 
 class ToolCallTests(SimpleTestCase):
