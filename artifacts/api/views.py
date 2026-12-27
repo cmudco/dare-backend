@@ -109,9 +109,10 @@ class ArtifactContentView(APIView):
         payload.is_valid(raise_exception=True)
         new_content = payload.validated_data["content"]
 
-        # Get artifact
+        # A PDF is a finished file: it has no source to correct.
+        with_source = Artifact.active_objects.exclude(kind=ArtifactKind.PDF)
         artifact = get_object_or_404(
-            _artifacts_within_assessment(Artifact.active_objects, request.user),
+            _artifacts_within_assessment(with_source, request.user),
             id=artifact_id,
         )
 

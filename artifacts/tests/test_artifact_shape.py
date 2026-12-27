@@ -136,6 +136,15 @@ class ArtifactShapeTests(TransactionTestCase):
 
         self.assertEqual(self.listed()[0]["content"], "<h1>Zion</h1>\n<p>Down</p>")
 
+    def test_a_finished_pdf_has_no_source_to_edit(self):
+        pdf = self.make(ArtifactKind.PDF, "data:application/pdf;base64,JVBERg==")
+
+        answer = self.client.patch(
+            f"/api/artifacts/{pdf.id}/content/", {"content": "<h1>Zion</h1>"}
+        )
+
+        self.assertEqual(answer.status_code, 404)
+
     def edit(self, version, content):
         """Save an edit by hand and return the version that it made."""
         answer = self.client.patch(

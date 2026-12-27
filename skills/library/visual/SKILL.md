@@ -31,7 +31,7 @@ Choose the form by the shape of the answer, not the first that works:
 A topic without a question, such as a city, a company or a drink, has many sides. Choose the one with the best story and the form for it: how it grew is a timeline, what it consists of a ring or a treemap, how it is made a flow, who leads bars. Loose facts as cards are the last choice.
 One form is one call. Never more than two, and two only when they show different sides.
 
-- cards({ title, note, items: [{ title, tag, value, note, tone }, ...] }): 3 to 6. All but title may be left out. tag: its group in one or two words, the same for all of a group. value: its key figure, a number such as "$70" or "1948", never words. note: up to 12 words.
+- cards({ title, note, items: [{ title, tag, value, note, tone }, ...] }): 3 to 6. All but title may be left out. tag: its group in one or two words, the same for all of a group. value: only the number that people choose by, such as a price or a rating; without one, leave it out. Years belong in a timeline. note: up to 12 words.
 - timeline({ title, note, events: [[when, what, note?, tone?], ...] }): 4 to 8 in order. what: up to 6 words. note: up to 12.
 - flow({ title, note, nodes: [{ id, title, note, tone }], links: [[from, to, label?, "dashed"?], ...] }). tone: "strong" for at most two boxes, "quiet" for the rest of the world, "dashed" for optional.
 - bars({ title, note, unit, rows: [[label, value, tone?], ...] }): up to 10 rows, sorted by you.

@@ -35,6 +35,11 @@ _IN_THE_REPLY = (
     "works, nor that you have not opened or checked it. Do not link to it or repeat its "
     "content."
 )
+_AROUND_A_VISUAL = (
+    "It is part of your reply, so go on as after a sentence of your own: at most two "
+    "sentences that help the reader further, such as a tip. Never say that you made it, "
+    "what it shows, what it leaves out, whether it works, or a number."
+)
 _FAILED = (
     "Artifact {id} was saved, but it failed in the user's browser: {error}\n"
     "Put it right with change, or with make and replaces {id}."
@@ -156,13 +161,13 @@ async def _show(artifact: Artifact, turn: ToolTurn) -> str:
         report = await wait_for_report() if will_report else None
     if report and report.error:
         raise ToolError(_FAILED.format(id=artifact.id, error=report.error))
-    if report:
-        outcome = _SEEN_IN_REPLY if artifact.kind == ArtifactKind.VISUAL else _SEEN
+    if artifact.kind == ArtifactKind.VISUAL:
+        seen, in_the_reply = _SEEN_IN_REPLY, _AROUND_A_VISUAL
     else:
-        outcome = _UNCONFIRMED
+        seen, in_the_reply = _SEEN, _IN_THE_REPLY
     saved = _MADE if artifact.version == 1 else _NEXT_VERSION
     saved = saved.format(id=artifact.id, version=artifact.version)
-    return saved + outcome + _IN_THE_REPLY
+    return saved + (seen if report else _UNCONFIRMED) + in_the_reply
 
 
 ARTIFACT_TOOLS = (

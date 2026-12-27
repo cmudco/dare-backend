@@ -11,7 +11,7 @@ from django.test import TransactionTestCase
 from artifacts.constants import SAVED, ArtifactKind
 from artifacts.models import Artifact
 from artifacts.services.artifact_service import create_artifact_sync
-from artifacts.services.artifact_tools import _IN_THE_REPLY, ARTIFACT_TOOLS
+from artifacts.services.artifact_tools import _AROUND_A_VISUAL, ARTIFACT_TOOLS
 from artifacts.services.reports import deliver_report
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
@@ -119,7 +119,7 @@ class ArtifactToolTests(TransactionTestCase):
         )
         self.assertEqual(
             answer,
-            f"Made as artifact {artifact.id}. The user sees it. {_IN_THE_REPLY}",
+            f"Made as artifact {artifact.id}. The user sees it. {_AROUND_A_VISUAL}",
         )
 
     def test_every_call_keeps_the_id_of_the_version_it_saved(self):
