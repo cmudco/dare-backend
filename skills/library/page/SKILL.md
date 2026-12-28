@@ -2,7 +2,7 @@
 name: page
 description: >-
   Something to open beside the chat, use and come back to: a tool to explore or
-  practice with, an architecture diagram, a complete workflow.
+  practice with, or, when asked for the details, a system or workflow box by box.
 metadata:
   label: Page
   hint: Beside the chat
