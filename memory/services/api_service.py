@@ -192,7 +192,8 @@ def search_items(user, query: str) -> Dict[str, Any]:
         items.append(matched)
 
     items.sort(key=lambda item: item.get("score", 0.0), reverse=True)
-    return {"query": query, "items": items, "categories": []}
+    held = MemoryRecord.active_objects.filter(user=user, state=MemoryState.HELD)
+    return {"query": query, "items": items, "categories": [], "held": held.count()}
 
 
 def clear_store(user) -> Dict[str, Any]:
