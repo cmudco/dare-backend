@@ -179,6 +179,8 @@ class ConversationSerializer(serializers.ModelSerializer):
     selected_media_ids = IdListField(required=False)
     selected_embedding_ids = IdListField(required=False)
     selected_file_ids = IdListField(required=False)
+    selected_folder_ids = IdListField(required=False)
+    selected_read_folder_ids = IdListField(required=False)
     selected_library_ids = IdListField(required=False)
     selected_graph_ids = IdListField(required=False)
     selected_mcp_server_ids = MCPServerSelectionField(
@@ -295,6 +297,8 @@ class ConversationSerializer(serializers.ModelSerializer):
             "sort_order",
             "selected_embedding_ids",
             "selected_file_ids",
+            "selected_folder_ids",
+            "selected_read_folder_ids",
             "selected_library_ids",
             "selected_graph_ids",
             "feedback_auto_prompt_count",

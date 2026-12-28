@@ -20,6 +20,7 @@ from conversations.services.message_helpers.db_helpers import (
     get_message_image_file_ids,
     get_message_media_file_ids,
 )
+from conversations.services.source_groups import SOURCE_KEYS
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +89,7 @@ async def prepare_regeneration_data(
         # The picker is often empty by now (a chat switch clears it), so the
         # turn's own files are what the regenerated reply must read. Search
         # still covers documents, and spreadsheets also go to the sandbox.
-        if not (message_data.get("file_ids") or message_data.get("embedding_ids")):
+        if not any(message_data.get(key) for key in SOURCE_KEYS):
             documents = await get_message_document_files(preceding_user_message)
             regeneration_message_data["embedding_ids"] = [doc.id for doc in documents]
 
