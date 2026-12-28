@@ -8,15 +8,17 @@ in ``mcp.domain.resources``.
 
 import logging
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from drf_spectacular.drainage import GENERATOR_STATS
 from drf_spectacular.generators import SchemaGenerator
+from drf_spectacular.openapi import AutoSchema
 from drf_spectacular.plumbing import get_doc
 from drf_spectacular.settings import spectacular_settings
-from rest_framework.permissions import IsAdminUser
+from rest_framework.permissions import AND, OR, IsAdminUser
 
 from common.permissions import IsSuperAdmin
 from mcp.domain.ask_dare import NOT_OFFERED, Note
@@ -33,7 +35,7 @@ from mcp.domain.resources import resource_at
 logger = logging.getLogger(__name__)
 
 _ADMINS_ONLY = (IsAdminUser, IsSuperAdmin)
-_STANDARD_BODIES = ("create", "update", "partial_update")
+_STANDARD_BODIES = ("create", "partial_update")
 _PAGING = ("page", "page_size")
 # What a JSON Schema for the model keeps of an API field's description.
 _FACTS = (
@@ -58,13 +60,15 @@ class Catalog:
     left_out: Tuple[Tuple[Endpoint, LeftOut], ...]
     # Notes on a method that no endpoint has any more, such as "TagViewSet.rename".
     stale_notes: Tuple[str, ...]
+    # Endpoints whose own description fails; the log says how.
+    unreadable: Tuple[str, ...]
 
 
 @lru_cache(maxsize=1)
 def catalog() -> Catalog:
     actions: Dict[str, Action] = {}
     left_out: List[Tuple[Endpoint, LeftOut]] = []
-    found = list(_endpoints())
+    found, unreadable = _endpoints()
     # Noted ones first: their names count, and the search prefers them.
     for endpoint, view in sorted(found, key=lambda each: not _notes_on(*each)):
         reason = never_offered(endpoint) or _choice_of(view, endpoint)
@@ -82,7 +86,7 @@ def catalog() -> Catalog:
         for handler in getattr(view, "ask_dare", {})
         if (view, handler) not in answered
     )
-    return Catalog(actions, tuple(left_out), tuple(sorted(stale)))
+    return Catalog(actions, tuple(left_out), tuple(sorted(stale)), tuple(unreadable))
 
 
 def _notes_on(endpoint: Endpoint, view: type) -> Tuple[Note, ...]:
@@ -119,44 +123,57 @@ class _Route:
     path: str
     handler: str
     view: Any
-    operation: Mapping[str, Any]
+    operation: Optional[Mapping[str, Any]]
 
 
-def _endpoints() -> Iterator[Tuple[Endpoint, type]]:
-    """The endpoints of the allowed parts, each with its view."""
+def _endpoints() -> Tuple[List[Tuple[Endpoint, type]], List[str]]:
+    """The endpoints of the allowed parts, each with its view, and those that cannot
+    be read."""
     generator = SchemaGenerator()
     routes: Dict[Tuple, _Route] = {}
+    found: List[Tuple[Endpoint, type]] = []
+    unreadable: List[str] = []
+
+    @contextmanager
+    def reading(method: str, path: str):
+        """A serializer can fail in any way when it is described without a user. That
+        costs its own endpoint, not all the others."""
+        try:
+            yield
+        except Exception:
+            logger.exception("Ask DARE cannot read %s %s", method, path)
+            unreadable.append(f"{method} {path}")
+
     with GENERATOR_STATS.silence():
-        for found in generator.endpoint_inspector_cls(None, None).get_api_endpoints():
-            route = _route(generator, *found) if resource_at(found[0]) else None
-            if route is not None:
+        for each in generator.endpoint_inspector_cls(None, None).get_api_endpoints():
+            if resource_at(each[0]) is None:
+                continue
+            with reading(each[2], each[0]):
+                route = _route(generator, *each)
+                if route.operation is None:  # @extend_schema(exclude=True)
+                    continue
                 # A second address of one handler adds nothing.
                 kind = _CHANGING.get(route.method, route.method)
                 routes.setdefault((type(route.view), route.handler, kind), route)
-    parts = generator.registry.build({}).get("schemas", {})
-    records = {
-        (type(route.view), route.path): _properties(route.operation, parts)
-        for route in routes.values()
-        if route.method == "GET" and "{" in route.path
-    }
-    for route in routes.values():
-        yield _endpoint(route, parts, records), type(route.view)
+        parts = generator.registry.build({}).get("schemas", {})
+        records: Dict[Tuple[type, str], Mapping[str, Any]] = {}
+        for route in routes.values():
+            if route.method == "GET" and "{" in route.path:
+                with reading(route.method, route.path):
+                    fields = _properties(route.operation, parts)
+                    records[(type(route.view), route.path)] = fields
+        for route in routes.values():
+            if f"{route.method} {route.path}" not in unreadable:
+                with reading(route.method, route.path):
+                    found.append((_endpoint(route, parts, records), type(route.view)))
+    return found, unreadable
 
 
-def _route(generator, path, regex, method, callback) -> Optional[_Route]:
+def _route(generator, path, regex, method, callback) -> _Route:
     view = generator.create_view(callback, method)
     path = generator.coerce_path(path, method, view)
     view.request = spectacular_settings.GET_MOCK_REQUEST(method, path, view, None)
-    try:
-        operation = view.schema.get_operation(
-            path, regex, "", method, generator.registry
-        )
-    except Exception:
-        # A serializer can fail in any way when it is described without a user.
-        logger.exception("Ask DARE cannot read the description of %s %s", method, path)
-        return None
-    if operation is None:  # @extend_schema(exclude=True)
-        return None
+    operation = view.schema.get_operation(path, regex, "", method, generator.registry)
     handler = getattr(view, "action", None) or method.lower()
     return _Route(method, path, handler, view, operation)
 
@@ -179,7 +196,7 @@ def _endpoint(route: _Route, parts, records) -> Endpoint:
         tail=re.sub(in_routes, own_id, tail),
         resource=resource,
         handler=route.handler,
-        about=_own_description(view, operation),
+        paragraphs=_own_description(view, operation),
         takes={name: _facts(about, parts) for name, about in fields.items()},
         needs=frozenset(needs),
         declares_fields=declared,
@@ -205,8 +222,10 @@ def _fields(route: _Route, parts) -> Tuple[Mapping[str, Any], Iterable[str], boo
     schema = _resolved(_json(operation.get("requestBody", {})), parts)
     # An extra action gets the view's serializer unless it names its own.
     is_described = "schema" in getattr(getattr(view, route.handler), "kwargs", {})
-    default = getattr(view, "serializer_class", None)
-    is_default = isinstance(view.schema.get_request_serializer(), default or ())
+    default = AutoSchema.get_request_serializer(view.schema)
+    is_default = default is not None and type(default) is type(
+        view.schema.get_request_serializer()
+    )
     fields = schema.get("properties", {})
     declared = (is_described and not is_default) or (
         route.handler in _STANDARD_BODIES and bool(fields)
@@ -230,10 +249,11 @@ def _speaks_json(operation: Mapping[str, Any], fields: Mapping[str, Any]) -> boo
 
 def _is_for_admins(permission: Any) -> bool:
     """Also inside a combination, such as IsAuthenticated & IsAdminUser."""
-    parts = [getattr(permission, name, None) for name in ("op1", "op2")]
-    return isinstance(permission, _ADMINS_ONLY) or any(
-        part is not None and _is_for_admins(part) for part in parts
-    )
+    if isinstance(permission, AND):
+        return _is_for_admins(permission.op1) or _is_for_admins(permission.op2)
+    if isinstance(permission, OR):
+        return _is_for_admins(permission.op1) and _is_for_admins(permission.op2)
+    return isinstance(permission, _ADMINS_ONLY)
 
 
 def _split(path: str, slashes: int) -> Tuple[str, str]:
@@ -241,12 +261,12 @@ def _split(path: str, slashes: int) -> Tuple[str, str]:
     return "/".join((*parts[:slashes], "")), "/".join(parts[slashes:])
 
 
-def _own_description(view, operation: Mapping[str, Any]) -> str:
-    """The first paragraph about this very endpoint, not what the view says of all."""
-    about = operation.get("summary") or operation.get("description", "")
-    if about == get_doc(type(view)):
-        return ""
-    return " ".join(about.split("\n\n")[0].split())
+def _own_description(view, operation: Mapping[str, Any]) -> Tuple[str, ...]:
+    """What is said about this very endpoint, not what the view says of all."""
+    said = operation.get("description", "")
+    said = "" if said == get_doc(type(view)) else said
+    paragraphs = (*operation.get("summary", "").split("\n\n"), *said.split("\n\n"))
+    return tuple(" ".join(each.split()) for each in paragraphs if each.strip())
 
 
 def _properties(operation: Mapping[str, Any], parts) -> Mapping[str, Any]:

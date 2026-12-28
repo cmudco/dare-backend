@@ -12,7 +12,7 @@ from string import Formatter
 from typing import Any, Dict, FrozenSet, Mapping, Optional, Tuple
 
 from mcp.domain.ask_dare import Effect, Input, Kind, Note
-from mcp.domain.resources import Resource
+from mcp.domain.resources import Resource, resource_with_ids_at
 
 
 @dataclass(frozen=True)
@@ -27,8 +27,8 @@ class Endpoint:
     resource: Resource
     # The view's method that answers, such as "partial_update".
     handler: str
-    # What its own description says; empty when it has none.
-    about: str
+    # Its own description, one paragraph after the other.
+    paragraphs: Tuple[str, ...]
     # The fields it takes, by name, and which of them it needs.
     takes: Mapping[str, Mapping[str, Any]]
     needs: FrozenSet[str]
@@ -56,11 +56,21 @@ class Endpoint:
         return tuple(part for part in parts if part and "{" not in part)
 
     @property
+    def about(self) -> str:
+        return self.paragraphs[0] if self.paragraphs else ""
+
+    @property
+    def called(self) -> str:
+        """The words of its address and of what answers."""
+        return _plain(" ".join((*self.words, self.handler)))
+
+    @property
     def is_inside_another(self) -> bool:
-        """About something its resource holds, so the address has an id of the holder
-        or words of its own."""
-        others = set(_names_in(self.tail)) - {self.resource.id_name or "id"}
-        return bool(others) or (self.is_standard and bool(self.words))
+        """About something its resource holds. What is about the resource itself has
+        its id first, if any, and then at most one word, for what is done with it."""
+        own_id = f"{{{self.resource.id_name or 'id'}}}/"
+        rest = self.tail.removeprefix(own_id).count("/")
+        return "{" in self.tail.removeprefix(own_id) or rest > (not self.is_standard)
 
 
 @dataclass(frozen=True)
@@ -146,7 +156,7 @@ class LeftOut(StrEnum):
 
 
 _TAKES_AWAY = re.compile(
-    r"\b(clear(s|ed)?|delet\w+|destroy\w*|discard\w*|disconnect\w*|drop(s|ped)?|empt(y|ies)"
+    r"\b(clear(s|ed)?|delet\w+|destroy\w*|discard\w*|disconnect\w*|drop(s|ped)?|empties"
     r"|eras\w+|expir\w+|forget\w*|permanent\w*|purg\w+|remov\w+|resets?|revok\w+"
     r"|trash\w*|wip(e|es|ed|ing))\b"
 )
@@ -182,15 +192,14 @@ def never_offered(endpoint: Endpoint) -> Optional[LeftOut]:
     """Why not even a note can offer it."""
     if endpoint.method == "PUT":
         return LeftOut.REPLACES
-    named = _plain(" ".join((*endpoint.words, endpoint.handler)))
-    takes_away = not endpoint.reads and _TAKES_AWAY.search(named)
+    takes_away = not endpoint.reads and _TAKES_AWAY.search(endpoint.called)
     return LeftOut.DELETES if takes_away or endpoint.method == "DELETE" else None
 
 
 def why_left_out(endpoint: Endpoint) -> Optional[LeftOut]:
     """Why an endpoint nobody noted is not offered; None when it is."""
     # A lookup may speak of deleted things, but must not be called a deletion.
-    said = _plain(endpoint.handler if endpoint.reads else endpoint.about.lower())
+    said = endpoint.called if endpoint.reads else " ".join(endpoint.paragraphs).lower()
     checks = (
         (LeftOut.NEEDS_NOTE, endpoint.resource.only_noted),
         (LeftOut.DELETES, _TAKES_AWAY.search(said)),
@@ -293,7 +302,9 @@ def _standard_words(endpoint: Endpoint) -> Tuple[str, str]:
 
 
 def _title(endpoint: Endpoint, inputs: Mapping[str, Input]) -> str:
-    """What the card says it will do."""
+    """What the card says it will do; a lookup has no card."""
+    if endpoint.reads:
+        return ""
     thing, ids = str(endpoint.resource.thing), _names_in(endpoint.tail)
     this = f"{thing} “{{{ids[0]}}}”" if ids else _plural(thing)
     if endpoint.handler == "create":
@@ -312,8 +323,6 @@ def _page(endpoint: Endpoint, effect: Effect) -> str:
     if effect == Effect.ADDS:
         own = resource.id_name if resource.id_name in resource.shows else "id"
         return resource.page.replace("{}", f"{{{own}}}")
-    if "{}" in resource.page and resource.id_name not in _names_in(endpoint.path):
-        return ""
     return resource.page.replace("{}", f"{{{resource.id_name}}}")
 
 
@@ -325,9 +334,9 @@ def _inputs(endpoint: Endpoint, note: Note) -> Dict[str, Input]:
     taken = {
         name: _field_input(name, about, name in endpoint.needs)
         for name, about in endpoint.takes.items()
-        if name not in _ONLY_NOTED
+        if name not in _ONLY_NOTED and name not in inputs
     }
-    return {**inputs, **taken, **inputs}
+    return {**inputs, **taken}
 
 
 def _noted(endpoint: Endpoint, name: str, noted: Input) -> Input:
@@ -348,10 +357,10 @@ def _noted(endpoint: Endpoint, name: str, noted: Input) -> Input:
 
 
 def _id_input(endpoint: Endpoint, name: str) -> Input:
-    resource = endpoint.resource
-    if name != resource.id_name:
-        schema = {"type": "integer"}
-        return Input(schema, kind=_kind(name, schema), required=True)
+    """An id in the address, which can be of the thing that holds this one."""
+    resource = resource_with_ids_at(endpoint.path.partition(f"{{{name}}}")[0])
+    if resource is None:
+        return Input({"type": "integer"}, required=True)
     about = f"Id from {resource.found_by}."
     schema = {"type": resource.id_type, "description": about}
     return Input(schema, kind=resource.kind, required=True)

@@ -155,6 +155,13 @@ def resource_at(path: str) -> Optional[Tuple[str, Resource]]:
     return (prefix, RESOURCES[prefix]) if prefix else None
 
 
+def resource_with_ids_at(path: str) -> Optional[Resource]:
+    """The part of DARE whose ids stand right after this address."""
+    return next(
+        (each for at, each in RESOURCES.items() if _bare(at) == _bare(path)), None
+    )
+
+
 def _bare(path: str) -> str:
     """Whatever the ids in it are called."""
     return re.sub(r"{\w+}", "{}", path)

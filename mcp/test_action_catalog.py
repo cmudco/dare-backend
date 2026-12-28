@@ -4,12 +4,14 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
+from django.urls import path
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.routers import DefaultRouter
+from rest_framework.views import APIView
 
 from files.models import Tag
 from mcp.domain.ask_dare import Effect, Note, told
@@ -74,7 +76,10 @@ class FlashcardViewSet(viewsets.ModelViewSet):
     @extend_schema(request=None)
     @action(detail=True, methods=["post"])
     def retire(self, request, pk=None):
-        """Permanently delete a card nobody uses."""
+        """Tidy up a card nobody uses.
+
+        Its answers are deleted for good.
+        """
 
     @action(detail=False, methods=["get"])
     def reset(self, request):
@@ -114,11 +119,36 @@ class HintViewSet(FlashcardViewSet):
     """Hints live inside a card."""
 
 
+class MarkViewSet(FlashcardViewSet):
+    """Marks have an address among the cards."""
+
+
+class NeedsUserSerializer(FlashcardSerializer):
+    def get_fields(self):
+        raise TypeError(f"No cards for {self.context['request'].user}")
+
+
+class BrokenViewSet(FlashcardViewSet):
+    """Cannot be described without a user."""
+
+    serializer_class = NeedsUserSerializer
+
+
+class PurgeCacheView(APIView):
+    def get(self, request):
+        """Start with fresh cards."""
+
+
 router = DefaultRouter()
 router.register("api/flashcards", FlashcardViewSet, basename="flashcard")
 router.register(r"api/flashcards/(?P<card_pk>\d+)/hints", HintViewSet, basename="hint")
+router.register("api/flashcards/marks", MarkViewSet, basename="mark")
+router.register("api/broken-cards", BrokenViewSet, basename="broken")
 router.register("api/payments", FlashcardViewSet, basename="payment")
-urlpatterns = router.urls
+urlpatterns = [
+    path("api/flashcards/purge-cache/", PurgeCacheView.as_view()),
+    *router.urls,
+]
 
 FLASHCARDS = Resource("Flashcards", "flashcard", "flashcard_id", "list_flashcards")
 
@@ -171,7 +201,7 @@ class NewEndpointTests(TestCase):
         reasons = {
             (endpoint.method, endpoint.handler): reason
             for endpoint, reason in catalog().left_out
-            if "hints" not in endpoint.path
+            if not {"hints", "marks"} & set(endpoint.words)
         }
         self.assertEqual(
             reasons,
@@ -181,6 +211,7 @@ class NewEndpointTests(TestCase):
                 ("POST", "wipe_all"): LeftOut.DELETES,
                 ("POST", "retire"): LeftOut.DELETES,
                 ("GET", "reset"): LeftOut.DELETES,
+                ("GET", "get"): LeftOut.DELETES,
                 ("POST", "audit"): LeftOut.ADMINS,
                 ("POST", "grade"): LeftOut.NO_FIELDS,
                 ("POST", "flip"): LeftOut.NO_DESCRIPTION,
@@ -192,9 +223,10 @@ class NewEndpointTests(TestCase):
         inside = [
             reason
             for endpoint, reason in catalog().left_out
-            if "hints" in endpoint.path and endpoint.handler == "partial_update"
+            if {"hints", "marks"} & set(endpoint.words)
+            and endpoint.handler in ("partial_update", "shuffle", "due")
         ]
-        self.assertEqual(inside, [LeftOut.INSIDE])
+        self.assertEqual(inside, [LeftOut.INSIDE] * 6)
 
         catalog.cache_clear()
         hints = Resource("Flashcards", "hint", "hint_id", "list_hints")
@@ -203,6 +235,18 @@ class NewEndpointTests(TestCase):
         self.assertEqual(change.path, "/api/flashcards/{card_pk}/hints/{hint_id}/")
         self.assertEqual(change.record, change.path)
         self.assertEqual(change.title, "Change the hint “{hint_id}”")
+        self.assertEqual(
+            change.inputs["card_pk"].schema["description"], "Id from list_flashcards."
+        )
+
+    def test_one_that_cannot_be_read_costs_only_itself(self):
+        broken = Resource("Flashcards", "broken card")
+        with patch.dict(RESOURCES, {"/api/broken-cards/": broken}), self.assertLogs(
+            "mcp.services.action_catalog", "ERROR"
+        ):
+            found = catalog()
+        self.assertIn("GET /api/broken-cards/", found.unreadable)
+        self.assertIn("create_flashcard", found.actions)
 
     def test_a_lookup_answers_and_a_change_is_a_card_that_waits(self):
         self.assertEqual(run(self.user, "read_flashcard_due", {}).result, {"due": 1})
@@ -266,7 +310,7 @@ class NewEndpointTests(TestCase):
             FlashcardViewSet, "ask_dare", notes, create=True
         ), self.assertLogs("mcp.services.action_catalog", "ERROR"):
             found = catalog()
-        reasons = {e.handler: r for e, r in found.left_out if "hints" not in e.path}
+        reasons = {e.handler: r for e, r in found.left_out if r != LeftOut.INSIDE}
         self.assertEqual(reasons["partial_update"], LeftOut.BROKEN)
         self.assertEqual(reasons["shuffle"], LeftOut.SAME_NAME)
         self.assertIn("create_flashcard", found.actions)

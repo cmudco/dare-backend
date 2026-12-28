@@ -70,7 +70,7 @@ class CatalogTests(SimpleTestCase):
 
     def test_every_note_fits_its_endpoint(self):
         found = catalog()
-        self.assertEqual(found.stale_notes, ())
+        self.assertEqual((found.stale_notes, found.unreadable), ((), ()))
         wrong = {LeftOut.BROKEN, LeftOut.SAME_NAME}
         self.assertFalse(wrong & {reason for _, reason in found.left_out})
 

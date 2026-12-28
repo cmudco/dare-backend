@@ -35,9 +35,12 @@ class Command(BaseCommand):
                     self.style.WARNING(title) if reason in _TO_FIX else title,
                     [f"{e.method} {e.path}  ({e.handler})" for e in left_out],
                 )
-        if found.stale_notes:
-            title = "These notes belong to no endpoint any more."
-            self._list(self.style.WARNING(title), list(found.stale_notes))
+        for title, rows in (
+            ("These notes belong to no endpoint any more.", found.stale_notes),
+            ("These could not be read; the log says why.", found.unreadable),
+        ):
+            if rows:
+                self._list(self.style.WARNING(title), list(rows))
 
     def _list(self, title: str, rows: list) -> None:
         self.stdout.write(f"\n{title}")
