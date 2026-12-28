@@ -79,6 +79,7 @@ from ..services.trash_service import (
     purge_files,
     restore_files,
 )
+from .ask_dare import FILE_CONTENT, FILES, FOLDERS, TAGS
 from .serializers import (
     BulkTagSerializer,
     ContentMatchSerializer,
@@ -124,6 +125,7 @@ def _added_in_dare(request) -> bool:
 class FileViewSet(viewsets.ModelViewSet):
     serializer_class = FileSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = FILES
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     # Actions that start document processing. Reading, serving and deleting
@@ -908,7 +910,7 @@ class FileViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"], url_path="processing-journey")
     def processing_journey(self, request, pk=None):
-        """Return persisted attempts, stage timings, and failure attribution."""
+        """How reading a file went: each attempt, its steps, and why one failed."""
         serializer = FileProcessingJourneySerializer(self.get_object())
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -1131,6 +1133,7 @@ def viewable_content_type(content_type: str) -> tuple[str, bool]:
 
 class FileViewAPIView(APIView):
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = FILE_CONTENT
 
     def get(self, request, file_id):
         """
@@ -1223,6 +1226,7 @@ class FileViewAPIView(APIView):
 class TagViewSet(viewsets.ModelViewSet):
     serializer_class = TagSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = TAGS
 
     def get_queryset(self):
         user = self.request.user
@@ -1246,6 +1250,7 @@ class TagViewSet(viewsets.ModelViewSet):
 class FolderViewSet(viewsets.ModelViewSet):
     serializer_class = FolderSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = FOLDERS
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     def get_queryset(self):

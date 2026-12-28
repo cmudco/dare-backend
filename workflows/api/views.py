@@ -16,6 +16,7 @@ from rest_framework.permissions import IsAuthenticated
 
 from common.permissions import IsOwner
 from core.services.pdf_renderer import render_pdf
+from workflows.api.ask_dare import RUNS, WORKFLOWS
 from workflows.api.serializers import (
     WorkflowRunV2Serializer, WorkflowSerializer,
     WorkflowNodeSerializer, WorkflowEdgeSerializer,
@@ -41,6 +42,7 @@ class WorkflowViewSet(viewsets.ModelViewSet):
     """
     serializer_class = WorkflowSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = WORKFLOWS
 
     def get_queryset(self):
         # Shared library: published workflows from other users
@@ -290,6 +292,7 @@ class WorkflowRunViewSet(viewsets.ReadOnlyModelViewSet):
     """
     serializer_class = WorkflowRunV2Serializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = RUNS
 
     def get_queryset(self):
         # Prefetch steps for NodeExecutionStateBuilder which builds nodeStates

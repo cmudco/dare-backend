@@ -32,6 +32,7 @@ from mcp.services.mcp_gateway import (
 )
 from mcp.constants import MCPAuthType, MCPServerReview
 from mcp.models import MCPServer, UserMCPConnection, MCPToolExecution
+from mcp.api.ask_dare import SERVICE_CALLS, SERVICES
 from mcp.api.serializers import (
     MCPServerCreateSerializer,
     MCPServerReviewSerializer,
@@ -73,6 +74,7 @@ class MCPServerViewSet(
     """
     serializer_class = MCPServerSerializer
     permission_classes = [IsAuthenticated]
+    ask_dare = SERVICES
     lookup_field = 'slug'
 
     def get_permissions(self):
@@ -326,6 +328,7 @@ class MCPToolExecutionViewSet(viewsets.ReadOnlyModelViewSet):
     """
     serializer_class = MCPToolExecutionSerializer
     permission_classes = [IsAuthenticated]
+    ask_dare = SERVICE_CALLS
 
     def get_queryset(self):
         queryset = MCPToolExecution.active_objects.filter(

@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from memory.services import api_service as memory_service
 from memory.services import backfill, portability
 
+from .ask_dare import MEMORIES
 from .serializers import (
     ClearResponseSerializer,
     MemoryBackfillRequestSerializer,
@@ -43,6 +44,7 @@ class MemoryViewSet(viewsets.ViewSet):
     """Expose the authenticated user's memory store."""
 
     permission_classes = [IsAuthenticated]
+    ask_dare = MEMORIES
 
     def list(self, request):
         items = memory_service.list_items(
