@@ -1,22 +1,31 @@
 """Boundary and policy decisions behind a panel/council turn."""
 
 from importlib import import_module
+from types import SimpleNamespace
 
+from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIClient
 
+from conversations.models import Conversation, Message
 from conversations.services.ensemble_service import (
+    EnsembleError,
     EnsembleTurn,
+    EnsembleTurnService,
     _parse_evaluation,
     ensemble_enabled_for,
+    ensemble_participants,
 )
 from core.services.dtos.builder import ARTIFACT_TOOL_SLUGS
-from core.services.dtos.ensemble_dto import EnsembleRequest
+from core.services.dtos.ensemble_dto import MAX_RESPONDERS, EnsembleRequest
 from feature_flags.models import FeatureFlag, UserFeatureOverride
 from users.models import User
 
 ensemble_flag = import_module("feature_flags.migrations.0007_seed_ensemble_flag")
+seat_backfill = import_module(
+    "conversations.migrations.0121_backfill_deliberation_seats"
+)
 
 
 class EnsembleRequestTests(SimpleTestCase):
@@ -153,6 +162,97 @@ class EnsembleBriefTests(SimpleTestCase):
         self.assertIn("Lead with data", seat_two)
         self.assertEqual(turn.instructions_for("chairman", "LIB"), "LIB")
         self.assertNotIn("Lead with data", turn.instructions_for("evaluator-2", "LIB"))
+
+
+class RepeatedSeatTests(SimpleTestCase):
+    def test_each_seat_of_a_repeated_model_has_its_own_number_and_label(self):
+        gpt = SimpleNamespace(id=5, name="GPT", provider="openai")
+        claude = SimpleNamespace(id=7, name="Claude", provider="anthropic")
+        briefs = EnsembleRequest.parse(
+            {
+                "depth": "council",
+                "responder_ids": [5, 5, 7],
+                "chairman_id": 7,
+                "briefs": {"angles": ["", "Skeptic"]},
+            }
+        ).briefs
+
+        participants = ensemble_participants(
+            "council", [gpt, gpt, claude], claude, briefs
+        )
+        snapshots = {p.node_id: p.snapshot(None) for p in participants}
+
+        self.assertEqual(
+            [snapshots[f"responder-{i}"]["seat"] for i in (1, 2, 3)], [1, 2, 3]
+        )
+        self.assertEqual(snapshots["responder-2"]["label"], "GPT · 2")
+        self.assertEqual(snapshots["responder-2"]["modelId"], "5")
+        self.assertEqual(snapshots["responder-2"]["angle"], "Skeptic")
+        self.assertEqual(snapshots["evaluator-1"]["label"], "GPT · 1")
+        self.assertIsNone(snapshots["chairman"]["seat"])
+        self.assertEqual(snapshots["chairman"]["label"], "Claude")
+
+
+class SeatCapTests(SimpleTestCase):
+    def test_a_line_up_over_the_seat_cap_is_refused_before_any_model_runs(self):
+        ensemble = EnsembleRequest.parse(
+            {
+                "depth": "council",
+                "responder_ids": [5] * (MAX_RESPONDERS + 1),
+                "chairman_id": 5,
+            }
+        )
+        service = EnsembleTurnService(send=None, resolve_descriptor=None)
+
+        with self.assertRaisesMessage(EnsembleError, f"at most {MAX_RESPONDERS}"):
+            async_to_sync(service.run)(
+                ensemble=ensemble,
+                message_data={},
+                message_obj=None,
+                conversation=None,
+                user=object(),
+                platform=None,
+            )
+
+
+class SavedDeliberationBackfillTests(TestCase):
+    def test_saved_deliberations_get_the_seats_a_live_one_sends(self):
+        user = User.objects.create_user(
+            email="ensemble-backfill@example.com", password="password"
+        )
+        conversation = Conversation.active_objects.create(user=user)
+        saved = Message.active_objects.create(
+            conversation=conversation,
+            sender_type=2,
+            deliberation={
+                "responders": [
+                    {"modelName": "GPT"},
+                    {"modelName": "Claude"},
+                    {"modelName": "GPT"},
+                ],
+                "chairman": {"modelName": "Claude"},
+            },
+        )
+        live = {
+            "responders": [{"seat": 1, "label": "GPT", "modelName": "GPT"}],
+            "chairman": {"seat": None, "label": "Chair", "modelName": "GPT"},
+        }
+        current = Message.active_objects.create(
+            conversation=conversation, sender_type=2, deliberation=live
+        )
+
+        seat_backfill.backfill(apps, None)
+
+        saved.refresh_from_db()
+        responders = saved.deliberation["responders"]
+        self.assertEqual(
+            [(r["seat"], r["label"]) for r in responders],
+            [(1, "GPT · 1"), (2, "Claude"), (3, "GPT · 2")],
+        )
+        self.assertIsNone(saved.deliberation["chairman"]["seat"])
+        self.assertEqual(saved.deliberation["chairman"]["label"], "Claude")
+        current.refresh_from_db()
+        self.assertEqual(current.deliberation, live)
 
 
 class EnsemblePresetApiTests(TestCase):

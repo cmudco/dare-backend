@@ -5,6 +5,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 ENSEMBLE_DEPTHS = ("panel", "council")
 MIN_RESPONDERS = 2
+# Every reviewer reads every draft, so a council's cost grows with the square
+# of its seats.
+MAX_RESPONDERS = 8
 MAX_BRIEF_CHARS = 4000
 MAX_ANGLE_CHARS = 300
 BRIEF_ROLES = ("responder", "evaluator", "chairman")

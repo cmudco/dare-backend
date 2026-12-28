@@ -12,6 +12,7 @@ copy opens in the builder unchanged:
 Node ids are fixed so a chat turn can tell roles apart without extra schema.
 """
 
+from collections import Counter
 from dataclasses import dataclass
 from typing import List, Optional
 
@@ -60,6 +61,39 @@ def responder_node_id(index: int) -> str:
 
 def evaluator_node_id(index: int) -> str:
     return f"{EVALUATOR_PREFIX}{index}"
+
+
+def seat_labels(names: List[str]) -> List[str]:
+    """Each responder's label: a model that fills more than one seat is numbered.
+
+    Reviewers and the chairman tell drafts apart by label, so no two seats may
+    share one. A line-up without repeats keeps the plain model names.
+    """
+    totals = Counter(names)
+    seen: Counter = Counter()
+    labels = []
+    for name in names:
+        if totals[name] == 1:
+            labels.append(name)
+        else:
+            seen[name] += 1
+            labels.append(f"{name} · {seen[name]}")
+    return labels
+
+
+def line_up_title(depth: str, names: List[str]) -> str:
+    """The hidden workflow's title, e.g. "Council · GPT ×3, Claude".
+
+    Repeats are counted rather than listed, and a line-up too long for the
+    start node's title column is cut short instead of failing the turn.
+    """
+    seats = ", ".join(
+        name if count == 1 else f"{name} ×{count}"
+        for name, count in Counter(names).items()
+    )
+    title = f"{depth.capitalize()} · {seats}"
+    limit = StartNodeData._meta.get_field("title").max_length
+    return title if len(title) <= limit else f"{title[: limit - 1]}…"
 
 
 def responder_seat(node_id: str) -> int:
@@ -214,10 +248,11 @@ def build_ensemble_workflow(user, spec: EnsembleSpec) -> Workflow:
     )
     _create_node(workflow, START_NODE_ID, "start", start, 0.0, mid_y)
 
+    labels = seat_labels([llm.name for llm in spec.responders])
     responder_ids = []
     for index, llm in enumerate(spec.responders, start=1):
         node_id = responder_node_id(index)
-        data = _step(user, llm.name, llm, ROLE_RESPONDER, False)
+        data = _step(user, labels[index - 1], llm, ROLE_RESPONDER, False)
         _create_node(workflow, node_id, "step", data, COLUMN_GAP, (index - 1) * ROW_GAP)
         _create_edge(
             workflow, START_NODE_ID, node_id, f"output-{_slot(index - 1)}", "input-1"
@@ -230,7 +265,9 @@ def build_ensemble_workflow(user, spec: EnsembleSpec) -> Workflow:
         evaluator_ids = []
         for index, llm in enumerate(spec.responders, start=1):
             node_id = evaluator_node_id(index)
-            data = _step(user, f"{llm.name} · review", llm, ROLE_EVALUATOR, True)
+            data = _step(
+                user, f"{labels[index - 1]} · review", llm, ROLE_EVALUATOR, True
+            )
             _create_node(
                 workflow,
                 node_id,
@@ -293,12 +330,11 @@ def get_or_create_ensemble_workflow(
     if existing:
         return existing
 
-    names = ", ".join(llm.name for llm in responders)
     spec = EnsembleSpec(
         depth=depth,
         responders=responders,
         chairman=chairman,
-        title=f"{depth.capitalize()} · {names}",
+        title=line_up_title(depth, [llm.name for llm in responders]),
         description=(
             f"Compiled from the chat model picker. Every {depth} turn with this "
             f"line-up runs this workflow; {chairman.name} chairs."
