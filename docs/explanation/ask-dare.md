@@ -158,4 +158,5 @@ A suggestion ends when it is no longer true. **Not now** rests it for 30 days, a
 off for good. Most suggestions are about one thing, such as one graph. An idea, such as "make this an
 agent", has the subject `all` and rests as a whole, so the next page does not repeat it with another
 example. Sorting files or chats comes back 3 days after a yes, because new ones keep arriving. A tour is
-offered once.
+offered once. Someone who asks Ask DARE for suggestions gets those of every page, wherever they are, also
+the ones put off or turned off.

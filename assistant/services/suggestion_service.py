@@ -140,29 +140,36 @@ def _answered(user) -> Set[Tuple[str, str]]:
     )
 
 
-def account_suggestions(user, _) -> Dict[str, Any]:
-    """The list_suggestions tool: what waits for the user, then everything else
-    that stands out in the account."""
-    found = _run(ACCOUNT_RULES, user, resolve_page_context("/"))
-    found = found[:MAX_ACCOUNT_SUGGESTIONS]
+def account_suggestions(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """The list_suggestions tool: what waits for the user, then what any page would
+    raise, wherever they are. Who asks also hears what they put off or turned off."""
+    chat = arguments.get("conversation_id")
+    page = resolve_page_context(f"/conversation/{chat}" if chat else "/")
+    rules = dict.fromkeys((*ACCOUNT_RULES, *chain(*PAGE_RULES.values())))
+    found = _run(rules, user, page)
+    # One of each kind comes first, so that many of one cannot push out another.
+    first: Dict[str, Suggestion] = {}
+    for item in found:
+        first.setdefault(item.kind, item)
+    ordered = [*first.values(), *(i for i in found if i not in first.values())]
     return {
         "success": True,
         "waiting_for_the_user": [
             {"title": news.title, "detail": news.message, "page": news.action_url}
             for news in waiting_for(user)[:MAX_ACCOUNT_SUGGESTIONS]
         ],
-        "suggestions": [
-            {
-                "title": suggestion.title,
-                "detail": suggestion.detail,
-                "page": (
-                    suggestion.action.target
-                    if suggestion.action.type == SuggestionActionType.OPEN
-                    else None
-                ),
-            }
-            for suggestion in found
-        ],
+        "suggestions": [_told(item) for item in ordered[:MAX_ACCOUNT_SUGGESTIONS]],
+    }
+
+
+def _told(suggestion: Suggestion) -> Dict[str, Any]:
+    action = suggestion.action
+    opens = action.type == SuggestionActionType.OPEN
+    return {
+        "title": suggestion.title,
+        "detail": suggestion.detail,
+        "page": action.target if opens else None,
+        "request": None if opens else action.target or action.plan["summary"],
     }
 
 
@@ -672,20 +679,15 @@ _MADE_THERE: Dict[str, Callable[[Any], QuerySet]] = {
 }
 
 
+# What no page raises, because the user gets a notification the moment it happens.
 ACCOUNT_RULES: Tuple[Rule, ...] = (
     _files_failed,
     _graphs_stopped,
     _workflows_failed,
     _wallet_low,
-    _graphs_outdated,
-    _research_to_review,
-    _repeated_setup,
-    _files_unsorted,
-    _chats_unsorted,
 )
 
-# What each page raises; any other page only offers its tour. Failures are not
-# here: the user gets a notification the moment one happens.
+# What each page raises; any other page only offers its tour.
 PAGE_RULES: Dict[str, Tuple[Rule, ...]] = {
     "conversation": (_open_chat,),
     "dashboard": (_research_to_review, _repeated_setup, _page_tour),

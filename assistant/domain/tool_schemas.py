@@ -440,12 +440,20 @@ RUN_ACTION_TOOL = _function(
 
 LIST_SUGGESTIONS_TOOL = _function(
     "list_suggestions",
-    "What DARE noticed across the user's account that needs attention or "
-    "could work better: failures, things waiting for them, sources they keep "
-    "picking again, a low balance. Use it when they ask what to do next, "
-    "what needs attention or how to get more out of DARE. An empty list "
-    "means nothing stands out.",
-    {},
+    "What DARE noticed in the user's account that needs attention or could work "
+    "better: failures, things waiting for them, files, graphs, chats, prompts, "
+    "agents and workflows they could get more out of, a low balance. It covers every "
+    "page, whichever one they are on. Use it when they ask what to do next, what you "
+    "can suggest for a page or a part of DARE, what needs attention or how to get "
+    "more out of DARE. An empty list means nothing stands out. request is how "
+    "the user would ask for it: put it in a few words for offer_next_steps, and when "
+    "it holds a text to save, prepare that with run_action instead.",
+    {
+        "conversation_id": {
+            "type": "string",
+            "description": "The open chat's id, when they ask about that chat.",
+        }
+    },
 )
 
 

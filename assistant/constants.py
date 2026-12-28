@@ -99,7 +99,7 @@ SUGGESTION_REST_DAYS = 30
 # Sorting is never done for good, so a yes to it rests for less.
 SORTING_REST_DAYS = 3
 # Suggestions the list_suggestions tool returns.
-MAX_ACCOUNT_SUGGESTIONS = 10
+MAX_ACCOUNT_SUGGESTIONS = 20
 # Accounts with fewer chats than this are offered each page's tour.
 NEW_ACCOUNT_CHATS = 3
 

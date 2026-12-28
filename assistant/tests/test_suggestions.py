@@ -10,6 +10,7 @@ from assistant.constants import (
     GRAPH_WORTHY_FILES,
     HEAVY_PROMPT_TOKENS,
     LONG_CHAT_MESSAGES,
+    MAX_ACCOUNT_SUGGESTIONS,
     NEW_ACCOUNT_CHATS,
     REPEATED_QUESTION_CHATS,
     REPEATED_RUNS,
@@ -71,9 +72,11 @@ class SuggestionTestCase(AssistantTestCase):
     def kinds(self, path, user=None):
         return [item["kind"] for item in self.shown(path, user)]
 
-    def standing_out(self):
+    def standing_out(self, chat=None):
         """What Ask DARE finds when it looks through the whole account."""
-        found = execute_account_tool("list_suggestions", {}, self.user)
+        found = execute_account_tool(
+            "list_suggestions", {"conversation_id": chat}, self.user
+        )
         return [item["title"] for item in found["suggestions"]]
 
     def test_what_waits_for_the_user_comes_first(self):
@@ -214,6 +217,24 @@ class SuggestionRuleTests(SuggestionTestCase):
         self.assertEqual(self.standing_out(), [f"“{workflow.title}” didn't finish"])
         WorkflowRun.objects.create(status=WorkflowRunStepStatus.COMPLETED, **run)
         self.assertEqual(self.standing_out(), [])
+
+    def test_the_tool_knows_every_page_and_what_was_put_off(self):
+        _, heavy = self.reading_chat()
+        for index in range(UNSORTED_FILES):
+            self.file(f"{index}.md")
+        [unsorted, unused, *_] = self.shown("/files")
+        self.answer(unsorted, "dismissed")
+        chat = self.shown(heavy)[0]["title"]
+        titles = [unsorted["title"], unused["title"]]
+        self.assertLessEqual(set(titles), set(self.standing_out()))
+        self.assertNotIn(chat, self.standing_out())
+        self.assertIn(chat, self.standing_out(heavy.rpartition("/")[2]))
+
+    def test_many_of_one_kind_do_not_push_out_another(self):
+        for index in range(MAX_ACCOUNT_SUGGESTIONS):
+            self.outdated_graph(f"Graph {index}")
+        unused = self.shown("/files")[0]["title"]
+        self.assertIn(unused, self.standing_out())
 
     def test_the_tool_tells_of_a_low_wallet_before_it_is_empty(self):
         Wallet.objects.filter(user=self.user).update(balance=Decimal("0.40"))
