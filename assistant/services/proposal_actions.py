@@ -14,6 +14,7 @@ from assistant.constants import ProposalActionType as Type
 from assistant.services.agent_builder import create_agent, remove_agent
 from conversations.constants import ConversationSource
 from conversations.models import Conversation
+from conversations.services.source_groups import delete_folder
 from files.models import File, Folder, Tag
 from files.services.trash_service import move_to_trash, restore_files
 from projects.models import PersonalProject
@@ -109,7 +110,7 @@ def _undo_add_to_folder(user, journal: Journal) -> Notes:
         and not folder.files.exists()
         and not folder.personal_projects.exists()
     ):
-        folder.delete()
+        delete_folder(folder)
     return []
 
 

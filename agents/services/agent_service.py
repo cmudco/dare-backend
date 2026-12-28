@@ -81,13 +81,15 @@ def apply_agent(conversation: Conversation, agent: Optional[Agent]) -> None:
     """Give the chat the agent's whole setup, or detach the agent.
 
     Detaching keeps the chat's model settings and drops the agent's sources
-    (files, embeddings, libraries, graphs), as those belonged to the agent.
+    (files, embeddings, folders, libraries, graphs), as those belonged to the agent.
     """
     with transaction.atomic():
         conversation.selected_agent = agent
         if agent is None:
             conversation.selected_file_ids = []
             conversation.selected_embedding_ids = []
+            conversation.selected_folder_ids = []
+            conversation.selected_read_folder_ids = []
             conversation.selected_library_ids = []
             conversation.selected_graph_ids = []
             conversation.save()
@@ -113,6 +115,8 @@ def apply_agent(conversation: Conversation, agent: Optional[Agent]) -> None:
         conversation.memory_enabled = agent.memory_enabled
         conversation.selected_file_ids = _live_ids(agent.content_files)
         conversation.selected_embedding_ids = _live_ids(agent.embedding_files)
+        conversation.selected_folder_ids = []
+        conversation.selected_read_folder_ids = []
         conversation.selected_library_ids = list(
             agent.libraries.values_list("pk", flat=True)
         )

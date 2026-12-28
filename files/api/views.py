@@ -24,6 +24,7 @@ from assessments.services.lock import scope_to_running_assessment
 from common.permissions import HasInternalKey, IsOwner
 from conversations.models import Conversation
 from conversations.services.sharing_service import ConversationSharingService
+from conversations.services.source_groups import delete_folder
 from conversations.services.turn_files import files_from_others
 from core.models import DareConfig
 from core.services.document_crop_service import (
@@ -1326,6 +1327,9 @@ class FolderViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         serializer.save(user=self.request.user)
+
+    def perform_destroy(self, folder):
+        delete_folder(folder)
 
     @action(detail=True, methods=["post"], url_path="add-files")
     def add_files(self, request, pk=None):
