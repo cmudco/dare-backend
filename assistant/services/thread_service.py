@@ -33,7 +33,7 @@ from assistant.models import (
 )
 from conversations.models import LLM
 from files.constants import FileStatus
-from mcp.domain.dare_actions import ACTIONS
+from mcp.services.action_catalog import catalog
 from notifications.models import Notification
 from notifications.services import mark_read
 from projects.models import PersonalProject
@@ -298,10 +298,11 @@ def _decision(card: AssistantProposal) -> Tuple[str, ...]:
     run = card.plan["actions"][0].get("run")
     if run is None:
         return (PROPOSE_CHANGES,)
+    action = catalog().actions[run["action"]]
     about = [
         str(run["inputs"][name])
-        for name, spec in ACTIONS[run["action"]].inputs.items()
-        if spec.kind and spec.required
+        for name, spec in action.inputs.items()
+        if name in action.path_inputs or (spec.kind and spec.required)
     ]
     return run["action"], card.summary, *about
 

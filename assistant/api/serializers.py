@@ -13,7 +13,7 @@ from assistant.constants import (
     SuggestionLevel,
 )
 from assistant.models import AssistantMessage, AssistantProposal
-from mcp.domain.dare_actions.types import Effect
+from mcp.domain.ask_dare import Effect
 
 
 class ProposalFileSerializer(serializers.Serializer):

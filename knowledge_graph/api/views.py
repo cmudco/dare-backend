@@ -6,6 +6,7 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_rq import enqueue
+from drf_spectacular.utils import extend_schema
 from redis.exceptions import RedisError
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -18,6 +19,7 @@ from core.services.rag import build_pipeline
 from core.services.rag.dtos import RetrievalRequest
 from feature_flags.permissions import IsRagEnabled
 from files.models import File, Folder
+from knowledge_graph.api.ask_dare import GRAPHS
 from knowledge_graph.api.serializers import (ApproveSerializer, AskSerializer,
                                              DiscoverSerializer,
                                              GraphCreateSerializer,
@@ -58,6 +60,7 @@ def _queue_job(graph_id: int, job_id: str, job_function, *job_args) -> None:
 
 class KnowledgeGraphViewSet(viewsets.ViewSet):
     permission_classes = [IsAuthenticated, IsRagEnabled]
+    ask_dare = GRAPHS
 
     def _graph(self, pk) -> KnowledgeGraph:
         return get_object_or_404(KnowledgeGraph, pk=pk, user=self.request.user)
@@ -87,6 +90,7 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
             raise ValidationError({"file_ids": "Choose at least one document."})
         return files
 
+    @extend_schema(request=GraphCreateSerializer)
     def create(self, request):
         body = GraphCreateSerializer(data=request.data)
         body.is_valid(raise_exception=True)
@@ -108,6 +112,7 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
     def retrieve(self, request, pk=None):
         return Response(GraphViewService.summary(self._graph(pk)))
 
+    @extend_schema(request=GraphUpdateSerializer)
     def partial_update(self, request, pk=None):
         graph = self._graph(pk)
         body = GraphUpdateSerializer(data=request.data, partial=True)
@@ -224,6 +229,7 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
         )
         return Response(GraphViewService.summary(graph))
 
+    @extend_schema(request=DiscoverSerializer)
     @action(detail=True, methods=["post"], url_path="discover")
     def discover(self, request, pk=None):
         graph = self._graph(pk)
@@ -233,6 +239,7 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
             graph.goal = body.validated_data["goal"].strip()
         return self._start(graph, GraphStatus.DISCOVERING, discover_graph_labels)
 
+    @extend_schema(request=ApproveSerializer)
     @action(detail=True, methods=["post"], url_path="approve")
     def approve(self, request, pk=None):
         graph = self._graph(pk)
@@ -261,6 +268,7 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
             RelationBuildService.resting_status(graph),
         )
 
+    @extend_schema(request=LabelCreateSerializer)
     @action(detail=True, methods=["post"], url_path="labels")
     def add_label(self, request, pk=None):
         graph = self._graph(pk)

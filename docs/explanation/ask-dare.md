@@ -2,7 +2,7 @@
 
 Ask DARE is the assistant behind the round button in the corner. It does two things: it answers when a
 user asks, and it tells them when something happens to their work. The code is in `assistant/`,
-`mcp/domain/dare_actions/` and `notifications/`.
+`mcp/services/action_catalog.py` and `notifications/`.
 
 It never changes anything itself. What it prepares is a card, and nothing happens until the user presses
 the button on it. That holds in every chat: the
@@ -24,7 +24,7 @@ pays for it.
 |---|---|---|
 | `search_platform_docs` | Searches the user guide | The files under **Assistant knowledge sources** in the admin |
 | Quick lookups, such as `list_my_files` | Read the user's own data | `ACCOUNT_TOOLS` in `assistant/services/account_tools.py` |
-| `search_actions`, `run_action` | The DARE MCP: find an action, then run it | `mcp/domain/dare_actions/` |
+| `search_actions`, `run_action` | The DARE MCP: find an action, then run it | `mcp/services/action_catalog.py` |
 | `propose_changes` | A plan of several changes on one card | `assistant/domain/change_plan.py` |
 | `offer_next_steps`, `start_page_tour` | Tell the browser what to show | `ACCOUNT_TOOLS` |
 
@@ -32,36 +32,55 @@ How the model should work is in `assistant/domain/instructions.md`.
 
 ### The DARE MCP
 
-An action is one declaration on top of DARE's own REST API: which endpoint, which inputs, what the model
-reads about it and what the card says. `run_action` calls the endpoint inside the process with the user's
+An action is one endpoint of DARE's own REST API. `run_action` calls it inside the process with the user's
 own access token, so permissions, validation and feature flags are the ones the app has.
 
+**The list builds itself.** `mcp/services/action_catalog.py` reads the routes and their API description, so
+a new endpoint needs no entry anywhere. Describe it as you would for the API docs:
+
 ```python
-Action(
-    name="rename_folder",
-    area=AREA,
-    effect=Effect.CHANGES,
-    method="PATCH",
-    path="/api/folders/{folder_id}/",
-    does="Give a folder another name.",
-    title="Rename the folder “{folder_id}”",
-    button="Rename",
-    inputs={
-        "folder_id": one(Kind.FOLDER, "Id from list_folders."),
-        "name": text("New name.", "New name", max_length=255, required=True),
-    },
-    puts_back=True,
-)
+@extend_schema(request=None)
+@action(detail=True, methods=["post"])
+def archive(self, request, pk=None):
+    """Put a project away without deleting it."""
 ```
 
-To add one, add a declaration like this; the model finds it by its words. `effect` decides what happens:
-`READS` answers at once, everything else is a card. An id is checked to be the user's own and shown by its
-name. `puts_back`, `flips` or `undone_by` give the card an **Undo**, `price_path` a price, and `notice` a
-line on how far it reaches. `mcp/test_dare_actions.py` runs every action against the real API.
+After the next start Ask DARE finds it as `archive_project`. What it may do follows from the endpoint:
 
-The list is written by hand on purpose. **Left out:** deleting, payments, account settings, keys and other
-credentials, uploads, running workflows and the interaction mode. A test refuses any path that deletes or
-that touches money, the account or keys.
+| Endpoint | In Ask DARE |
+|---|---|
+| `GET` | Answers at once |
+| `POST`, `PATCH` | A card that waits for the user; a `PATCH` of fields gets an **Undo** |
+| `DELETE`, `PUT`, or anything that speaks of deleting | Never, not even with a note |
+| For admins, for files, without a description or a declared body | Left out |
+| Inside something else, such as a hint on a card | Left out until it has a row of its own |
+
+`mcp/domain/resources.py` lists the parts of DARE it may use. Accounts, payments, keys, admin and research
+are not in it, and a new part needs one row there.
+
+**Notes** say what the API cannot. They live in the app's `api/ask_dare.py`, by the name of the view's
+method, and everything in them is optional:
+
+```python
+FOLDERS = {
+    "partial_update": Note(
+        name="rename_folder",
+        does="Give a folder another name.",
+        title="Rename the folder “{folder_id}”",
+        button="Rename",
+        inputs={"name": told("New name.", "New name", required=True)},
+    ),
+    "retrieve": NOT_OFFERED,
+}
+```
+
+A note can add a price (`price_at`), a line on how far it reaches (`notice`), another way to undo it
+(`flips`, `undone_by`), or better words for the model. Without one, the card shows the endpoint's
+description and says that DARE can't tell whether it costs money or reaches other people. Notes matter:
+the search finds actions by their words, and most descriptions in an API are written for developers.
+
+`python manage.py ask_dare_endpoints` lists what is offered, what is left out and why, and what still has
+to be described. `mcp/test_dare_actions.py` runs every action against the real API.
 
 ### Plans of changes
 

@@ -22,9 +22,10 @@ from files.services.trash_service import deleted_files
 from knowledge_graph.models import KnowledgeGraph
 from libraries.models import SharedLibrary
 from mcp.domain.action_search import best_matches
-from mcp.domain.dare_actions import ACTIONS, Action
-from mcp.domain.dare_actions.sharing import SHARED_AS
-from mcp.domain.dare_actions.types import Effect, Input, Kind
+from mcp.domain.ask_dare import Effect, Input, Kind
+from mcp.domain.dare_actions import NAME_FIELDS, Action
+from mcp.domain.resources import SHARED_AS
+from mcp.services.action_catalog import catalog
 from mcp.services.dare_api import ApiRefused, call_api
 from memory.services.api_service import MemoryNotFound, get_item
 from projects.models import PersonalProject
@@ -92,7 +93,7 @@ def available_actions(user) -> Dict[str, Action]:
     flags = resolve_flags_for_user(user)
     return {
         name: action
-        for name, action in ACTIONS.items()
+        for name, action in catalog().actions.items()
         if not action.flag or flags.get(action.flag)
     }
 
@@ -130,11 +131,14 @@ def prepare(user, name: str, arguments: Dict[str, Any]) -> Prepared:
         key: names[key] if key in names else _as_shown(action.inputs[key], value)
         for key, value in arguments.items()
     }
+    details = _details(action, arguments, shown)
+    if not (action.is_noted or action.reads):
+        details = [Detail("What it does", action.does), *details]
     return Prepared(
         action=action,
         arguments=arguments,
         title=action.title.format_map(shown),
-        details=_details(action, arguments, shown),
+        details=details,
         price_usd=price_now(user, name, arguments) if action.price_path else None,
         seen_by_others=_is_seen_by_others(user, action, arguments),
     )
@@ -304,6 +308,8 @@ def _names_behind_ids(user, action: Action, arguments) -> Dict[str, str]:
     for key, value in arguments.items():
         kind = action.inputs[key].kind
         if not kind:
+            if not action.reads and f"{{{key}}}" in action.record:
+                names[key] = _name_in(_record(user, action, arguments))
             continue
         ids = value if isinstance(value, list) else [value]
         found = _NAMES[kind](user, ids)
@@ -319,6 +325,10 @@ def _names_behind_ids(user, action: Action, arguments) -> Dict[str, str]:
             f" and {more} more" if more > 0 else ""
         )
     return names
+
+
+def _name_in(record: Mapping[str, Any]) -> str:
+    return next((str(record[f]) for f in NAME_FIELDS if record.get(f)), "Untitled")
 
 
 def _details(action: Action, arguments, shown: Mapping[str, str]) -> List[Detail]:
@@ -345,9 +355,10 @@ def _details(action: Action, arguments, shown: Mapping[str, str]) -> List[Detail
 
 
 def _known(name: str) -> Action:
-    if name not in ACTIONS:
+    actions = catalog().actions
+    if name not in actions:
         raise ApiRefused("DARE can no longer do this from here.")
-    return ACTIONS[name]
+    return actions[name]
 
 
 def run(user, name: str, arguments: Dict[str, Any]) -> Outcome:
@@ -449,7 +460,8 @@ def _at(record: Any, path: str) -> Any:
 
 def _page(action: Action, arguments, data) -> str:
     known = {**arguments, **(data if isinstance(data, dict) else {})}
-    return action.opens.format_map(known)
+    needed = {name for _, name, _, _ in Formatter().parse(action.opens) if name}
+    return action.opens.format_map(known) if needed <= known.keys() else ""
 
 
 # --- What the model gets back ------------------------------------------------

@@ -5,6 +5,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from core.services.token_counting import measure_files
+from projects.api.ask_dare import PROJECTS
 from projects.api.serializers import (
     PersonalProjectSerializer,
     PublishedProjectSerializer,
@@ -34,6 +35,7 @@ class PersonalProjectViewSet(viewsets.ModelViewSet):
 
     serializer_class = PersonalProjectSerializer
     permission_classes = [IsAuthenticated]
+    ask_dare = PROJECTS
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
     pagination_class = None
     lookup_value_regex = r"\d+"
