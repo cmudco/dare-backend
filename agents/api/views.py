@@ -1,9 +1,11 @@
 from django.db.models import Q
+from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from agents.api.ask_dare import AGENTS
 from agents.models import Agent
 from agents.services.agent_service import clone_agent, save_new_version
 from common.permissions import IsOwner
@@ -21,6 +23,7 @@ class AgentViewSet(viewsets.ModelViewSet):
 
     serializer_class = AgentSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = AGENTS
 
     def get_queryset(self):
         return (
@@ -73,6 +76,7 @@ class AgentViewSet(viewsets.ModelViewSet):
             self.get_serializer(cloned).data, status=status.HTTP_201_CREATED
         )
 
+    @extend_schema(request=AgentSerializer)
     @action(detail=True, methods=["post"])
     def simple_update(self, request, pk=None):
         """Edit the agent in place, without creating a new version."""

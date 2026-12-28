@@ -2,12 +2,12 @@ from rest_framework import serializers
 
 from agents.models import Agent, AgentNodeData, TemplateAgentNodeData
 from agents.services.agent_service import agent_model_ref
+from common.fields import OwnRelatedField
 from core.services.model_ref import ModelRefUnavailable, resolve_model_ref
 from dare_tools.models import DareTool
-from files.models import File
-from libraries.models import SharedLibrary, UserLibraryAccess
+from libraries.api.serializers import AddedLibraryField
+from libraries.models import SharedLibrary
 from mcp.api.serializers import MCPServerSelectionField
-from prompts.models import Prompt
 
 
 class AgentSerializer(serializers.ModelSerializer):
@@ -16,6 +16,8 @@ class AgentSerializer(serializers.ModelSerializer):
     `model_ref` is the picker id chats use; it is resolved into either a DARE
     model or a LiteLLM key and gateway model.
     """
+
+    serializer_related_field = OwnRelatedField
 
     user = serializers.ReadOnlyField(source="user.email")
     prompt_title = serializers.CharField(source="prompt.title", read_only=True)
@@ -35,6 +37,9 @@ class AgentSerializer(serializers.ModelSerializer):
         queryset=DareTool.active_objects.filter(is_active=True),
     )
     mcp_servers = MCPServerSelectionField(many=True, required=False)
+    libraries = AddedLibraryField(
+        many=True, required=False, queryset=SharedLibrary.active_objects.all()
+    )
 
     class Meta:
         model = Agent
@@ -79,21 +84,6 @@ class AgentSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        user = self.context["request"].user
-        self.fields["prompt"].queryset = Prompt.active_objects.filter(user=user)
-        files = File.active_objects.filter(user=user)
-        self.fields["content_files"].child_relation.queryset = files
-        self.fields["embedding_files"].child_relation.queryset = files
-        self.fields["libraries"].child_relation.queryset = (
-            SharedLibrary.active_objects.filter(
-                pk__in=UserLibraryAccess.active_objects.filter(user=user).values(
-                    "library_id"
-                )
-            )
-        )
 
     def validate_model_ref(self, value):
         try:

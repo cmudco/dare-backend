@@ -23,6 +23,7 @@ from rest_framework.views import APIView
 from agents.services.agent_service import apply_agent
 from assessments.services.lock import scope_to_running_assessment
 from assessments.services.participation import running_assessment_for
+from conversations.api.ask_dare import CHATS
 from conversations.api.content_negotiation import ArtifactDownloadContentNegotiation
 from conversations.api.internal_views import HasInternalKey
 from conversations.api.mixins import ConversationSharingMixin
@@ -117,6 +118,7 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
 
     serializer_class = ConversationSerializer
     permission_classes = [AllowAny]  # Allow both authenticated and anonymous access
+    ask_dare = CHATS
     lookup_field = "conversation_id"
 
     @staticmethod

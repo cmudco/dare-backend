@@ -6,17 +6,20 @@ viewing shared items, managing recipients, and revoking shares.
 """
 import logging
 
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from sharing.api.ask_dare import SHARES
 from sharing.api.serializers import (
     ShareRecipientSerializer,
     ShareRequestSerializer,
     ShareWithGroupRequestSerializer,
     SharedItemSerializer,
 )
+from sharing.constants import SHAREABLE_MODELS
 from sharing.models import SharedItem
 from sharing.services.sharing_service import SharingService, SharingValidationError
 
@@ -27,6 +30,7 @@ class SharedItemViewSet(viewsets.GenericViewSet):
     """ViewSet for sharing items with specific users."""
 
     permission_classes = [IsAuthenticated]
+    ask_dare = SHARES
     serializer_class = SharedItemSerializer
 
     def get_queryset(self):
@@ -161,10 +165,20 @@ class SharedItemViewSet(viewsets.GenericViewSet):
         serializer = ShareRecipientSerializer(shared_item)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "type", str, required=True, enum=list(SHAREABLE_MODELS)
+            ),
+            OpenApiParameter(
+                "object_id", str, required=True, description="The id of that item."
+            ),
+        ]
+    )
     @action(detail=False, methods=["get"], url_path="recipients")
     def recipients(self, request):
         """
-        List who an item has been shared with. Only the owner can view this.
+        List who one of the user's own items has been shared with.
 
         GET /api/sharing/recipients/?type=conversation&object_id=42
         """
