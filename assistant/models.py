@@ -6,9 +6,12 @@ from django.utils.translation import gettext_lazy as _
 
 from assistant.constants import (
     PAGE_PATH_MAX_LENGTH,
+    SUGGESTION_SUBJECT_MAX_LENGTH,
     AssistantMessageStatus,
     AssistantRole,
     ProposalStatus,
+    SuggestionAnswer,
+    SuggestionKind,
 )
 from common.managers import ActiveObjectsManager
 from common.models import BaseModel
@@ -204,3 +207,46 @@ class AssistantProposal(BaseModel):
 
     def __str__(self):
         return f"Proposal {self.pk} ({self.status}) for {self.user_id}"
+
+
+class AssistantSuggestionAnswer(BaseModel):
+    """What the user did with a suggestion, so it is not raised again."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="assistant_suggestion_answers",
+        help_text=_("User the suggestion was shown to."),
+    )
+    kind = models.CharField(
+        max_length=32,
+        choices=SuggestionKind.choices,
+        help_text=_("What the suggestion was about."),
+    )
+    subject = models.CharField(
+        max_length=SUGGESTION_SUBJECT_MAX_LENGTH,
+        blank=True,
+        default="",
+        help_text=_("The exact occurrence; empty when the whole kind is turned off."),
+    )
+    answer = models.CharField(
+        max_length=16,
+        choices=SuggestionAnswer.choices,
+        help_text=_("Accepted, dismissed, or this kind turned off."),
+    )
+
+    objects = models.Manager()
+    active_objects = ActiveObjectsManager()
+
+    class Meta:
+        verbose_name = _("assistant suggestion answer")
+        verbose_name_plural = _("assistant suggestion answers")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "kind", "subject"],
+                name="unique_assistant_suggestion_answer",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.kind} {self.answer} by {self.user_id}"

@@ -20,6 +20,7 @@ from asgiref.sync import sync_to_async
 from channels.db import database_sync_to_async
 from core.utils.db import db_reconnect_on_stale
 import socketio
+from django.utils.translation import gettext as _
 
 from conversations.socket_server import sio
 from conversations.models import Conversation, Artifact
@@ -32,6 +33,11 @@ from conversations.constants import (
 )
 from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.message_validation_service import MessageValidationService
+from conversations.api.socket_serializers import ToolApprovalSerializer
+from conversations.services.tool_approval_service import (
+    ToolApprovalClosed,
+    answer_tool_approvals,
+)
 from conversations.services.audio_transcription_service import AudioTranscriptionService
 from conversations.services.visitor_turn import visitor_turn
 from conversations.namespaces.utils import detect_platform_from_socketio_environ
@@ -604,6 +610,65 @@ class ChatNamespace(socketio.AsyncNamespace):
         except Exception as e:
             logger.exception(f"Stop generation error: {str(e)}")
             return {'error': str(e)}
+
+    async def on_respond_tool_approval(self, sid: str, data: dict) -> dict:
+        """
+        Answer the tool calls that are waiting for the user.
+
+        The waiting turn may run on another worker, so each answer goes on its
+        call's row, which the turn is reading.
+
+        Args:
+            sid: Socket session ID
+            data: {'conversationId': 'uuid', 'messageId': int,
+                'answers': [{'toolCallId': str,
+                    'decision': ToolApprovalDecision value,
+                    'arguments': dict the user changed (optional)}]}
+
+        Returns:
+            {'success': True} or {'error': 'message'}
+        """
+        session = self.sessions.get(sid)
+        if not session or not session['user']:
+            return {'error': 'Not authenticated'}
+
+        serializer = ToolApprovalSerializer(data=data)
+        if not serializer.is_valid():
+            return {'error': 'Invalid tool approval'}
+        answer = serializer.validated_data
+
+        # Only the owner's own chat: a shared chat's readers cannot approve.
+        conversation = await self.conversation_service.get_conversation(
+            answer['conversationId'], session['user']
+        )
+        if conversation is None:
+            return {'error': 'Conversation not found'}
+
+        try:
+            calls = await sync_to_async(answer_tool_approvals)(
+                conversation,
+                answer['messageId'],
+                {each['toolCallId']: each for each in answer['answers']},
+            )
+        except ToolApprovalClosed:
+            return {'error': _('This step is no longer waiting for your answer.')}
+        await self._create_send_callback(sid, conversation.conversation_id)(
+            {
+                'type': 'tool_approvals_answered',
+                'messageId': answer['messageId'],
+                'calls': [
+                    {
+                        'id': call.tool_call_id,
+                        'status': call.status,
+                        'arguments': call.arguments,
+                    }
+                    for call in calls
+                ],
+                'approvedTools': conversation.approved_tools,
+                'manualTools': conversation.manual_tools,
+            }
+        )
+        return {'success': True}
 
     # ==================== Helper Methods ====================
     

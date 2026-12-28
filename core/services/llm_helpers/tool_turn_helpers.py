@@ -14,12 +14,15 @@ import logging
 from copy import deepcopy
 from typing import Any, Dict, List, Sequence
 
+from conversations.constants import (
+    OPEN_TOOL_CALLS,
+    SEARCH_TOOL_RESULTS,
+    TOOL_RESULT_HISTORY_MAX_CHARS,
+    ToolCallStatus,
+)
 from core.services.dtos.tool_dto import ToolCallRequest, ToolCallResult
 
 logger = logging.getLogger(__name__)
-
-# Cap on how much of a persisted tool result is replayed into history.
-TOOL_RESULT_HISTORY_MAX_CHARS = 2000
 
 # Only titles/URLs are persisted for hosted search; without saying so, a
 # later turn reads the bare list as "the search returned no content" and
@@ -32,10 +35,13 @@ WEB_SEARCH_HISTORY_NOTE = (
 # Sent when a turn runs out of tool calls, and replayed with that turn in
 # history: a model stopped mid-task otherwise ends its turn silently, and a
 # later turn that cannot see the limit disowns the answer that mentioned it.
+# It says when the limit ends, or a later turn takes it as still in force.
 TOOL_BUDGET_SPENT_NOTE = (
-    "[Automatic note, not from the user] The tool limit for this turn has been "
-    "reached, so no further tool calls will run. Answer the user now from the "
-    "results above, and say plainly if any part of the request is not done."
+    "[Automatic note, not from the user] The tool limit for this reply has been "
+    "reached, so no more tool calls will run before the user's next message. "
+    "Answer the user now from the results above, and say plainly if any part of "
+    "the request is not done. Their next message starts a fresh limit: if they "
+    "ask you to carry on, call the tools you still need."
 )
 
 
@@ -154,7 +160,7 @@ def build_history_tool_turns(
                     tool_name=row.tool_name,
                     origin=row.origin,
                     server_slug=row.server_slug,
-                    content=_history_result_text(row, web_quotes),
+                    content=_history_result_text(row, call_id, web_quotes),
                 )
             )
         turns.append(build_assistant_tool_call_turn("", requests))
@@ -164,10 +170,15 @@ def build_history_tool_turns(
 
 
 def summarize_tool_usage(tool_call_rows: List[Any]) -> str:
-    """One-line usage note for messages outside the full-replay window."""
+    """One-line usage note for messages outside the full-replay window; empty
+    when no call ran."""
     counts: Dict[str, int] = {}
     for row in tool_call_rows:
+        if row.status == ToolCallStatus.CANCELLED:
+            continue
         counts[row.tool_name] = counts.get(row.tool_name, 0) + 1
+    if not counts:
+        return ""
     parts = [
         name if count == 1 else f"{name} x{count}"
         for name, count in sorted(counts.items())
@@ -192,7 +203,7 @@ def _is_unstored_web_search(row: Any) -> bool:
     )
 
 
-def _history_result_text(row: Any, web_quotes: str = "") -> str:
+def _history_result_text(row: Any, call_id: str, web_quotes: str = "") -> str:
     """Model-facing result text for a persisted tool call, truncated.
 
     Never returns an empty string: an empty ``role:"tool"`` turn risks being
@@ -200,6 +211,10 @@ def _history_result_text(row: Any, web_quotes: str = "") -> str:
     assistant ``tool_calls`` turn and makes providers reject the whole
     request (tool_use without a matching tool_result).
     """
+    if row.status == ToolCallStatus.CANCELLED:
+        return f"Not run. DARE told the user: {row.error}"
+    if row.status in OPEN_TOOL_CALLS:
+        return "(No result yet: this call has not finished.)"
     if row.status == "failed" or (not row.result and row.error):
         return f"Error: {row.error or 'tool execution failed'}"
     if _is_unstored_web_search(row):
@@ -207,7 +222,21 @@ def _history_result_text(row: Any, web_quotes: str = "") -> str:
             "(Search results for this call were not stored. This does not "
             "mean the search returned nothing.)"
         )
-    text = row.result or ""
+    if (row.model_text_chars or 0) > TOOL_RESULT_HISTORY_MAX_CHARS:
+        # Never a cut-off excerpt: seeing one, models retract the sound answer
+        # they gave when they had the full text.
+        # A search only copies passages of other results, so it is not itself searched.
+        source = (
+            "" if row.tool_name == SEARCH_TOOL_RESULTS else f"; tool_call_id: {call_id}"
+        )
+        return (
+            f"[Full text, {row.model_text_chars} characters, was in the prompt for "
+            "this turn. Tool results this long are dropped from history after "
+            "their turn, so later turns see only this note; your answer on this "
+            "turn was grounded in that text. "
+            f"{SEARCH_TOOL_RESULTS}, when offered, finds any part of it{source}]"
+        )
+    text = row.model_text_start or row.result or ""
     if row.tool_name == "web_search":
         # Quotes go first so truncation of the result list never drops them.
         text = f"{WEB_SEARCH_HISTORY_NOTE}\n{web_quotes}{text}"

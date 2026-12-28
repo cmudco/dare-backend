@@ -10,6 +10,8 @@ def _row(**overrides):
     defaults = dict(
         status="completed",
         result=None,
+        model_text_chars=None,
+        model_text_start=None,
         error=None,
         tool_call_id="call-1",
         tool_name="quillmark__render_document",
@@ -28,23 +30,30 @@ class HistoryResultTextTests(SimpleTestCase):
         # calls; an empty string here gets dropped by the empty-content
         # message filter and orphans the parent tool_calls turn (provider 400).
         self.assertEqual(
-            _history_result_text(_row(result=None)),
+            _history_result_text(_row(result=None), "call-1"),
             "(tool completed with no output)",
         )
 
     def test_whitespace_only_result_gets_placeholder(self):
         self.assertEqual(
-            _history_result_text(_row(result="   \n")),
+            _history_result_text(_row(result="   \n"), "call-1"),
             "(tool completed with no output)",
         )
 
     def test_failed_row_keeps_its_error(self):
-        text = _history_result_text(_row(status="failed", error="boom"))
+        text = _history_result_text(_row(status="failed", error="boom"), "call-1")
         self.assertEqual(text, "Error: boom")
 
-    def test_long_result_is_truncated_with_note(self):
-        text = _history_result_text(_row(result="x" * 5000))
-        self.assertIn("[truncated, 5000 total chars]", text)
+    def test_long_result_becomes_a_note_that_says_where_to_find_it(self):
+        row = _row(
+            result='{"truncated": true}',
+            model_text_chars=5000,
+            model_text_start="x" * 2000,
+        )
+        text = _history_result_text(row, "call-1")
+        self.assertNotIn("xx", text)
+        self.assertIn("Full text, 5000 characters", text)
+        self.assertIn("tool_call_id: call-1", text)
 
 
 class HistoryTurnReplayTests(SimpleTestCase):

@@ -173,7 +173,7 @@ class OpenAIService:
             LLMStreamEvent
         """
         try:
-            prepared_messages = self._prepare_messages(messages, images)
+            prepared_messages = self.attach_images(messages, images)
 
             if self._uses_responses_api(tools):
                 response = await self._stream_responses_api(
@@ -204,7 +204,7 @@ class OpenAIService:
         except Exception as e:
             logger.exception("OpenAI streaming error")
             error_message = OpenAIErrorHandler.format_error(e)
-            yield LLMStreamEvent.text_delta(f"Error: {error_message}")
+            yield LLMStreamEvent.provider_failure(error_message)
 
     async def get_chat_completion(
         self,
@@ -366,7 +366,7 @@ class OpenAIService:
         finally:
             self._client = None
 
-    def _prepare_messages(
+    def attach_images(
         self, messages: List[Dict], images: Optional[List[Dict]]
     ) -> List[Dict]:
         """

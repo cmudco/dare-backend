@@ -5,11 +5,13 @@ graph later are used from the next message on. Groups resolve only for the user
 who owns them.
 """
 
-from typing import Any, Dict, Iterable, List, Tuple
+from dataclasses import dataclass
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from django.db import transaction
 from django.db.models import Q
 
+from conversations.constants import RagMode
 from conversations.models import Conversation
 from files.constants import FileStatus
 from files.models import File, Folder
@@ -25,6 +27,22 @@ SOURCE_KEYS = (
     "library_ids",
     "graph_ids",
 )
+
+_PICKED_SOURCES = (
+    "selected_file_ids",
+    "selected_embedding_ids",
+    "selected_folder_ids",
+    "selected_read_folder_ids",
+)
+
+
+@dataclass(frozen=True)
+class SwitchedSources:
+    """What one chat searches now and read in full before."""
+
+    chat_pk: int
+    file_ids: List[int]
+    folder_ids: List[int]
 
 
 def folder_file_ids(user, folder_ids: Iterable[int], **filters) -> List[int]:
@@ -50,6 +68,11 @@ def _document_ids(user, group: Q, **filters) -> List[int]:
 
 def _merged(ids: Iterable[int], more: Iterable[int]) -> List[int]:
     return list(dict.fromkeys([*ids, *more]))
+
+
+def _without(ids: Iterable[int], dropped: Iterable[int]) -> List[int]:
+    dropped = set(dropped)
+    return [pk for pk in ids if pk not in dropped]
 
 
 def add_group_files(user, message_data: Dict[str, Any]) -> None:
@@ -108,25 +131,127 @@ def freeze_groups_into_fork(original: Conversation, fork: Conversation) -> None:
     )
 
 
-def delete_folder(folder: Folder) -> None:
-    """Delete a folder, keeping its files, and unpick it from every chat."""
-    with transaction.atomic():
-        _unpick_from_chats(folder, "selected_folder_ids", "selected_read_folder_ids")
-        folder.delete()
+def searchable_instead(chat: Conversation) -> SwitchedSources:
+    """What this chat reads in full and could search. A file that is not indexed
+    cannot be searched, so it stays, and so does a folder that holds one."""
+    unindexed = File.active_objects.filter(user=chat.user, is_media=False).exclude(
+        status=FileStatus.PROCESSED
+    )
+    indexed = set(
+        _document_ids(
+            chat.user, Q(id__in=chat.selected_file_ids), status=FileStatus.PROCESSED
+        )
+    )
+    incomplete = set(
+        unindexed.filter(folders__id__in=chat.selected_read_folder_ids).values_list(
+            "folders__id", flat=True
+        )
+    )
+    return SwitchedSources(
+        chat_pk=chat.pk,
+        file_ids=[pk for pk in chat.selected_file_ids if pk in indexed],
+        folder_ids=_without(chat.selected_read_folder_ids, incomplete),
+    )
+
+
+def search_instead_of_reading(user, chat_pks: Iterable[int]) -> List[SwitchedSources]:
+    """Search what these chats read in full; returns only the chats that changed."""
+    chats = list(
+        Conversation._base_manager.select_for_update(of=("self",))
+        .filter(user=user, pk__in=chat_pks)
+        .select_related("user")
+    )
+    switched = []
+    for chat in chats:
+        change = searchable_instead(chat)
+        if not (change.file_ids or change.folder_ids):
+            continue
+        chat.selected_file_ids = _without(chat.selected_file_ids, change.file_ids)
+        chat.selected_embedding_ids = _merged(
+            chat.selected_embedding_ids, change.file_ids
+        )
+        chat.selected_read_folder_ids = _without(
+            chat.selected_read_folder_ids, change.folder_ids
+        )
+        chat.selected_folder_ids = _merged(chat.selected_folder_ids, change.folder_ids)
+        switched.append(change)
+    Conversation._base_manager.bulk_update(chats, _PICKED_SOURCES)
+    return switched
+
+
+def read_in_full_again(user, switched: Iterable[SwitchedSources]) -> None:
+    """Undo search_instead_of_reading; sources removed since stay removed."""
+    changes = {change.chat_pk: change for change in switched}
+    chats = list(
+        Conversation._base_manager.select_for_update().filter(user=user, pk__in=changes)
+    )
+    for chat in chats:
+        change = changes[chat.pk]
+        files = [pk for pk in change.file_ids if pk in chat.selected_embedding_ids]
+        folders = [pk for pk in change.folder_ids if pk in chat.selected_folder_ids]
+        chat.selected_embedding_ids = _without(chat.selected_embedding_ids, files)
+        chat.selected_file_ids = _merged(chat.selected_file_ids, files)
+        chat.selected_folder_ids = _without(chat.selected_folder_ids, folders)
+        chat.selected_read_folder_ids = _merged(chat.selected_read_folder_ids, folders)
+    Conversation._base_manager.bulk_update(chats, _PICKED_SOURCES)
+
+
+def add_graph_to_chats(
+    user, graph_id: int, chat_pks: Iterable[int]
+) -> List[Tuple[int, str]]:
+    """Pick a graph in these chats and search them by graph, as the source
+    picker does; returns the chats that did not have it, each with the search
+    mode it had."""
+    chats = list(
+        Conversation._base_manager.select_for_update()
+        .filter(user=user, pk__in=chat_pks)
+        .exclude(selected_graph_ids__contains=[graph_id])
+    )
+    changed = [(chat.pk, chat.rag_mode) for chat in chats]
+    for chat in chats:
+        chat.selected_graph_ids.append(graph_id)
+        chat.rag_mode = RagMode.GRAPH
+    Conversation._base_manager.bulk_update(chats, ["selected_graph_ids", "rag_mode"])
+    return changed
+
+
+def remove_graph_from_chats(
+    user, graph_id: int, chat_pks: Optional[Iterable[int]] = None
+) -> List[Tuple[int, str]]:
+    """Unpick a graph in these chats, or in every chat when none are named. A
+    chat left without a graph stops searching by graph. Returns the chats that
+    had it, each with the search mode it had. Deleted chats are included: they
+    can be restored."""
+    chats = Conversation._base_manager.select_for_update().filter(
+        user=user, selected_graph_ids__contains=[graph_id]
+    )
+    if chat_pks is not None:
+        chats = chats.filter(pk__in=chat_pks)
+    chats = list(chats)
+    changed = [(chat.pk, chat.rag_mode) for chat in chats]
+    for chat in chats:
+        chat.selected_graph_ids.remove(graph_id)
+        if chat.rag_mode == RagMode.GRAPH and not chat.selected_graph_ids:
+            chat.rag_mode = RagMode.ADVANCED
+    Conversation._base_manager.bulk_update(chats, ["selected_graph_ids", "rag_mode"])
+    return changed
 
 
 def delete_graph(graph: KnowledgeGraph) -> None:
     """Delete a graph and unpick it from every chat."""
     with transaction.atomic():
-        _unpick_from_chats(graph, "selected_graph_ids")
+        remove_graph_from_chats(graph.user, graph.pk)
         graph.delete()
 
 
-def _unpick_from_chats(group, *fields: str) -> None:
-    for field in fields:
-        chats = Conversation.active_objects.filter(
-            user_id=group.user_id, **{f"{field}__contains": [group.pk]}
-        )
-        for chat in chats:
-            getattr(chat, field).remove(group.pk)
-        Conversation.active_objects.bulk_update(chats, [field])
+def delete_folder(folder: Folder) -> None:
+    """Delete a folder, keeping its files, and unpick it from every chat."""
+    with transaction.atomic():
+        for field in ("selected_folder_ids", "selected_read_folder_ids"):
+            chats = Conversation.active_objects.filter(
+                user_id=folder.user_id, **{f"{field}__contains": [folder.pk]}
+            )
+            for chat in chats:
+                getattr(chat, field).remove(folder.pk)
+            Conversation.active_objects.bulk_update(chats, [field])
+        folder.delete()

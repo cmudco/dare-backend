@@ -25,6 +25,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from google.genai import types
 
+from conversations.constants import ProviderTool
+from core.services.code_sandbox import ANTHROPIC_CODE_EXECUTION_TOOL
+from core.services.provider_tool_requests import TOOL_RELEASE_ROLE
+
 from .vision_handlers import ClaudeVisionHandler
 
 logger = logging.getLogger(__name__)
@@ -92,6 +96,28 @@ class ClaudeMessageConverter:
                 continue
 
             _flush_tool_results()
+
+            if role == TOOL_RELEASE_ROLE:
+                converted.append(
+                    {
+                        "role": "system",
+                        "content": [
+                            {
+                                "type": "tool_addition",
+                                "tool": {
+                                    "type": "tool_definition",
+                                    "definition": (
+                                        ANTHROPIC_CODE_EXECUTION_TOOL
+                                        if tool == ProviderTool.CODE_SANDBOX
+                                        else definition
+                                    ),
+                                },
+                            }
+                            for tool, definition in message["tools"].items()
+                        ],
+                    }
+                )
+                continue
 
             if role == "assistant" and (
                 message.get("tool_calls") or message.get("provider_assistant_content")

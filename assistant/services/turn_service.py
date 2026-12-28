@@ -7,7 +7,6 @@ from asgiref.sync import sync_to_async
 from django.utils import timezone
 
 from assistant.constants import (
-    ACCOUNT_TOOLS,
     DOCS_SEARCH_TOP_K,
     MAX_OUTPUT_TOKENS,
     MAX_TOOL_CALLS,
@@ -18,8 +17,10 @@ from assistant.constants import (
 from assistant.domain.page_context import resolve_page_context
 from assistant.domain.prompt import build_messages
 from assistant.models import AssistantMessage
+from assistant.services.account_tools import tools_for
 from assistant.services.thread_service import Turn, begin_turn, finish_turn
 from assistant.services.tool_loop_binding import AssistantToolLoopBinding
+from conversations.services.interaction_policy import assistant_mode
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
 from core.services.dtos import GenerationConfig, LLMQueryRequest, ToolLoopConfig
 from core.services.llm_service import LLMService
@@ -44,7 +45,9 @@ class AssistantTurnService:
     ) -> AssistantMessage:
         """Stream the answer to ``emit`` and persist the finished reply."""
         knowledge = turn.knowledge
-        tool_slugs = set(ACCOUNT_TOOLS)
+        page = resolve_page_context(path)
+        mode = await sync_to_async(assistant_mode)(user, page.conversation_id)
+        tool_slugs = set(await sync_to_async(tools_for)(user, mode))
         retrieval_scope = None
         if knowledge is not None:
             tool_slugs.add(SEARCH_PLATFORM_DOCS)
@@ -58,10 +61,11 @@ class AssistantTurnService:
             )
         messages = build_messages(
             question=turn.question.content,
-            page=resolve_page_context(path),
+            page=page,
             history=turn.history,
             docs_available=knowledge is not None,
             today=timezone.localdate(),
+            mode=mode,
         )
         # No user on the request: dispatch uses the platform's provider key
         # and nothing is charged to the user's wallet.
@@ -71,7 +75,9 @@ class AssistantTurnService:
             generation=GenerationConfig(max_tokens=MAX_OUTPUT_TOKENS),
             dare_tool_slugs=tuple(sorted(tool_slugs)),
         )
-        binding = AssistantToolLoopBinding(reply=turn.reply, user=user, emit=emit)
+        binding = AssistantToolLoopBinding(
+            reply=turn.reply, user=user, emit=emit, mode=mode
+        )
         try:
             result = await self.tool_loop.run(
                 request, binding, retrieval_scope, messages=messages

@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, patch
 from asgiref.sync import sync_to_async
 from django.test import TransactionTestCase, override_settings
 
-from conversations.constants import SenderType
-from conversations.models import Conversation, Message
+from conversations.constants import SenderType, ToolCallStatus
+from conversations.models import Conversation, Message, MessageToolCall
 from conversations.services import generation_registry
 from conversations.services.message_coordinator import (
     INTERRUPTED_REPLY,
@@ -83,6 +83,37 @@ class GenerationResumeTests(TransactionTestCase):
             await generation_registry.live_ids(self.conversation.id, [self.reply.id]),
             set(),
         )
+
+    async def test_worker_killed_just_before_the_reconnect_is_noticed(self):
+        await generation_registry.mark_live(self.reply.id, self.conversation.id)
+        reconnected = self._coordinator()
+        await reconnected.sync_generations()
+        await self.reply.arefresh_from_db()
+        self.assertEqual(self.reply.message, "")
+
+        # The dead worker's key expires while the scheduled recheck waits.
+        await generation_registry.clear(self.reply.id)
+        with patch.object(generation_registry, "LIVE_TTL_SECONDS", 0):
+            await reconnected._recheck_generations()
+        reconnected._recheck_task.cancel()
+        await self.reply.arefresh_from_db()
+        self.assertEqual(self.reply.message, INTERRUPTED_REPLY)
+
+    async def test_a_regenerated_reply_whose_turn_died_keeps_no_open_call(self):
+        # Regenerating keeps the earlier text saved until the new one is ready.
+        reply = await sync_to_async(self._reply)("The earlier answer.")
+        call = await MessageToolCall.objects.acreate(
+            message=reply,
+            tool_call_id="c1",
+            server_slug="slack",
+            tool_name="slack__post_message",
+            status=ToolCallStatus.AWAITING_CONFIRMATION,
+        )
+        await self._coordinator().sync_generations()
+        await call.arefresh_from_db()
+        await reply.arefresh_from_db()
+        self.assertEqual(call.status, ToolCallStatus.CANCELLED)
+        self.assertEqual(reply.message, "The earlier answer.")
 
     async def test_stop_is_refused_for_a_turn_in_another_conversation(self):
         await generation_registry.mark_live(self.reply.id, self.conversation.id)

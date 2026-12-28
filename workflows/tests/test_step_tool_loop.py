@@ -9,6 +9,7 @@ from conversations.services.tool_execution_service import (
 )
 from conversations.services.tool_loop_service import ToolLoopService
 from core.services.dtos import LLMStreamEvent, ToolCallRequest, ToolCallResult
+from core.services.tool_loop.policy import RunFreely
 from workflows.handlers.event_emitter import EventEmitter
 from workflows.services.tool_loop_binding import WorkflowToolLoopBinding
 
@@ -19,6 +20,7 @@ def _run_step(step_id=11, run_id=5):
         workflow_run_id=run_id,
         retrieval_trace=None,
         context_trace=None,
+        held_tools={},
     )
 
 
@@ -32,6 +34,7 @@ def _binding(run_step, sent):
         user=SimpleNamespace(id=3),
         emitter=EventEmitter(send, workflow_run_id=run_step.workflow_run_id),
         send_callback=send,
+        policy=RunFreely(),
     )
 
 
@@ -42,6 +45,7 @@ class _TextOnlyLLMService:
             tools=None,
             memory_context=[],
             context_trace=None,
+            held_tools={},
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
@@ -60,6 +64,7 @@ class _AgenticLLMService:
             tools=[{"name": "search_documents"}],
             memory_context=[],
             context_trace=None,
+            held_tools={},
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
@@ -151,6 +156,7 @@ class WorkflowMcpExecutionTests(SimpleTestCase):
             send_callback=binding.send_callback,
             emitter=None,
             store=binding.store,
+            policy=binding.policy,
         )
 
         mcp_result = {"content": [{"type": "text", "text": "Issue #12 summary"}]}

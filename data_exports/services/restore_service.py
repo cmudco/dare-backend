@@ -27,6 +27,7 @@ from data_exports.services.archive import ArchiveError, read_archive
 from data_exports.services.node_data import create_node_data
 from memory.services import portability
 from prompts.models import Prompt
+from users.constants import InteractionMode, ProactiveHelp
 from workflows.models import Workflow, WorkflowEdge, WorkflowNode
 
 logger = logging.getLogger(__name__)
@@ -198,6 +199,8 @@ def _apply_conversation_settings(conversation: Conversation, row: Dict) -> None:
     ):
         if name in row and row[name] is not None:
             setattr(conversation, name, row[name])
+    if row.get("interaction_mode") in InteractionMode.values:
+        conversation.interaction_mode = row["interaction_mode"]
 
 
 def _restore_messages(
@@ -374,6 +377,14 @@ def _restore_profile(user, profile: Any, prompt_map: Dict[Any, Prompt]) -> None:
         if isinstance(value, int) and value > 0:
             setattr(user, name, value)
             changed.append(name)
+
+    if profile.get("interaction_mode") in InteractionMode.values:
+        user.interaction_mode = profile["interaction_mode"]
+        changed.append("interaction_mode")
+
+    if profile.get("proactive_help") in ProactiveHelp.values:
+        user.proactive_help = profile["proactive_help"]
+        changed.append("proactive_help")
 
     default_prompt = prompt_map.get(profile.get("default_prompt_ref"))
     if default_prompt is not None:
