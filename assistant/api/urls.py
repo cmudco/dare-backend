@@ -1,14 +1,19 @@
 from django.urls import path
 
 from assistant.api.views import (
+    AnswerSuggestionView,
     ApplyProposalView,
     AssistantNewThreadView,
     AssistantOpenThreadView,
     AssistantThreadHistoryView,
     AssistantThreadView,
     DiscardProposalView,
+    MutedSuggestionsView,
+    PrepareSuggestionView,
     RestoreProposalView,
+    SuggestionsView,
     UndoProposalView,
+    UnmuteSuggestionView,
 )
 
 urlpatterns = [
@@ -39,5 +44,26 @@ urlpatterns = [
         "assistant/proposals/<int:proposal_id>/restore/",
         RestoreProposalView.as_view(),
         name="restore-proposal",
+    ),
+    path("assistant/suggestions/", SuggestionsView.as_view(), name="suggestions"),
+    path(
+        "assistant/suggestions/answer/",
+        AnswerSuggestionView.as_view(),
+        name="answer-suggestion",
+    ),
+    path(
+        "assistant/suggestions/prepare/",
+        PrepareSuggestionView.as_view(),
+        name="prepare-suggestion",
+    ),
+    path(
+        "assistant/suggestions/muted/",
+        MutedSuggestionsView.as_view(),
+        name="muted-suggestions",
+    ),
+    path(
+        "assistant/suggestions/muted/<str:kind>/",
+        UnmuteSuggestionView.as_view(),
+        name="unmute-suggestion",
     ),
 ]

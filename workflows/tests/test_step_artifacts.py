@@ -21,6 +21,7 @@ from mcp.models import MCPServer
 from mcp.services.artifact_bridge import (BridgeStatus,
                                           maybe_create_pdf_artifact)
 from users.models import User
+from core.services.tool_loop.policy import RunFreely
 from workflows.constants import WorkflowRunStepStatus
 from workflows.models import (StepNodeData, Workflow, WorkflowNode,
                               WorkflowRun, WorkflowRunStep)
@@ -270,6 +271,7 @@ class WorkflowArtifactToolGateTests(SimpleTestCase):
             send_callback=AsyncMock(),
             emitter=None,
             store=SimpleNamespace(),
+            policy=RunFreely(),
             artifact_host=_workflow_host(run_step),
         )
         with patch(
@@ -294,6 +296,7 @@ class WorkflowArtifactToolGateTests(SimpleTestCase):
             send_callback=AsyncMock(),
             emitter=None,
             store=SimpleNamespace(),
+            policy=RunFreely(),
         )
         raw, content, is_error = await ToolExecutionService()._execute_dare(
             "create_chart", {"title": "x"}, ctx

@@ -114,6 +114,29 @@ class ToolCallStatus(models.TextChoices):
     CANCELLED = "cancelled", "Cancelled"
 
 
+# A call in one of these has no result yet.
+OPEN_TOOL_CALLS = (
+    ToolCallStatus.AWAITING_CONFIRMATION,
+    ToolCallStatus.PENDING,
+    ToolCallStatus.EXECUTING,
+)
+
+
+class ToolApprovalDecision(models.TextChoices):
+    """The user's answer to a tool call that waits for them."""
+
+    APPROVE = "approve", "Approve"
+    APPROVE_IN_CHAT = "approve_in_chat", "Always approve in this chat"
+    SKIP = "skip", "Skip"
+
+
+# Longer tool results are searched in later turns instead of being replayed.
+TOOL_RESULT_HISTORY_MAX_CHARS = 2000
+SEARCH_TOOL_RESULTS = "search_tool_results"
+# A service can answer a failed call with a whole error page.
+MAX_TOOL_ERROR_CHARS = 2000
+
+
 class ToolCallOrigin(models.TextChoices):
     """Execution origin for a tool call."""
 
@@ -121,6 +144,31 @@ class ToolCallOrigin(models.TextChoices):
     MCP = "mcp", "MCP"
     PROVIDER = "provider", "Provider"
 
+
+class ProviderTool(models.TextChoices):
+    """What a model's provider runs by itself, where DARE cannot stop it to ask. In
+    Manual mode the model must ask for one before it gets it, unless the user turned
+    it on for the chat."""
+
+    WEB_SEARCH = "web_search", "Web Search"
+    WEB_FETCH = "web_fetch", "Web Fetch"
+    CODE_SANDBOX = "code_sandbox", "Code sandbox"
+
+    @property
+    def turn_key(self) -> str:
+        """The turn payload's switch for this tool."""
+        return f"{self.value}_enabled"
+
+
+class NextActionKind(models.TextChoices):
+    """What a reply leaves for the user to do with one click."""
+
+    NEXT_STEP = "next_step", "Take the next step"
+    CARRY_ON = "carry_on", "Carry on after the tool limit"
+
+
+# Longest next step shown on a reply; the model is asked for 15 words.
+MAX_NEXT_STEP_CHARS = 300
 
 # Default message sender names
 DEFAULT_AI_SENDER_NAME = "AI Assistant"
@@ -130,6 +178,10 @@ DEFAULT_CONVERSATION_TITLE = "New Chat"
 # Tool loop: maximum tool-execution rounds per turn. The call after the
 # final round may not call tools, forcing a text answer.
 MAX_TOOL_ROUNDS = 5
+
+# A call waiting for approval holds its turn open; past this it counts as a no.
+TOOL_APPROVAL_TIMEOUT_SECONDS = 30 * 60
+TOOL_APPROVAL_POLL_SECONDS = 0.5
 
 # Default LLM configuration values
 DEFAULT_TEMPERATURE = 0.7
@@ -170,6 +222,7 @@ class ErrorCode:
     INVALID_CONVERSATION = "invalid_conversation"
     INVALID_MESSAGE = "invalid_message"
     INVALID_EDIT = "invalid_edit"
+    REPLY_RUNNING = "reply_running"
     NO_USER_MESSAGE = "no_user_message"
 
     # Billing/Credit errors
@@ -205,6 +258,7 @@ class ErrorMessage:
     # Conversation/Message errors
     INVALID_CONVERSATION = "Invalid conversation_id"
     INVALID_MESSAGE = "AI message not found"
+    REPLY_RUNNING = "This answer is still being written. Stop it first."
     INVALID_EDIT = "Only your latest message can be edited. Reload the chat to see it."
     NO_USER_MESSAGE = "No preceding user message found"
 
@@ -226,6 +280,9 @@ class ErrorMessage:
     )
     AI_RESPONSE_ERROR = "Failed to generate AI response"
     STREAM_ERROR = "Failed to stream AI response"
+    MODEL_STALLED = "The model stopped responding before it finished."
+    EMPTY_RESPONSE = "The model ended its reply without writing anything."
+    INTERRUPTED = "The server lost this reply before it finished."
     REGENERATE_ERROR = "Failed to regenerate response"
     EDIT_ERROR = "Failed to edit message"
     FINALIZE_ERROR = "Failed to finalize message"

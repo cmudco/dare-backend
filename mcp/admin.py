@@ -60,6 +60,8 @@ class MCPServerAdmin(admin.ModelAdmin):
                 "description": "Define what credentials users need to provide to connect.",
             },
         ),
+        ("Panels and councils", {"fields": ("read_only",)}),
+        ("Manual mode", {"fields": ("setup_tools",)}),
         (
             "Review and network",
             {

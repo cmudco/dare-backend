@@ -13,6 +13,7 @@ from common.models import BaseModel, TimeStampMixin
 from core.fields import EncryptedCharField
 from files.models import File
 from mcp.services.server_access import visible_servers
+from users.constants import InteractionMode
 
 from .constants import (
     DEFAULT_MAX_INPUT_TOKENS,
@@ -642,6 +643,16 @@ class Conversation(BaseModel):
         blank=True,
         help_text="List of selected file IDs for this conversation.",
     )
+    selected_folder_ids = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Folders searched in this conversation, including files added later.",
+    )
+    selected_read_folder_ids = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Folders read in full in this conversation, including files added later.",
+    )
     selected_library_ids = models.JSONField(
         default=list,
         blank=True,
@@ -667,6 +678,32 @@ class Conversation(BaseModel):
     )
     feedback_last_prompt_timestamp = models.DateTimeField(
         null=True, blank=True, help_text="Timestamp when feedback prompt was last shown"
+    )
+
+    interaction_mode = models.CharField(
+        max_length=20,
+        choices=InteractionMode.choices,
+        null=True,
+        blank=True,
+        help_text="How much the AI may do on its own in this chat. Null uses the owner's default.",
+    )
+    last_error = models.JSONField(
+        null=True,
+        blank=True,
+        help_text=(
+            "Why the latest attempt to answer in this chat failed: code, message "
+            "and time. Null when it went through."
+        ),
+    )
+    approved_tools = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Tool names the owner approved for the rest of this chat.",
+    )
+    manual_tools = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="ProviderTool values the owner turned on for this chat in Manual mode, where they start off.",
     )
 
     # MCP Server integration
@@ -738,7 +775,7 @@ class Conversation(BaseModel):
         "files.File",
         blank=True,
         related_name="shared_with_conversations",
-        help_text="The original owner's files a forked conversation came with, and the only ones of theirs it may read.",
+        help_text="The owner's files that copies may read: on a shared conversation, what its folders and graphs held when it was shared; on a copy, everything it came with.",
     )
 
     active_objects = ActiveObjectsManager()
@@ -830,6 +867,8 @@ class Conversation(BaseModel):
                 prompt=self.prompt,
                 # A fork belongs to another user, who cannot see this project.
                 project=None if is_fork else self.project,
+                # Someone else's fork follows their own default.
+                interaction_mode=None if is_fork else self.interaction_mode,
                 sort_order=self.sort_order,
                 selected_agent=self.selected_agent,
                 # Copy file/embedding selections for forked conversations
@@ -841,6 +880,8 @@ class Conversation(BaseModel):
                     if self.selected_embedding_ids
                     else []
                 ),
+                selected_folder_ids=list(self.selected_folder_ids),
+                selected_read_folder_ids=list(self.selected_read_folder_ids),
                 selected_library_ids=(
                     self.selected_library_ids.copy()
                     if self.selected_library_ids
@@ -1117,6 +1158,11 @@ class Message(BaseModel):
         blank=True,
         help_text="Panel/council behind this answer: every responder's draft, peer reviews, and the chairman, for the deliberation UI.",
     )
+    next_action = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="The button under this reply: {kind: NextActionKind, step}. Cleared when the user dismisses it.",
+    )
     workflow_run = models.ForeignKey(
         "workflows.WorkflowRun",
         on_delete=models.SET_NULL,
@@ -1192,9 +1238,11 @@ class MessageToolCall(BaseModel):
     )
 
     # From LLM response
-    tool_call_id = models.CharField(
-        max_length=100,
-        help_text="Unique ID from LLM (e.g., 'call_abc123' or 'toolu_abc123').",
+    tool_call_id = models.TextField(
+        help_text=(
+            "Unique ID from LLM (e.g., 'call_abc123' or 'toolu_abc123'). A gateway "
+            "may pack Gemini's thought signature into it, so it has no length limit."
+        ),
     )
     server_slug = models.CharField(
         max_length=100,
@@ -1240,6 +1288,11 @@ class MessageToolCall(BaseModel):
     result = models.TextField(
         null=True, blank=True, help_text="Result text from tool execution."
     )
+    model_text = models.TextField(
+        null=True,
+        blank=True,
+        help_text="The full text the model read. `result` is the shortened copy the chat shows.",
+    )
     error = models.TextField(
         null=True, blank=True, help_text="Error message if execution failed."
     )
@@ -1261,7 +1314,6 @@ class MessageToolCall(BaseModel):
         ordering = ["created_at"]
         indexes = [
             models.Index(fields=["message", "status"], name="mtc_msg_status_idx"),
-            models.Index(fields=["tool_call_id"], name="mtc_call_id_idx"),
         ]
 
     def __str__(self):

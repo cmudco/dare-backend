@@ -174,6 +174,7 @@ class WebSocketResponseService:
             "retrievalTrace": serialized_data.get("retrieval_trace"),
             "contextTrace": serialized_data.get("context_trace"),
             "deliberation": serialized_data.get("deliberation"),
+            "nextAction": serialized_data.get("next_action"),
             "workflowRunId": serialized_data.get("workflow_run_id"),
         }
 

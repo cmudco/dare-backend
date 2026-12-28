@@ -12,6 +12,7 @@ from core.services.dtos import (
     ToolCallResult,
     ToolLoopConfig,
 )
+from core.services.tool_loop.policy import RunFreely
 
 
 def _binding(message_obj, send_callback):
@@ -22,6 +23,7 @@ def _binding(message_obj, send_callback):
         llm=SimpleNamespace(),
         send_callback=send_callback,
         billing_service=None,
+        policy=RunFreely(),
     )
 
 
@@ -53,6 +55,7 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     memory_context=[],
                     context_trace=None,
                     ai_service=SimpleNamespace(billing_mode="wallet"),
+                    held_tools={},
                 )
 
             async def stream_round(
@@ -97,6 +100,7 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     memory_context=[],
                     context_trace=None,
                     ai_service=SimpleNamespace(billing_mode="wallet"),
+                    held_tools={},
                 )
 
             async def stream_round(
@@ -131,6 +135,7 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     memory_context=[],
                     context_trace=None,
                     ai_service=SimpleNamespace(billing_mode="wallet"),
+                    held_tools={},
                 )
 
             async def stream_round(
@@ -173,6 +178,7 @@ class ToolLoopBudgetTests(SimpleTestCase):
                     memory_context=[],
                     context_trace=None,
                     ai_service=SimpleNamespace(billing_mode="wallet"),
+                    held_tools={},
                 )
 
             async def stream_round(
@@ -209,6 +215,7 @@ class ToolLoopBudgetTests(SimpleTestCase):
                     memory_context=[],
                     context_trace=None,
                     ai_service=SimpleNamespace(billing_mode="wallet"),
+                    held_tools={},
                 )
 
             async def stream_round(

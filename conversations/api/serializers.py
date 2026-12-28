@@ -5,7 +5,7 @@ from rest_framework import serializers
 
 from agents.models import Agent
 from agents.services.agent_service import agent_model_ref
-from conversations.constants import ToolCallOrigin
+from conversations.constants import ProviderTool, ToolCallOrigin
 from conversations.models import (
     LLM,
     Artifact,
@@ -179,6 +179,8 @@ class ConversationSerializer(serializers.ModelSerializer):
     selected_media_ids = IdListField(required=False)
     selected_embedding_ids = IdListField(required=False)
     selected_file_ids = IdListField(required=False)
+    selected_folder_ids = IdListField(required=False)
+    selected_read_folder_ids = IdListField(required=False)
     selected_library_ids = IdListField(required=False)
     selected_graph_ids = IdListField(required=False)
     selected_mcp_server_ids = MCPServerSelectionField(
@@ -210,6 +212,16 @@ class ConversationSerializer(serializers.ModelSerializer):
     can_share = serializers.SerializerMethodField()
     owner_email = serializers.SerializerMethodField()
     owner_user_id = serializers.SerializerMethodField()
+    approved_tools = serializers.ListField(
+        child=serializers.CharField(max_length=255),
+        required=False,
+        help_text="Tools the owner approved for the rest of this chat.",
+    )
+    manual_tools = serializers.ListField(
+        child=serializers.ChoiceField(choices=ProviderTool.choices),
+        required=False,
+        help_text="Provider tools the owner turned on for Manual mode in this chat.",
+    )
 
     def get_user(self, obj):
         """Return user email or None for anonymous conversations."""
@@ -286,6 +298,9 @@ class ConversationSerializer(serializers.ModelSerializer):
             "audio_transcription_enabled",
             "artifacts_enabled",
             "memory_enabled",
+            "interaction_mode",
+            "approved_tools",
+            "manual_tools",
             "selected_model",
             "selected_model_ref",
             "ensemble",
@@ -295,6 +310,8 @@ class ConversationSerializer(serializers.ModelSerializer):
             "sort_order",
             "selected_embedding_ids",
             "selected_file_ids",
+            "selected_folder_ids",
+            "selected_read_folder_ids",
             "selected_library_ids",
             "selected_graph_ids",
             "feedback_auto_prompt_count",
@@ -345,6 +362,10 @@ class ConversationSerializer(serializers.ModelSerializer):
         fallback_llm_id = getattr(instance, "_fallback_llm_id", None)
         if fallback_llm_id:
             data["selected_model"] = fallback_llm_id
+        # What the owner lets the AI do is not for a shared chat's readers.
+        if not data.get("is_owner"):
+            for field in ("interaction_mode", "approved_tools", "manual_tools"):
+                data.pop(field, None)
         return data
 
     def get_selected_model_ref(self, obj):
@@ -585,6 +606,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "retrieval_trace",
             "context_trace",
             "deliberation",
+            "next_action",
             "workflow_run_id",
         ]
         # Only the chat writes messages; a request may change its reaction.
