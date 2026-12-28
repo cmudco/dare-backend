@@ -1,5 +1,6 @@
 """Runs one platform-assistant turn through the shared tool loop."""
 
+import asyncio
 import logging
 from typing import Callable, Optional
 
@@ -50,9 +51,37 @@ class AssistantTurnService:
         )
 
     async def complete(
-        self, turn: Turn, user, path: str, emit: Callable
+        self, turn: Turn, user, path: str, emit: Callable, stopped: asyncio.Event
     ) -> AssistantMessage:
-        """Stream the answer to ``emit`` and persist the finished reply."""
+        """Stream the answer to ``emit`` and persist the finished reply.
+
+        ``stopped`` ends the answer only, so the reply is always persisted.
+        """
+        binding = AssistantToolLoopBinding(reply=turn.reply, user=user, emit=emit)
+        answer = asyncio.create_task(self._answer(turn, user, path, binding))
+        stop = asyncio.create_task(_cancel_once(stopped, answer))
+        try:
+            result = await answer
+        except asyncio.CancelledError:
+            result = ToolLoopResult(cancelled=True)
+        except Exception:
+            logger.exception(
+                "[assistant] turn failed", extra={"reply_id": turn.reply.id}
+            )
+            result = ToolLoopResult()
+        finally:
+            stop.cancel()
+        return await sync_to_async(finish_turn)(
+            turn.reply,
+            text=result.text,
+            status=_status(result),
+            token_usage=result.token_usage,
+            tool_calls=binding.store.tool_calls,
+        )
+
+    async def _answer(
+        self, turn: Turn, user, path: str, binding: AssistantToolLoopBinding
+    ) -> ToolLoopResult:
         knowledge = turn.knowledge
         page = resolve_page_context(path)
         tool_slugs = set(await sync_to_async(tools_for)(user))
@@ -84,23 +113,14 @@ class AssistantTurnService:
             generation=GenerationConfig(max_tokens=MAX_OUTPUT_TOKENS),
             dare_tool_slugs=tuple(sorted(tool_slugs)),
         )
-        binding = AssistantToolLoopBinding(reply=turn.reply, user=user, emit=emit)
-        try:
-            result = await self.tool_loop.run(
-                request, binding, retrieval_scope, messages=messages
-            )
-        except Exception:
-            logger.exception(
-                "[assistant] turn failed", extra={"reply_id": turn.reply.id}
-            )
-            result = ToolLoopResult()
-        return await sync_to_async(finish_turn)(
-            turn.reply,
-            text=result.text,
-            status=_status(result),
-            token_usage=result.token_usage,
-            tool_calls=binding.store.tool_calls,
+        return await self.tool_loop.run(
+            request, binding, retrieval_scope, messages=messages
         )
+
+
+async def _cancel_once(stopped: asyncio.Event, answer: asyncio.Task) -> None:
+    await stopped.wait()
+    answer.cancel()
 
 
 def _status(result: ToolLoopResult) -> str:

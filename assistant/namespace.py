@@ -2,7 +2,7 @@
 
 Client → server:
     send_message {threadId, message, path, notificationId?}   ack {ok} or {error}
-    stop_generation {}                       cancels the in-flight answer
+    stop_generation {}                       ends the answer under way
 
 Server → client, all on the ``assistant`` event, discriminated by ``type``:
     assistant_turn_started {question, reply}
@@ -14,7 +14,7 @@ Server → client, all on the ``assistant`` event, discriminated by ``type``:
 
 import asyncio
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 import socketio
 from asgiref.sync import sync_to_async
@@ -31,7 +31,6 @@ from assistant.constants import SOCKET_EVENT, SOCKET_NAMESPACE
 from assistant.services.thread_service import (
     AssistantLimitReached,
     AssistantThreadNotFound,
-    AssistantUnavailable,
 )
 from assistant.services.turn_service import AssistantTurnService
 from conversations.socket_server import sio
@@ -44,10 +43,18 @@ UNAVAILABLE_MESSAGE = "The assistant is unavailable right now. Please try again 
 THREAD_GONE_MESSAGE = "This is no longer there. Ask again in a new chat."
 
 
-def _may_still_ask(user) -> bool:
-    """The account may have been turned off since it connected."""
+def _refusal(user) -> Optional[str]:
+    """Why the user may not ask anything now, if so."""
     accounts = get_user_model().objects.filter(is_active=True, is_deleted=False)
-    return db_reconnect_on_stale(accounts.filter(pk=user.pk).exists)()
+    if not accounts.filter(pk=user.pk).exists():
+        return "Not authenticated"
+    if running_assessment_for(user):
+        return str(ASSESSMENT_LOCKED_MESSAGE)
+    return None
+
+
+def _error(code: str, message: str) -> Dict[str, str]:
+    return {"type": "assistant_error", "code": code, "message": message}
 
 
 class AssistantNamespace(socketio.AsyncNamespace):
@@ -56,6 +63,7 @@ class AssistantNamespace(socketio.AsyncNamespace):
         self.turns = AssistantTurnService()
         self.users: Dict[str, Any] = {}
         self.tasks: Dict[str, asyncio.Task] = {}
+        self.stops: Dict[str, asyncio.Event] = {}
 
     async def on_connect(self, sid: str, environ: dict, auth: Optional[dict] = None):
         token = (auth or {}).get("token")
@@ -69,16 +77,15 @@ class AssistantNamespace(socketio.AsyncNamespace):
 
     async def on_disconnect(self, sid: str, reason: Optional[str] = None):
         self.users.pop(sid, None)
+        self.stops.pop(sid, None)
         task = self.tasks.pop(sid, None)
         if task and not task.done():
             task.cancel()
 
     async def on_send_message(self, sid: str, data: Any) -> dict:
         user = self.users.get(sid)
-        if user is None or not await sync_to_async(_may_still_ask)(user):
+        if user is None:
             return {"error": "Not authenticated"}
-        if await sync_to_async(running_assessment_for)(user):
-            return {"error": str(ASSESSMENT_LOCKED_MESSAGE)}
         if sid in self.tasks and not self.tasks[sid].done():
             return {"error": "The assistant is still answering."}
         serializer = AssistantSendSerializer(
@@ -86,72 +93,51 @@ class AssistantNamespace(socketio.AsyncNamespace):
         )
         if not serializer.is_valid():
             return {"error": "Invalid message", "details": serializer.errors}
-        payload = serializer.validated_data
+        self.stops[sid] = asyncio.Event()
         self.tasks[sid] = asyncio.create_task(
-            self._run_turn(
-                sid,
-                user,
-                payload["thread_id"],
-                payload["message"],
-                payload["path"],
-                payload["notification_id"],
-            )
+            self._run_turn(sid, user, serializer.validated_data, self.stops[sid])
         )
         return {"ok": True}
 
     async def on_stop_generation(self, sid: str, data: Any = None) -> dict:
-        task = self.tasks.get(sid)
-        if task and not task.done():
-            task.cancel()
+        if sid in self.stops:
+            self.stops[sid].set()
         return {"ok": True}
 
     async def _run_turn(
-        self,
-        sid: str,
-        user,
-        thread_id: int,
-        question: str,
-        path: str,
-        notification_id: Optional[int],
+        self, sid: str, user, asked: Dict[str, Any], stopped: asyncio.Event
     ) -> None:
+        """Answer, or say why not: the app waits until it hears one of the two."""
+
         async def emit(payload: Dict[str, Any]) -> None:
             await sio.emit(
                 SOCKET_EVENT, camelize(payload), to=sid, namespace=SOCKET_NAMESPACE
             )
 
         try:
-            turn = await self.turns.begin(
-                user, thread_id, question, path, notification_id
-            )
+            await self._answer(user, asked, stopped, emit)
         except AssistantLimitReached as error:
-            await emit(
-                {
-                    "type": "assistant_error",
-                    "code": "daily_limit",
-                    "message": str(error),
-                }
-            )
-            return
+            await emit(_error("daily_limit", str(error)))
         except AssistantThreadNotFound:
-            await emit(
-                {
-                    "type": "assistant_error",
-                    "code": "not_found",
-                    "message": THREAD_GONE_MESSAGE,
-                }
-            )
-            return
-        except AssistantUnavailable as error:
-            logger.error("[assistant] unavailable: %s", error)
-            await emit(
-                {
-                    "type": "assistant_error",
-                    "code": "unavailable",
-                    "message": UNAVAILABLE_MESSAGE,
-                }
-            )
-            return
+            await emit(_error("not_found", THREAD_GONE_MESSAGE))
+        except Exception:
+            logger.exception("[assistant] a question got no answer")
+            await emit(_error("unavailable", UNAVAILABLE_MESSAGE))
 
+    async def _answer(
+        self, user, asked: Dict[str, Any], stopped: asyncio.Event, emit: Callable
+    ) -> None:
+        refusal = await sync_to_async(db_reconnect_on_stale)(_refusal, user)
+        if refusal is not None:
+            await emit(_error("refused", refusal))
+            return
+        turn = await self.turns.begin(
+            user,
+            asked["thread_id"],
+            asked["message"],
+            asked["path"],
+            asked["notification_id"],
+        )
         await emit(
             {
                 "type": "assistant_turn_started",
@@ -159,7 +145,7 @@ class AssistantNamespace(socketio.AsyncNamespace):
                 "reply": await _serialize(turn.reply),
             }
         )
-        reply = await self.turns.complete(turn, user, path, emit)
+        reply = await self.turns.complete(turn, user, asked["path"], emit, stopped)
         await emit({"type": "assistant_message", "message": await _serialize(reply)})
 
     @sync_to_async

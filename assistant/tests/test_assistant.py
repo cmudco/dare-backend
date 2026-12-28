@@ -1,5 +1,6 @@
 """Platform assistant: threads, tenant isolation, budget, docs scope, turn wiring."""
 
+from asyncio import Event
 from unittest.mock import AsyncMock, patch
 
 from asgiref.sync import async_to_sync
@@ -249,7 +250,9 @@ class TurnServiceTests(AssistantTestCase):
         service = AssistantTurnService()
         service.tool_loop.run = AsyncMock(return_value=result)
         turn = ask(self.user, "How do I share a file?", path)
-        reply = async_to_sync(service.complete)(turn, self.user, path, AsyncMock())
+        reply = async_to_sync(service.complete)(
+            turn, self.user, path, AsyncMock(), Event()
+        )
         return service.tool_loop.run.call_args, reply
 
     def test_turn_is_platform_paid_and_page_aware(self):
@@ -279,7 +282,7 @@ class TurnServiceTests(AssistantTestCase):
         service.tool_loop.run = AsyncMock(return_value=ToolLoopResult(text="Ask it."))
         for question, about in (("What now?", news), ("And then?", None)):
             turn = ask(self.user, question, "/", channel, about)
-            async_to_sync(service.complete)(turn, self.user, "/", AsyncMock())
+            async_to_sync(service.complete)(turn, self.user, "/", AsyncMock(), Event())
 
         system, *said = service.tool_loop.run.call_args.kwargs["messages"]
 
@@ -301,7 +304,7 @@ class TurnServiceTests(AssistantTestCase):
         turn = ask(self.user, "Hello?", "/dashboard")
         with patch("assistant.services.turn_service.logger"):
             reply = async_to_sync(service.complete)(
-                turn, self.user, "/dashboard", AsyncMock()
+                turn, self.user, "/dashboard", AsyncMock(), Event()
             )
         self.assertEqual(reply.status, AssistantMessageStatus.FAILED)
 
