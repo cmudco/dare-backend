@@ -12,6 +12,8 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from files.models import File
+from files.services.file_news import files_move_on
+from notifications.services import announce
 
 
 def deleted_files(user) -> QuerySet:
@@ -21,9 +23,11 @@ def deleted_files(user) -> QuerySet:
 
 
 def move_to_trash(user, file_ids: Iterable[int]) -> int:
-    return File.active_objects.filter(user=user, id__in=file_ids).update(
+    moved = File.active_objects.filter(user=user, id__in=file_ids).update(
         is_deleted=True, updated_at=timezone.now()
     )
+    announce(files_move_on, user.pk)
+    return moved
 
 
 def restore_files(user, file_ids: Iterable[int]) -> int:

@@ -103,5 +103,3 @@ class ToolLoopBinding(Protocol):
     artifact_host: Optional[ArtifactHost]
     """The host object artifact tools persist and emit against; None for a host whose
     turns make nothing."""
-    may_use_account: bool
-    """Set only by a host allowed to work on the user's account."""

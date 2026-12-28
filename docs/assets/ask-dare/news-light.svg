@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 488" width="720" height="488" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" text-anchor="middle">
+<title id="t">How DARE tells people about their work</title>
+<desc id="d">Events in files, graphs, workflows, chats, services and wallets become one piece of news each. Good news shows for a moment; news that needs the user is a card that stays in Today until the step is taken.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M2 1.5 8 5 2 8.5" fill="none" stroke="#8a8a8a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect width="720" height="488" rx="14" fill="#ffffff"/>
+<rect x="24" y="36" width="156" height="60" rx="9" fill="#f1f1f1" stroke="#b3b3b3"/><text x="102.0" y="62" fill="#2c2c2c" font-size="15" font-weight="600">Files and graphs</text><text x="102.0" y="81" fill="#5e5e5e" font-size="12.5">Ready or stopped</text>
+<rect x="196" y="36" width="156" height="60" rx="9" fill="#f1f1f1" stroke="#b3b3b3"/><text x="274.0" y="62" fill="#2c2c2c" font-size="15" font-weight="600">Workflows</text><text x="274.0" y="81" fill="#5e5e5e" font-size="12.5">Done or your turn</text>
+<rect x="368" y="36" width="156" height="60" rx="9" fill="#f1f1f1" stroke="#b3b3b3"/><text x="446.0" y="62" fill="#2c2c2c" font-size="15" font-weight="600">Chats</text><text x="446.0" y="81" fill="#5e5e5e" font-size="12.5">Answered or waiting</text>
+<rect x="540" y="36" width="156" height="60" rx="9" fill="#f1f1f1" stroke="#b3b3b3"/><text x="618.0" y="62" fill="#2c2c2c" font-size="15" font-weight="600">Services, wallet</text><text x="618.0" y="81" fill="#5e5e5e" font-size="12.5">Signed out or low</text>
+<line x1="102" y1="98" x2="240" y2="150" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#a)"/>
+<line x1="274" y1="98" x2="320" y2="150" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#a)"/>
+<line x1="446" y1="98" x2="400" y2="150" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#a)"/>
+<line x1="618" y1="98" x2="480" y2="150" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="200" y="154" width="320" height="60" rx="9" fill="#eeedfe" stroke="#534ab7"/><text x="360.0" y="180" fill="#3c3489" font-size="15" font-weight="600">DARE tells you</text><text x="360.0" y="199" fill="#534ab7" font-size="12.5">Once, wherever you are</text>
+<line x1="290" y1="216" x2="215" y2="268" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#a)"/>
+<line x1="430" y1="216" x2="505" y2="268" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="100" y="272" width="230" height="60" rx="9" fill="#f1f1f1" stroke="#b3b3b3"/><text x="215.0" y="298" fill="#2c2c2c" font-size="15" font-weight="600">It went well</text><text x="215.0" y="317" fill="#5e5e5e" font-size="12.5">A black pill at the top</text>
+<rect x="390" y="272" width="230" height="60" rx="9" fill="#e1f5ee" stroke="#0f6e56"/><text x="505.0" y="298" fill="#085041" font-size="15" font-weight="600">It needs you</text><text x="505.0" y="317" fill="#0f6e56" font-size="12.5">A card with the one step</text>
+<line x1="215" y1="334" x2="215" y2="388" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#a)"/>
+<line x1="505" y1="334" x2="505" y2="388" stroke="#8a8a8a" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="100" y="392" width="520" height="60" rx="9" fill="#ffffff" stroke="#c9c9c9"/><text x="360.0" y="418" fill="#1f1f1f" font-size="15" font-weight="600">Today in Ask DARE</text><text x="360.0" y="437" fill="#5e5e5e" font-size="12.5">What needs you stays here until it is dealt with</text>
+</svg>

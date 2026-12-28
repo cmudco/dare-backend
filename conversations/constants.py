@@ -221,7 +221,9 @@ class ErrorCode:
 
 
 # An answer that ran and failed; a refused send has its own alert in the chat.
-ANSWER_ERROR_CODES = frozenset({ErrorCode.AI_RESPONSE_ERROR, ErrorCode.STREAM_ERROR})
+ANSWER_ERROR_CODES = frozenset(
+    {ErrorCode.AI_RESPONSE_ERROR, ErrorCode.STREAM_ERROR, ErrorCode.FINALIZE_ERROR}
+)
 
 
 class ErrorMessage:

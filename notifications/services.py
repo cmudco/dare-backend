@@ -2,7 +2,7 @@
 
 from functools import reduce, wraps
 from operator import or_
-from typing import Callable
+from typing import Callable, Iterable
 from uuid import uuid4
 
 from django.db import transaction
@@ -43,11 +43,7 @@ def notify(
     only the user can take at ``path``; the news then stays up until they do.
     """
     news = {
-        "title": title[:255],
-        "message": message,
-        "category": category,
-        "action_type": NotificationAction.NAVIGATE if path else NotificationAction.NONE,
-        "action_url": path or None,
+        **_told(title, message, category, path),
         "action_label": action_label,
         "project_id": project_id,
         "progress": progress,
@@ -69,6 +65,27 @@ def notify(
             if not created and not _replace(notification, news):
                 return
         push(notification)
+
+
+def notify_all(
+    user_ids: Iterable[int], *, title: str, message: str, category: str, path: str
+) -> None:
+    """The same news for many people."""
+    news = _told(title, message, category, path)
+    for notification in Notification.objects.bulk_create(
+        Notification(user_id=user_id, **news) for user_id in user_ids
+    ):
+        push(notification)
+
+
+def _told(title: str, message: str, category: str, path: str) -> dict:
+    return {
+        "title": title[:255],
+        "message": message,
+        "category": category,
+        "action_type": NotificationAction.NAVIGATE if path else NotificationAction.NONE,
+        "action_url": path or None,
+    }
 
 
 def notify_problem(
@@ -124,13 +141,13 @@ def settle(user_id: int, *names: str) -> None:
         push(news)
 
 
-def announce(tell: Callable, *args) -> None:
+def announce(tell: Callable, *args, **kwargs) -> None:
     """Tell the user from the middle of other work, which goes on if that fails."""
 
     # Not a partial: Django names the function when it logs what went wrong.
     @wraps(tell)
     def run() -> None:
-        tell(*args)
+        tell(*args, **kwargs)
 
     transaction.on_commit(run, robust=True)
 

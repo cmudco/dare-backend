@@ -326,10 +326,11 @@ The payload is one item of `GET /api/notifications/`. The same `id` arriving aga
 | `title`, `message` | `string` | What to show |
 | `category` | `string` | `success`, `info`, `warning`, `destructive` or `default` |
 | `actionUrl` | `string \| null` | A page of the app, such as `/files`, or a full URL |
+| `actionLabel` | `string` | The step only the user can take there; empty when nothing is asked of them |
 | `progress` | `number \| null` | Percent done while a job is running, otherwise `null` |
 | `effectiveStatus` | `string` | `unread`, or `read` while a job is running |
 
-Send one with `notify()` or `notify_problem()` in `notifications/services.py`, from a request, a worker or an async handler through `sync_to_async`.
+What sends one, and what ends it, is in [Ask DARE](../explanation/ask-dare.md#when-something-happens).
 
 ## /workflow namespace
 

@@ -48,6 +48,7 @@ a client that keeps cookies.
 | LLM Models | `/api/llms/` | Available models and pricing |
 | Billing | `/api/billing/` | Token usage and cost tracking |
 | Notifications | `/api/notifications/` | User notifications |
+| Ask DARE | `/api/assistant/` | Its chats, cards to apply, undo or set aside, and suggestions |
 | MCP | `/mcp/` | Model Context Protocol servers |
 | Memory | `/api/items/` | Context memory management |
 | Sharing | `/api/sharing/` | Conversation and workflow sharing |

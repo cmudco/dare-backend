@@ -173,4 +173,3 @@ class WorkflowToolLoopBinding:
         self.sink = WorkflowStreamSink(emitter, node_id)
         self.gate = WorkflowBillingGate()
         self.policy = policy
-        self.may_use_account = False

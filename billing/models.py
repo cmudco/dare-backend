@@ -24,6 +24,7 @@ from billing.wallet_news import announce_debit, wallet_filled
 from common.models import TimeStampMixin
 from conversations.models import LLM
 from core.fields import EncryptedCharField
+from notifications.services import announce
 from users.constants import AuthSourceChoice
 from users.models import AccessCodeGroup, User
 
@@ -627,14 +628,17 @@ class Transaction(TimeStampMixin):
                 Wallet.objects.filter(pk=wallet.pk).update(
                     balance=F("balance") - self.amount
                 )
-                announce_debit(
-                    self.user_id, wallet.balance, wallet.balance - self.amount
+                announce(
+                    announce_debit,
+                    self.user_id,
+                    wallet.balance,
+                    wallet.balance - self.amount,
                 )
             elif self.type == TransactionTypeChoice.CREDIT:
                 Wallet.objects.filter(pk=wallet.pk).update(
                     balance=F("balance") + self.amount
                 )
-                wallet_filled(self.user_id, wallet.balance + self.amount)
+                announce(wallet_filled, self.user_id, wallet.balance + self.amount)
 
             super().save(*args, **kwargs)
 

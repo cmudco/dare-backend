@@ -2,13 +2,7 @@
 
 from unittest.mock import patch
 
-from assistant.constants import (
-    PROPOSE_CHANGES,
-    RUN_ACTION,
-    ProposalActionType,
-    ProposalStatus,
-)
-from assistant.domain.change_plan import parse_change_plan
+from assistant.constants import PROPOSE_CHANGES, ProposalStatus
 from assistant.models import AssistantProposal
 from assistant.services.account_tools import execute_account_tool
 from assistant.services.thread_service import finish_turn
@@ -19,6 +13,7 @@ from files.constants import FileStatus
 from files.models import File, Folder
 from knowledge_graph.models import KnowledgeGraph
 from mcp.services import dare_actions
+from projects.models import PersonalProject
 from prompts.models import Prompt
 
 PROMPT = {"title": "Lab tutor", "content": "You help with lab reports."}
@@ -31,11 +26,21 @@ class ActionTestCase(AssistantTestCase):
 
     def run_action(self, name, inputs):
         arguments = {"name": name, "inputs": inputs}
-        return execute_account_tool(RUN_ACTION, arguments, self.user)
+        return execute_account_tool("run_action", arguments, self.user)
 
-    def press(self, proposal_id, command="apply"):
+    def press(self, proposal_id, command="apply", **body):
         url = f"/api/assistant/proposals/{proposal_id}/{command}/"
-        return self.client.post(url, {}, format="json").json()
+        return self.client.post(url, body, format="json").json()
+
+    def end_turn(self, *cards):
+        """The reply of a turn in which the model made these cards."""
+        return finish_turn(
+            ask(self.user, "Sort my files").reply,
+            text="Ready.",
+            status="completed",
+            token_usage=None,
+            tool_calls=[{"proposal_id": card["proposal_id"]} for card in cards],
+        )
 
 
 class CardTests(ActionTestCase):
@@ -131,6 +136,9 @@ class CardTests(ActionTestCase):
                 (card["status"], action["run"]["priceUsd"]), ("pending", 0.5)
             )
             self.assertIn("price went up", action["notes"][0])
+            # A tab that still shows the first price has not agreed to the second.
+            stale = self.press(proposal_id, priceUsd=0.10)
+            self.assertEqual(stale["status"], ProposalStatus.PENDING)
             self.assertEqual(self.press(proposal_id)["status"], ProposalStatus.APPLIED)
 
     def test_a_refused_undo_says_why_and_stays_done(self):
@@ -152,7 +160,7 @@ class CardTests(ActionTestCase):
     def test_the_next_question_knows_what_became_of_a_card(self):
         turn = ask(self.user, "Make me a prompt")
         result = self.run_action("create_prompt", PROMPT)
-        call = {"name": RUN_ACTION, "proposal_id": result["proposal_id"]}
+        call = {"name": "run_action", "proposal_id": result["proposal_id"]}
         finish_turn(
             turn.reply,
             text="It is ready.",
@@ -175,24 +183,39 @@ class CardTests(ActionTestCase):
             )
 
         made = [
-            (PROPOSE_CHANGES, plan("Draft")),
-            (RUN_ACTION, self.run_action("create_prompt", PROMPT)),
-            (RUN_ACTION, self.run_action("create_prompt", {**PROMPT, "title": "B"})),
-            (RUN_ACTION, self.run_action("create_prompt", PROMPT)),
-            (PROPOSE_CHANGES, plan("Final")),
+            plan("Draft"),
+            self.run_action("create_prompt", PROMPT),
+            self.run_action("create_prompt", {**PROMPT, "title": "B"}),
+            self.run_action("create_prompt", PROMPT),
+            plan("Final"),
         ]
-        reply = finish_turn(
-            ask(self.user, "Sort my files").reply,
-            text="Ready.",
-            status="completed",
-            token_usage=None,
-            tool_calls=[
-                {"name": name, "proposal_id": card["proposal_id"]}
-                for name, card in made
-            ],
+        shown = self.end_turn(*made).proposals.order_by("pk")
+        self.assertEqual(
+            [card.pk for card in shown], [card["proposal_id"] for card in made[2:]]
         )
-        shown = reply.proposals.order_by("pk").values_list("pk", flat=True)
-        self.assertEqual(list(shown), [card["proposal_id"] for _, card in made[2:]])
+
+    def test_the_same_change_to_two_things_makes_two_cards(self):
+        chats = [
+            Conversation.active_objects.create(user=self.user, title="New Chat")
+            for _ in range(2)
+        ]
+        made = [
+            self.run_action(
+                "change_chat", {"conversation_id": chat.conversation_id, "title": "A"}
+            )
+            for chat in chats
+        ]
+        for chat in chats:
+            inputs = {"object_id": chat.conversation_id, "emails": ["a@example.com"]}
+            made.append(self.run_action("share_chat", inputs))
+        self.assertEqual(self.end_turn(*made).proposals.count(), 4)
+
+    def test_a_card_says_what_is_passed_on(self):
+        project = PersonalProject.objects.create(user=self.user, name="Lab")
+        inputs = {"project_id": project.pk, "is_published": True}
+        made = self.run_action("publish_project", inputs)
+        card = AssistantProposal.objects.get(pk=made["proposal_id"])
+        self.assertIn("files, instructions", card.plan["actions"][0]["notice"])
 
     def test_a_folder_can_be_made_without_files(self):
         plan = {"summary": "F", "actions": [{"type": "add_to_folder", "name": "New"}]}
@@ -202,9 +225,3 @@ class CardTests(ActionTestCase):
         self.assertTrue(folders.exists())
         self.press(result["proposal_id"], "undo")
         self.assertFalse(folders.exists())
-
-    def test_a_plan_of_changes_cannot_smuggle_in_an_action(self):
-        _, errors = parse_change_plan(
-            {"actions": [{"type": ProposalActionType.RUN_ACTION, "name": "x"}]}
-        )
-        self.assertIn("unknown type", errors[0])

@@ -167,6 +167,7 @@ ACTIONS = (
         "replaces the chat's own setup.",
         title="Use the agent “{agent}” in “{conversation_id}”",
         button="Use agent",
+        record=_CHAT,
         words="switch agent conversation setup",
         inputs={"conversation_id": _THE_CHAT, "agent": one(Kind.AGENT)},
         shows=_SHOWN,
@@ -212,9 +213,11 @@ ACTIONS = (
         effect=Effect.SHARES,
         method="POST",
         path=_CHAT + "publish/",
-        does="Publish a chat, so that anyone with its link can read it, or take it "
-        "back to private.",
+        does="Publish a chat, so that everyone on DARE can find, read and copy it, or "
+        "take it back to private.",
         title="Change who can read “{conversation_id}”",
+        notice="Everyone on DARE can find, read and copy a public chat, and ask about "
+        "its files.",
         words="public link share unpublish private conversation",
         inputs={
             "conversation_id": _THE_CHAT,

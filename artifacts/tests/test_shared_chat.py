@@ -14,6 +14,7 @@ from artifacts.services.artifact_service import (
 )
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
+from notifications.models import Notification
 from sharing.services.sharing_service import SharingService
 from users.models import AccessCodeGroup
 
@@ -85,9 +86,16 @@ class SharedChatArtifactTests(TestCase):
         for user in (self.owner, self.reader):
             user.access_code_group = group
             user.save()
-        SharingService.share_with_access_code_group(
-            "conversation", self.chat.conversation_id, self.owner
-        )
+        heard = Notification.objects.filter(user=self.reader)
+        before = heard.count()
+        with self.captureOnCommitCallbacks(execute=True):
+            for _ in range(2):
+                SharingService.share_with_access_code_group(
+                    "conversation", self.chat.conversation_id, self.owner
+                )
+        # The rest of the group hears of it, once.
+        self.assertEqual(heard.count(), before + 1)
+        self.assertFalse(Notification.objects.filter(user=self.owner).exists())
 
     def test_someone_signed_out_sees_a_published_chat_and_no_other(self):
         signed_out = APIClient()

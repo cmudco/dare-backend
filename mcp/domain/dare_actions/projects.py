@@ -13,6 +13,10 @@ _PROJECT = "/api/projects/{project_id}/"
 _PAGE = "/projects/{project_id}"
 _THE_PROJECT = one(Kind.PROJECT, "Id from list_my_projects.")
 _SHOWN = ("id", "name")
+PROJECT_COPIES = (
+    "A copy brings the project's files, instructions and workflows. Your chats and "
+    "memories stay yours."
+)
 
 ACTIONS = (
     Action(
@@ -93,6 +97,7 @@ ACTIONS = (
         path=_PROJECT,
         does="Open a project to everyone on DARE to copy, or take it back to private.",
         title="Change who can copy “{project_id}”",
+        notice=PROJECT_COPIES,
         words="public share unpublish private",
         inputs={
             "project_id": _THE_PROJECT,

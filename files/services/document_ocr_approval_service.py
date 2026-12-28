@@ -12,7 +12,8 @@ from core.services.vision_model_service import (
 )
 from files.constants import DocumentOcrStatus, FileProcessingStage, FileStatus
 from files.models import DocumentOcrRequest, File
-from files.services.file_news import scan_answered
+from files.services.file_news import files_move_on
+from notifications.services import announce
 
 
 class DocumentOcrApprovalError(Exception):
@@ -137,7 +138,7 @@ class DocumentOcrApprovalService:
 
         file.job_id = job.id
         file.save(update_fields=["job_id"])
-        scan_answered(file.user_id)
+        announce(files_move_on, file.user_id)
         return file
 
     @staticmethod

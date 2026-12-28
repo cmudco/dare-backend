@@ -1,8 +1,6 @@
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
-from feature_flags.constants import ENABLE_MCP, ENABLE_RAG, ENABLE_RESEARCH
-
 APP_NAME = "assistant"
 
 SOCKET_NAMESPACE = "/assistant"
@@ -50,30 +48,9 @@ AGENT_REASON_MAX_LENGTH = 300
 # search_my_prompts: best matches returned, and the preview of each prompt.
 PROMPT_SEARCH_RESULTS = 5
 PROMPT_PREVIEW_LENGTH = 300
-# The Max Tokens slider's range (dare-frontend src/config/modelConfig.ts).
-MIN_REPLY_TOKENS = 256
-MAX_REPLY_TOKENS = 65_536
 
 SEARCH_PLATFORM_DOCS = "search_platform_docs"
-GET_ACCOUNT_OVERVIEW = "get_account_overview"
-LIST_MY_FILES = "list_my_files"
-GET_CONVERSATION = "get_conversation"
-GET_PROJECT = "get_project"
-LIST_MY_PROJECTS = "list_my_projects"
-LIST_MY_CONVERSATIONS = "list_my_conversations"
-LIST_MY_MODELS = "list_my_models"
-SEARCH_MY_PROMPTS = "search_my_prompts"
-LIST_MY_GRAPHS = "list_my_graphs"
-LIST_MY_WORKFLOWS = "list_my_workflows"
-LIST_MY_RESEARCH = "list_my_research"
-LIST_MY_CONNECTIONS = "list_my_connections"
-GET_USAGE_BREAKDOWN = "get_usage_breakdown"
-LIST_SUGGESTIONS = "list_suggestions"
 PROPOSE_CHANGES = "propose_changes"
-SEARCH_ACTIONS = "search_actions"
-RUN_ACTION = "run_action"
-START_PAGE_TOUR = "start_page_tour"
-OFFER_NEXT_STEPS = "offer_next_steps"
 
 # Page keys (see domain/page_context.PAGES) the client has a guided tour for.
 TOUR_PAGES = (
@@ -92,34 +69,6 @@ TOUR_PAGES = (
     "group_wallet",
     "settings",
     "help",
-)
-
-# Tools over the requesting user's own data; ToolExecutionService routes them
-# to the assistant executor with the authenticated user. None of them changes
-# anything: propose_changes and run_action record a card, which the user applies.
-# The tour and next step tools only tell the client what to show.
-ACCOUNT_TOOLS = frozenset(
-    {
-        GET_ACCOUNT_OVERVIEW,
-        LIST_MY_FILES,
-        LIST_MY_PROJECTS,
-        LIST_MY_CONVERSATIONS,
-        LIST_MY_MODELS,
-        SEARCH_MY_PROMPTS,
-        GET_CONVERSATION,
-        GET_PROJECT,
-        LIST_MY_GRAPHS,
-        LIST_MY_WORKFLOWS,
-        LIST_MY_RESEARCH,
-        LIST_MY_CONNECTIONS,
-        GET_USAGE_BREAKDOWN,
-        LIST_SUGGESTIONS,
-        PROPOSE_CHANGES,
-        SEARCH_ACTIONS,
-        RUN_ACTION,
-        START_PAGE_TOUR,
-        OFFER_NEXT_STEPS,
-    }
 )
 
 # Suggestions a page may show at once, the important ones first.
@@ -141,13 +90,6 @@ SUGGESTION_REST_DAYS = 30
 MAX_ACCOUNT_SUGGESTIONS = 10
 # Accounts with fewer chats than this are offered each page's tour.
 NEW_ACCOUNT_CHATS = 3
-
-# Tools offered only to users who have the feature turned on.
-FEATURE_FLAG_BY_TOOL = {
-    LIST_MY_GRAPHS: ENABLE_RAG,
-    LIST_MY_RESEARCH: ENABLE_RESEARCH,
-    LIST_MY_CONNECTIONS: ENABLE_MCP,
-}
 
 
 class AssistantRole(models.TextChoices):
@@ -197,7 +139,6 @@ class ProposalActionType(models.TextChoices):
         "Search chats' sources instead of reading them in full"
     )
     CREATE_AGENT = "create_agent", _("Create an agent")
-    SET_MAX_TOKENS = "set_max_tokens", _("Change how long replies in chats can be")
     REPROCESS_FILES = "reprocess_files", _("Read files again")
     RUN_ACTION = "run_action", _("Run an action of the DARE MCP")
 

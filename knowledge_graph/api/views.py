@@ -5,15 +5,13 @@ from uuid import uuid4
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from django_rq import enqueue, get_connection
+from django_rq import enqueue
 from redis.exceptions import RedisError
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-from rq.exceptions import NoSuchJobError
-from rq.job import Job, JobStatus
 
 from conversations.services.source_groups import delete_graph
 from core.services.rag import build_pipeline
@@ -32,6 +30,7 @@ from knowledge_graph.constants import (MAX_RELATION_LABELS, GraphStatus,
                                        LabelSource)
 from knowledge_graph.models import EntityCluster, KnowledgeGraph, RelationLabel
 from knowledge_graph.services.cluster_service import EntityClusterService
+from knowledge_graph.services.graph_jobs import BUSY_STATUSES, job_is_alive
 from knowledge_graph.services.graph_news import graph_moves_on
 from knowledge_graph.services.graph_view_service import (MAX_NAMES_PAGE,
                                                          PAGE_SIZES,
@@ -39,16 +38,11 @@ from knowledge_graph.services.graph_view_service import (MAX_NAMES_PAGE,
 from knowledge_graph.services.relation_service import RelationBuildService
 from knowledge_graph.tasks import (build_graph_relations, check_graph_names,
                                    discover_graph_labels, prepare_graph)
+from notifications.services import announce
 from projects.services.project_service import selected_source_files
 
 logger = logging.getLogger(__name__)
 
-BUSY_STATUSES = (
-    GraphStatus.PREPARING,
-    GraphStatus.DISCOVERING,
-    GraphStatus.BUILDING,
-    GraphStatus.CHECKING_NAMES,
-)
 ASK_TOP_K = 4
 
 
@@ -122,7 +116,7 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
         file_ids = changes.pop("file_ids", None)
         folder_ids = changes.pop("folder_ids", None)
         if file_ids is not None or folder_ids is not None:
-            if graph.status in BUSY_STATUSES and self._job_is_alive(graph):
+            if graph.status in BUSY_STATUSES and job_is_alive(graph):
                 return Response(
                     {
                         "error": "This graph is working. Change its files when it finishes."
@@ -141,7 +135,7 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
 
     def destroy(self, request, pk=None):
         graph = self._graph(pk)
-        graph_moves_on(graph)
+        announce(graph_moves_on, graph.user_id, graph.pk)
         delete_graph(graph)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -206,24 +200,10 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
         )
         return Response({"trace": result.trace.to_payload()})
 
-    @staticmethod
-    def _job_is_alive(graph: KnowledgeGraph) -> bool:
-        """A worker that dies mid-job leaves the status behind; the queue knows better."""
-        try:
-            job = Job.fetch(graph.job_id, connection=get_connection("default"))
-        except NoSuchJobError:
-            return False
-        return job.get_status() in (
-            JobStatus.QUEUED,
-            JobStatus.STARTED,
-            JobStatus.DEFERRED,
-            JobStatus.SCHEDULED,
-        )
-
     def _start(
         self, graph: KnowledgeGraph, next_status: str, job_function, *job_args
     ) -> Response:
-        if graph.status in BUSY_STATUSES and self._job_is_alive(graph):
+        if graph.status in BUSY_STATUSES and job_is_alive(graph):
             return Response(
                 {"error": "This graph is already working."},
                 status=status.HTTP_409_CONFLICT,
@@ -234,11 +214,14 @@ class KnowledgeGraphViewSet(viewsets.ViewSet):
             graph.approved_at = timezone.now()
         graph.job_id = str(uuid4())
         graph.save()
+        # First, so that it does not end what the new job says. A graph that waits for
+        # its price to be approved still does after a name check.
+        if next_status != GraphStatus.CHECKING_NAMES:
+            announce(graph_moves_on, graph.user_id, graph.pk)
         # A worker is quicker than a commit, and must find the graph.
         transaction.on_commit(
             partial(_queue_job, graph.id, graph.job_id, job_function, *job_args)
         )
-        graph_moves_on(graph)
         return Response(GraphViewService.summary(graph))
 
     @action(detail=True, methods=["post"], url_path="discover")

@@ -81,7 +81,6 @@ class AssistantToolLoopBinding:
         self.gate = PlatformPaidGate()
         # Every tool here reads or makes a card that waits for the user.
         self.policy = RunFreely()
-        self.may_use_account = True
         self.correlation = {"message_id": reply.id}
         self.send_callback = emit
         self.user = user

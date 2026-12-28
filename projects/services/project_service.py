@@ -10,11 +10,13 @@ from django.utils import timezone
 
 from conversations.constants import DEFAULT_MAX_INPUT_TOKENS
 from conversations.models import LLM, Conversation
+from conversations.services.reply_news import chat_moves_on
 from core.services.model_ref import model_ref
 from core.services.token_counting import measure_files
 from files.constants import FileStatus
 from files.models import File
 from libraries.models import UserLibraryAccess
+from notifications.services import announce
 from projects.constants import ProjectMemoryScope, ProjectSourceMode
 from projects.models import PersonalProject
 from prompts.services.prompt_service import PromptService, PromptServiceError
@@ -232,6 +234,9 @@ def delete_project(project: PersonalProject, *, delete_conversations: bool) -> i
         chats = Conversation.active_objects.filter(project=project)
         affected = chats.count()
         if delete_conversations:
+            announce(
+                chat_moves_on, project.user_id, *chats.values_list("pk", flat=True)
+            )
             for conversation in chats:
                 conversation.delete()
         SharingService.forget_item("project", project.pk)

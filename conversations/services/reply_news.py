@@ -29,6 +29,16 @@ def _has_title(chat: Conversation) -> bool:
     return bool(chat.title) and chat.title != DEFAULT_CONVERSATION_TITLE
 
 
+def _name(conversation_pk: int) -> str:
+    return f"chat:{conversation_pk}"
+
+
+def chat_moves_on(user_id: int, *conversation_pks: int) -> None:
+    """The user goes on in them or deleted them, so what they last asked or said is
+    over."""
+    settle(user_id, *map(_name, conversation_pks))
+
+
 def _place(chat: Conversation) -> dict:
     return {
         "path": f"/conversation/{chat.conversation_id}",
@@ -47,12 +57,9 @@ def announce_failed_reply(conversation_pk: int) -> None:
             if _has_title(chat)
             else _("Your reply didn't finish")
         ),
+        key=occurrence(_name(chat.pk)),
         **_place(chat),
     )
-
-
-def _next_step(conversation_pk: int) -> str:
-    return f"next-step:{conversation_pk}"
 
 
 def _announce_next_step(chat: Conversation, step: str) -> None:
@@ -66,13 +73,9 @@ def _announce_next_step(chat: Conversation, step: str) -> None:
         message=step,
         category=NotificationCategory.INFO,
         action_label=_("Review it"),
-        key=occurrence(_next_step(chat.pk)),
+        key=occurrence(_name(chat.pk)),
         **_place(chat),
     )
-
-
-def next_step_settled(user_id: int, *conversation_pks: int) -> None:
-    settle(user_id, *map(_next_step, conversation_pks))
 
 
 def announce_finished_reply(message: Message) -> None:

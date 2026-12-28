@@ -23,6 +23,7 @@ from knowledge_graph.models import KnowledgeGraph
 from libraries.models import SharedLibrary
 from mcp.domain.action_search import best_matches
 from mcp.domain.dare_actions import ACTIONS, Action
+from mcp.domain.dare_actions.sharing import SHARED_AS
 from mcp.domain.dare_actions.types import Effect, Input, Kind
 from mcp.services.dare_api import ApiRefused, call_api
 from memory.services.api_service import MemoryNotFound, get_item
@@ -35,12 +36,6 @@ from workflows.models import Workflow
 SEARCH_RESULTS = 8
 # Where the model used last is looked for.
 LATEST_CHATS = 10
-_SHARED_AS = {
-    Kind.CHAT: "conversation",
-    Kind.PROMPT: "prompt",
-    Kind.PROJECT: "project",
-    Kind.WORKFLOW: "workflow",
-}
 # What one answer may add to the model's context.
 ANSWER_MAX_CHARS = 12_000
 ROW_MAX_CHARS = 2_000
@@ -204,12 +199,12 @@ def _check_flip(user, action: Action, arguments: Dict[str, Any]) -> None:
 def _is_seen_by_others(user, action: Action, arguments: Dict[str, Any]) -> bool:
     """Whether what the action changes is published or shared. The one switch
     that is no publishing, a chat's favorite mark, only its owner sees."""
-    if action.effect != Effect.CHANGES or not action.can_undo or action.flips:
+    if action.effect != Effect.CHANGES or action.flips:
         return False
     if _only_asks(action, arguments):
         return False
     for name in action.path_inputs:
-        shared_as = _SHARED_AS.get(action.inputs[name].kind)
+        shared_as = SHARED_AS.get(action.inputs[name].kind)
         if shared_as is None:
             continue
         shares = SharingService.get_recipients(shared_as, str(arguments[name]), user)

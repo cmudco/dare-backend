@@ -241,7 +241,6 @@ class ToolLoopService:
             store=binding.store,
             retrieval_scope=retrieval_scope,
             artifact_host=binding.artifact_host,
-            may_use_account=binding.may_use_account,
             policy=binding.policy,
             offered_tools=frozenset(map(tool_name, prepared.tools or [])),
         )

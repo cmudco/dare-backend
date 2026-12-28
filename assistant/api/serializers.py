@@ -82,12 +82,12 @@ class ProposalActionSerializer(serializers.Serializer):
     description = serializers.CharField(allow_blank=True)
     files = ProposalFileSerializer(many=True)
     conversations = ProposalConversationSerializer(many=True)
-    # Plans recorded before agents could be proposed have no `agent` key.
+    # Plans recorded before these were added lack them.
     agent = ProposalAgentSerializer(allow_null=True, default=None)
-    # Nor do plans from before these two were added.
-    max_tokens = serializers.IntegerField(allow_null=True, default=None)
-    can_undo = serializers.BooleanField(default=True)
     run = ProposalRunSerializer(allow_null=True, default=None)
+    can_undo = serializers.BooleanField(default=True)
+    # What it leads to that its name does not say.
+    notice = serializers.CharField(allow_blank=True, default="")
     status = serializers.ChoiceField(choices=ProposalActionStatus.choices)
     notes = serializers.ListField(child=serializers.CharField())
 
@@ -113,6 +113,11 @@ class ProposalActionIdsSerializer(serializers.Serializer):
         child=serializers.CharField(max_length=512),
         required=False,
         help_text="Apply only: create_agent action id -> the offered model picked.",
+    )
+    price_usd = serializers.FloatField(
+        required=False,
+        allow_null=True,
+        help_text="Apply only: the price the card showed.",
     )
 
 

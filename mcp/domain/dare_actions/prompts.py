@@ -100,6 +100,7 @@ ACTIONS = (
         does="Take one of the user's prompts out of the public prompt library.",
         title="Take “{prompt_id}” out of the library",
         button="Unpublish",
+        record=_PROMPT,
         words="private remove library",
         inputs={"prompt_id": _THE_PROMPT},
         opens=_PAGE,

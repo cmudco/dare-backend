@@ -61,7 +61,7 @@ from conversations.services.message_query_service import (
     message_file_prefetches,
     messages_for_display,
 )
-from conversations.services.reply_news import next_step_settled
+from conversations.services.reply_news import chat_moves_on
 from conversations.services.sharing_service import (
     ConversationSharingService,
     SharingValidationError,
@@ -247,7 +247,7 @@ class ConversationViewSet(
 
     def perform_destroy(self, instance):
         if instance.user_id:
-            announce(next_step_settled, instance.user_id, instance.pk)
+            announce(chat_moves_on, instance.user_id, instance.pk)
         # An assessment chat is its instructor's record: deleting only hides it.
         if instance.assessment_id:
             instance.soft_delete()
@@ -754,7 +754,7 @@ class MessageViewSet(
     def _settle_next_step(self, message):
         """The button goes with its reply, so it no longer waits for the user."""
         if message.next_action:
-            announce(next_step_settled, self.request.user.id, message.conversation_id)
+            announce(chat_moves_on, self.request.user.id, message.conversation_id)
 
     @action(detail=True, methods=["delete"], url_path="next-action")
     def dismiss_next_action(self, request, pk=None):

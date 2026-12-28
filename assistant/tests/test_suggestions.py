@@ -7,7 +7,6 @@ from django.utils import timezone
 
 from assistant.constants import (
     HEAVY_PROMPT_TOKENS,
-    LIST_SUGGESTIONS,
     LONG_CHAT_MESSAGES,
     NEW_ACCOUNT_CHATS,
     REPEATED_SETUP_CHATS,
@@ -66,7 +65,7 @@ class SuggestionTestCase(AssistantTestCase):
 
     def standing_out(self):
         """What Ask DARE finds when it looks through the whole account."""
-        found = execute_account_tool(LIST_SUGGESTIONS, {}, self.user)
+        found = execute_account_tool("list_suggestions", {}, self.user)
         return [item["title"] for item in found["suggestions"]]
 
     def test_what_waits_for_the_user_comes_first(self):
@@ -84,7 +83,7 @@ class SuggestionTestCase(AssistantTestCase):
             message="",
             category=NotificationCategory.SUCCESS,
         )
-        found = execute_account_tool(LIST_SUGGESTIONS, {}, self.user)
+        found = execute_account_tool("list_suggestions", {}, self.user)
         self.assertEqual(
             found["waiting_for_the_user"],
             [
@@ -269,7 +268,7 @@ class SuggestionAnswerTests(SuggestionTestCase):
 
 
 class PrepareSuggestionTests(SuggestionTestCase):
-    def test_augmented_gets_a_card_and_can_undo_it(self):
+    def test_a_prepared_change_is_a_card_that_can_be_undone(self):
         chat, path = self.reading_chat()
         read = chat.selected_file_ids
         response = self.prepare(self.shown(path)[0], path)

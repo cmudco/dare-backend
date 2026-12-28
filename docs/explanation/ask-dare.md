@@ -1,0 +1,136 @@
+# Ask DARE
+
+Ask DARE is the assistant behind the round button in the corner. It does two things: it answers when a
+user asks, and it tells them when something happens to their work. The code is in `assistant/`,
+`mcp/domain/dare_actions/` and `notifications/`.
+
+It never changes anything itself. What it prepares is a card, and nothing happens until the user presses
+the button on it. That holds in every chat: the
+[interaction mode](tool-loop.md#3-interaction-modes) is for the model in a chat, not for Ask DARE.
+
+## When a user asks
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/ask-dare/answers-dark.svg">
+  <img alt="The model goes back and forth between the manual, quick lookups and the DARE MCP. Lookups answer at once; anything else is a card that waits for the user." src="../assets/ask-dare/answers-light.svg" width="620">
+</picture>
+
+A question runs through the same [tool loop](tool-loop.md) as a chat, for at most 6 rounds and 12 tool
+calls. The model gets the question, the page the user is on, the last messages and what became of the
+cards so far, and picks the next step itself. `ASSISTANT_MODEL_IDENTIFIER` names the model; the platform
+pays for it.
+
+| Tools | What they do | Where |
+|---|---|---|
+| `search_platform_docs` | Searches the user guide | The files under **Assistant knowledge sources** in the admin |
+| Quick lookups, such as `list_my_files` | Read the user's own data | `ACCOUNT_TOOLS` in `assistant/services/account_tools.py` |
+| `search_actions`, `run_action` | The DARE MCP: find an action, then run it | `mcp/domain/dare_actions/` |
+| `propose_changes` | A plan of several changes on one card | `assistant/domain/change_plan.py` |
+| `offer_next_steps`, `start_page_tour` | Tell the browser what to show | `ACCOUNT_TOOLS` |
+
+How the model should work is in `assistant/domain/instructions.md`.
+
+### The DARE MCP
+
+An action is one declaration on top of DARE's own REST API: which endpoint, which inputs, what the model
+reads about it and what the card says. `run_action` calls the endpoint inside the process with the user's
+own access token, so permissions, validation and feature flags are the ones the app has.
+
+```python
+Action(
+    name="rename_folder",
+    area=AREA,
+    effect=Effect.CHANGES,
+    method="PATCH",
+    path="/api/folders/{folder_id}/",
+    does="Give a folder another name.",
+    title="Rename the folder “{folder_id}”",
+    button="Rename",
+    inputs={
+        "folder_id": one(Kind.FOLDER, "Id from list_folders."),
+        "name": text("New name.", "New name", max_length=255, required=True),
+    },
+    puts_back=True,
+)
+```
+
+To add one, add a declaration like this; the model finds it by its words. `effect` decides what happens:
+`READS` answers at once, everything else is a card. An id is checked to be the user's own and shown by its
+name. `puts_back`, `flips` or `undone_by` give the card an **Undo**, `price_path` a price, and `notice` a
+line on how far it reaches. `mcp/test_dare_actions.py` runs every action against the real API.
+
+The list is written by hand on purpose. **Left out:** deleting, payments, account settings, keys and other
+credentials, uploads, running workflows and the interaction mode. A test refuses any path that deletes or
+that touches money, the account or keys.
+
+### Plans of changes
+
+`propose_changes` holds what one API call cannot do or cannot undo exactly: folders, tags, projects,
+graphs in chats, reading files again and new agents. Each type is one row in `SHAPES` and a pair of
+functions in `HANDLERS`: one applies the change and writes down exactly what it changed, the other puts
+only that back.
+
+These are also the only deletes: files, chats and projects. They are soft and always have an **Undo**. A
+card stores the id of what it was made for, so a second project of the same name is never touched.
+
+### What strangers wrote
+
+A shared prompt or a file can try to give the model orders. So nothing changes without a press, and the
+card names every change and every thing it touches in DARE's own words. The model writes only the title of
+a plan and what is new: a project's description, and an agent's with the reasons for its models. An answer
+loads no pictures and links only to pages of the app.
+
+## When something happens
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/ask-dare/news-dark.svg">
+  <img alt="Files, workflows, chats and services send one piece of news each. What went well is a short pill, what needs the user is a card, and both are kept in Today." src="../assets/ask-dare/news-light.svg" width="620">
+</picture>
+
+The code that finishes some work calls one function, and every tab the user has open shows it.
+
+| Event | Needs the user? | Ends when | Where |
+|---|---|---|---|
+| Files are read | No | It is read | `files/services/file_news.py` |
+| Files could not be read | **See why** | No such file is left | |
+| A scan needs approval | **Review cost** | No scan waits any more | |
+| A graph is ready | No | It is read | `knowledge_graph/services/graph_news.py` |
+| A graph waits for its price, or stopped | **Review cost**, **See why** | Work on it starts again | |
+| A workflow or batch is finished | No | It is read | `workflows/services/run_news.py` |
+| A workflow or batch stopped | **See why** | Its next run ends | |
+| A workflow waits for a choice | **Choose** | The run moves on | |
+| A reply or something it made is ready, and the chat is not open | No | It is read | `conversations/services/reply_news.py` |
+| A reply failed, or the chat waits for its next step | **See why**, **Review it** | The chat goes on | |
+| A tool needs approval | **Review it** | It is answered, or the reply ends | |
+| A connected service signed the user out or did not answer | **Connect again**, **Check it** | It is connected again or removed | `mcp/services/connection_news.py` |
+| The DARE wallet drops below $1 | **Open wallet** | It is filled | `billing/wallet_news.py` |
+| A group member reached their spending limit | **Raise limit** | It is raised, or they left | `billing/limit_alerts.py` |
+| A model in a workflow or agent is removed or will be | **Choose a model** | No step, or no newer version of the agent, uses it any more | `conversations/services/llm_deletion_service.py` |
+| Someone shared something, or the team answered feedback | No | It is read | `sharing/services/sharing_service.py`, `conversations/admin.py` |
+
+Deleting what the news is about ends it too.
+
+### Sending news
+
+```python
+announce(announce_graph, graph)
+```
+
+- `notify()` tells the user; `notify_problem()` says only what went wrong, because finding out why is Ask
+  DARE's job.
+- `action_label` names the one step that only the user can take. News with a label, or about a problem,
+  waits for them until it is dealt with.
+- `key=occurrence(name)` names the news after its subject, such as `graph:12`. `settle(user_id, name)`
+  ends everything under that name, so the code that moves the subject on need not know what was said.
+- `announce()` sends after the commit, and the work goes on if telling fails.
+
+Work that a restart cut off says so as well: `core/scheduler.py` looks every five minutes for workflow
+runs, graphs and replies whose process is gone, and `core/services/ingestion_reconciliation.py` does it
+for files. A new version of an earlier reply is the exception: the earlier text stays, and nobody is told.
+
+### Suggestions
+
+`assistant/services/suggestion_service.py` looks at the page a user opens and at what they have, for
+example documents that make a chat expensive or files without a folder. The rules are plain queries, no
+model runs. A suggestion ends when it is no longer true; **Not now** rests it for 30 days, and each kind
+can be turned off for good.

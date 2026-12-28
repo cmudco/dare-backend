@@ -1,5 +1,6 @@
-from typing import Tuple
+from typing import Mapping, Tuple
 
+from mcp.domain.dare_actions.projects import PROJECT_COPIES
 from mcp.domain.dare_actions.types import Action, Effect, Input, Kind, choice, one, text
 
 AREA = "Sharing"
@@ -16,17 +17,22 @@ _EMAILS = Input(
     "With",
     required=True,
 )
-_SHAREABLE = (
-    (Kind.CHAT, "conversation"),
-    (Kind.PROMPT, "prompt"),
-    (Kind.PROJECT, "project"),
-    (Kind.WORKFLOW, "workflow"),
-)
-_TYPES = tuple(name for _, name in _SHAREABLE)
+# What can be shared, and what the API calls it.
+SHARED_AS: Mapping[Kind, str] = {
+    Kind.CHAT: "conversation",
+    Kind.PROMPT: "prompt",
+    Kind.PROJECT: "project",
+    Kind.WORKFLOW: "workflow",
+}
+_TYPES = tuple(SHARED_AS.values())
+_ALSO_PASSED_ON = {
+    Kind.CHAT: "They can ask about its files too.",
+    Kind.PROJECT: PROJECT_COPIES,
+}
 
 
 def _share_actions(kind: Kind, content_type: str) -> Tuple[Action, Action]:
-    item = one(kind)
+    item, notice = one(kind), _ALSO_PASSED_ON.get(kind, "")
     return (
         Action(
             name=f"share_{kind.value}",
@@ -38,6 +44,7 @@ def _share_actions(kind: Kind, content_type: str) -> Tuple[Action, Action]:
             "can open it in DARE and make their own copy.",
             title=f"Share the {kind.value} “{{object_id}}”",
             button="Share",
+            notice=notice,
             words="send email colleague student give",
             inputs={"object_id": item, "emails": _EMAILS, "message": _MESSAGE},
             sends={"content_type": content_type},
@@ -51,6 +58,7 @@ def _share_actions(kind: Kind, content_type: str) -> Tuple[Action, Action]:
             does=f"Share one of the user's {kind.value}s with everyone in their group.",
             title=f"Share the {kind.value} “{{object_id}}” with your whole group",
             button="Share",
+            notice=notice,
             words="class course members everyone",
             inputs={"object_id": item, "message": _MESSAGE},
             sends={"content_type": content_type},
@@ -59,7 +67,7 @@ def _share_actions(kind: Kind, content_type: str) -> Tuple[Action, Action]:
 
 
 ACTIONS = (
-    *(action for item in _SHAREABLE for action in _share_actions(*item)),
+    *(action for item in SHARED_AS.items() for action in _share_actions(*item)),
     Action(
         name="list_shared_with_me",
         area=AREA,

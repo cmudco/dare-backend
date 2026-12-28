@@ -18,6 +18,7 @@ from typing import Any, Dict, Optional
 
 import socketio
 from asgiref.sync import sync_to_async
+from django.contrib.auth import get_user_model
 from djangorestframework_camel_case.util import camelize, underscoreize
 
 from assessments.constants import ASSESSMENT_LOCKED_MESSAGE
@@ -41,6 +42,12 @@ logger = logging.getLogger(__name__)
 
 UNAVAILABLE_MESSAGE = "The assistant is unavailable right now. Please try again later."
 THREAD_GONE_MESSAGE = "This is no longer there. Ask again in a new chat."
+
+
+def _may_still_ask(user) -> bool:
+    """The account may have been turned off since it connected."""
+    accounts = get_user_model().objects.filter(is_active=True, is_deleted=False)
+    return db_reconnect_on_stale(accounts.filter(pk=user.pk).exists)()
 
 
 class AssistantNamespace(socketio.AsyncNamespace):
@@ -68,7 +75,7 @@ class AssistantNamespace(socketio.AsyncNamespace):
 
     async def on_send_message(self, sid: str, data: Any) -> dict:
         user = self.users.get(sid)
-        if user is None:
+        if user is None or not await sync_to_async(_may_still_ask)(user):
             return {"error": "Not authenticated"}
         if await sync_to_async(running_assessment_for)(user):
             return {"error": str(ASSESSMENT_LOCKED_MESSAGE)}

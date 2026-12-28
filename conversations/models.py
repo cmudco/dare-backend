@@ -923,10 +923,13 @@ class Conversation(BaseModel):
                 )
 
             if include_messages:
-                # Clone messages
-                original_messages = Message.active_objects.filter(
-                    conversation=self
-                ).order_by("created_at")
+                # A reply still being written has no text yet, and the copy would
+                # never get it.
+                original_messages = (
+                    Message.active_objects.filter(conversation=self)
+                    .exclude(UNANSWERED)
+                    .order_by("created_at")
+                )
 
                 message_mapping = {}
 
@@ -991,6 +994,10 @@ class Conversation(BaseModel):
         indexes = [
             models.Index(fields=["user", "source"], name="conv_user_source_idx"),
         ]
+
+
+# A reply is saved empty when its turn starts and gets its text when the turn ends.
+UNANSWERED = models.Q(sender_type=SenderType.AI_ASSISTANT, message="", files=None)
 
 
 class Message(BaseModel):

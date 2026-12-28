@@ -5,8 +5,9 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from agents.models import Agent
-from agents.services.agent_service import clone_agent, save_new_version
+from agents.services.agent_service import clone_agent, model_missing, save_new_version
 from common.permissions import IsOwner
+from notifications.services import announce, settle
 
 from .serializers import AgentSerializer
 
@@ -48,6 +49,7 @@ class AgentViewSet(viewsets.ModelViewSet):
                 collect_children(child)
 
         collect_children(instance)
+        announce(settle, instance.user_id, model_missing(instance))
         instance.delete()
         for child in children_to_delete:
             child.delete()

@@ -28,24 +28,14 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import (
-    AbstractSet,
-    Any,
-    Awaitable,
-    Callable,
-    Dict,
-    List,
-    Mapping,
-    Optional,
-    Tuple,
-)
+from typing import AbstractSet, Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from asgiref.sync import sync_to_async
 from channels.db import database_sync_to_async
 
 from artifacts.constants import SAVED
-from assistant.constants import ACCOUNT_TOOLS, SEARCH_PLATFORM_DOCS
-from assistant.services.account_tools import execute_account_tool
+from assistant.constants import SEARCH_PLATFORM_DOCS
+from assistant.services.account_tools import ACCOUNT_TOOLS, execute_account_tool
 from conversations.constants import (
     MAX_TOOL_ERROR_CHARS,
     SEARCH_TOOL_RESULTS,
@@ -116,7 +106,6 @@ class ToolExecutionContext:
     offered_tools: AbstractSet[str]
     retrieval_scope: Optional[RetrievalScope] = None
     artifact_host: Optional[ArtifactHost] = None
-    may_use_account: bool = False
     position: int = 0
     after_hosted_tool: bool = False
     earlier_calls: Tuple[str, ...] = ()
@@ -143,22 +132,6 @@ def _search_sessions(ctx: ToolExecutionContext, arguments: Dict) -> Dict:
         until=arguments.get("until"),
         source_project_id=memory_scope_project_id(project_id),
     )
-
-
-async def _uninterrupted(work: Awaitable[ToolCallResult]) -> ToolCallResult:
-    """Let work that has started finish before a Stop takes effect: a change to
-    the user's account commits regardless, and unrecorded it could not be undone."""
-    task = asyncio.ensure_future(work)
-    stopped = None
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError as error:
-            # Stop may be pressed again, or the socket may close, meanwhile.
-            stopped = error
-    if stopped:
-        raise stopped
-    return task.result()
 
 
 class ToolExecutionService:
@@ -211,8 +184,6 @@ class ToolExecutionService:
         reviewed = call.refusal or await ctx.policy.review(call)
         if isinstance(reviewed, ToolRefusal):
             return await self._refuse(call, reviewed, ctx)
-        if call.name in ACCOUNT_TOOLS:
-            return await _uninterrupted(self._run(reviewed, ctx))
         return await self._run(reviewed, ctx)
 
     async def _run(
@@ -404,8 +375,6 @@ class ToolExecutionService:
                 scope=ctx.retrieval_scope,
             )
         elif tool_name in ACCOUNT_TOOLS:
-            if not ctx.may_use_account:
-                return self._unavailable_in_context(tool_name)
             raw_result = await sync_to_async(execute_account_tool)(
                 tool_name, arguments, ctx.user
             )

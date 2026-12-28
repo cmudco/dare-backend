@@ -31,6 +31,7 @@ from assistant.constants import (
     SuggestionLevel,
 )
 from assistant.domain import suggestions as texts
+from assistant.domain.change_plan import PROJECT
 from assistant.domain.page_context import PageContext, resolve_page_context
 from assistant.domain.suggestions import Suggestion
 from assistant.models import (
@@ -39,7 +40,7 @@ from assistant.models import (
     AssistantSuggestionAnswer,
     AssistantThread,
 )
-from assistant.services.proposal_actions import find_project, live_files
+from assistant.services.proposal_actions import live_files, named
 from assistant.services.proposal_service import propose_changes
 from assistant.services.thread_service import today_thread
 from billing.constants import UserWalletPreferenceTypeChoice
@@ -110,7 +111,7 @@ def suggestions_for(user, path: str) -> List[Suggestion]:
     return list(found.values())[:MAX_SUGGESTIONS]
 
 
-def account_suggestions(user) -> Dict[str, Any]:
+def account_suggestions(user, _) -> Dict[str, Any]:
     """The list_suggestions tool: what waits for the user, then everything else
     that stands out in the account."""
     found = _run(ACCOUNT_RULES, user, resolve_page_context("/"))
@@ -317,7 +318,7 @@ def _repeated_setup(scope: Scope) -> Iterator[Suggestion]:
 def _free_project_name(user, name: str) -> str:
     """The name, numbered if a project has it: the change must not join that one."""
     names = chain([name], (f"{name} {number}" for number in count(2)))
-    return next(free for free in names if find_project(user, free) is None)
+    return next(free for free in names if not named(user, PROJECT, free))
 
 
 def _chats_unsorted(scope: Scope) -> Iterator[Optional[Suggestion]]:

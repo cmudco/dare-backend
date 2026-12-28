@@ -69,6 +69,8 @@ class Action:
     # For the card; {input} is replaced by the value, or by the name behind an id.
     title: str = ""
     button: str = "Apply"
+    # For the card too: how far it reaches, when its title does not say.
+    notice: str = ""
     inputs: Mapping[str, Input] = field(default_factory=dict)
     # Inputs of which at least one must be filled.
     needs_one_of: Tuple[str, ...] = ()

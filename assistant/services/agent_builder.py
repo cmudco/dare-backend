@@ -96,7 +96,7 @@ def _price(rate: Optional[Decimal]) -> Optional[str]:
     return None if rate is None else format(rate.normalize(), "f")
 
 
-def list_my_models(user) -> Dict[str, Any]:
+def list_my_models(user, _) -> Dict[str, Any]:
     return {
         "success": True,
         "models": [
@@ -125,11 +125,7 @@ def latest_prompts(user):
 def search_my_prompts(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     """The user's prompts whose title or text share words with the query,
     best match first (a title hit counts double)."""
-    words = {
-        word.lower()
-        for word in str(arguments.get("query") or "").split()
-        if len(word) >= 3
-    }
+    words = {word.lower() for word in arguments["query"].split() if len(word) >= 3}
     if not words:
         return {"success": False, "error": "Give a query of a few keywords."}
     matches = Q()

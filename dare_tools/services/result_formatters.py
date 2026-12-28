@@ -36,18 +36,13 @@ def format_dare_result_for_llm(tool_name: str, result: Dict[str, Any]) -> str:
                 "Try a different query, or tell the user the docs do not cover it."
             )
         return "Documentation passages:\n\n" + "\n\n".join(blocks)
-    elif tool_name == "propose_changes" and result.get("applied"):
-        return (
-            f"All {result.get('actions')} change(s) are done, and a card with an "
-            "Undo for each is shown to the user. Briefly report what changed."
-        )
     elif tool_name == "propose_changes":
         return (
             f"Proposal {result.get('proposal_id')} with {result.get('actions')} "
             "change(s) is now shown to the user as a card. Nothing has changed "
-            "yet: they apply each change or all of them, and can undo any change "
-            "afterwards, deletes included. Briefly describe the plan and ask "
-            "them to review it."
+            "yet: they apply each change or all of them. The card says which ones "
+            "cannot be undone; the others can, deletes included. Briefly describe "
+            "the plan and ask them to review it."
         )
     elif tool_name == "start_page_tour":
         return (

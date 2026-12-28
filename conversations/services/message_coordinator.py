@@ -19,7 +19,6 @@ from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional
 
 from channels.db import database_sync_to_async
-from django.db.models import Exists, OuterRef
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from redis.exceptions import RedisError
@@ -30,7 +29,6 @@ from billing.constants import LITELLM_SPEND_LIMIT_REACHED
 from billing.exceptions import BotModelUnavailable, PaymentRequiredError
 from common.casing import camelize_payload
 from conversations.constants import (
-    ANSWER_ERROR_CODES,
     DEFAULT_AI_SENDER_NAME,
     DEFAULT_CONVERSATION_TITLE,
     SEARCH_TOOL_RESULTS,
@@ -60,6 +58,7 @@ from conversations.services.interaction_policy import (
     hold_manual_tools,
     settle_open_calls,
 )
+from conversations.services.interrupted_replies import close_lost_replies
 from conversations.services.message_helpers import (  # Database helpers; Learning progress helpers; Billing helpers; Finalization helpers; Regeneration helpers
     build_generated_image_data,
     build_transcription_data,
@@ -80,11 +79,11 @@ from conversations.services.next_step import (
     shown_while_streaming,
     take_next_step,
 )
+from conversations.services.reply_errors import clear_error, record_error
 from conversations.services.reply_news import (
-    announce_failed_reply,
     announce_finished_reply,
     approval_settled,
-    next_step_settled,
+    chat_moves_on,
 )
 from conversations.services.source_groups import SOURCE_KEYS, add_group_files
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
@@ -137,10 +136,6 @@ _DISPATCH_ERROR_CODES = {
 # Regenerating an older reply is rare; a reconnect checks only the recent ones.
 RECENT_REPLIES_CHECKED = 20
 ONLY_A_NEXT_STEP = _("The next step is below.")
-INTERRUPTED_REPLY = (
-    "*This answer was interrupted before it finished. "
-    "Your request is saved, so you can regenerate it.*"
-)
 
 
 class MessageCoordinator:
@@ -201,24 +196,8 @@ class MessageCoordinator:
         await self.send(error_payload)
 
     async def _record_error(self, error_code: str, error_message: str) -> None:
-        """Keep why the latest attempt failed: the alert is gone once dismissed."""
-        await self._save_last_error(
-            {
-                "code": error_code,
-                "message": error_message,
-                "at": timezone.now().isoformat(),
-            }
-        )
-        if error_code in ANSWER_ERROR_CODES:
-            await database_sync_to_async(announce)(
-                announce_failed_reply, self.conversation.pk
-            )
-
-    @database_sync_to_async
-    def _save_last_error(self, last_error: Optional[Dict[str, str]]) -> None:
-        # A queryset update: concurrent tasks hold other copies of this row.
-        Conversation._base_manager.filter(pk=self.conversation.pk).update(
-            last_error=last_error
+        await database_sync_to_async(record_error)(
+            self.conversation.pk, error_code, error_message
         )
 
     async def _save_attached_images(self, images: List[Dict]) -> List[int]:
@@ -761,10 +740,10 @@ class MessageCoordinator:
 
     async def _run_generation(self, message_obj: Message, **kwargs) -> None:
         """Run ``stream_ai_response`` as an owned task so it can be cancelled."""
-        await self._save_last_error(None)
+        await database_sync_to_async(clear_error)(self.conversation.pk)
         if self.user:
             await database_sync_to_async(announce)(
-                next_step_settled, self.user.id, self.conversation.pk
+                chat_moves_on, self.user.id, self.conversation.pk
             )
         task = asyncio.create_task(
             self.stream_ai_response(message_obj=message_obj, **kwargs)
@@ -875,9 +854,7 @@ class MessageCoordinator:
         """Stop a running reply here or on another worker; None means the newest."""
         if message_id is None:
             replies = await self._recent_ai_replies()
-            live = await generation_registry.live_ids(
-                self.conversation.id, [reply.id for reply in replies]
-            )
+            live = await generation_registry.live_ids(self.conversation.id, replies)
             if not live:
                 return False
             message_id = max(live)
@@ -906,29 +883,26 @@ class MessageCoordinator:
         """Close what replies without a running turn left open; returns the live
         ones."""
         replies = await self._recent_ai_replies()
-        live = await generation_registry.live_ids(
-            self.conversation.id, [reply.id for reply in replies]
-        )
-        ended = [reply for reply in replies if reply.id not in live]
-        await self._settle_open_calls([reply.id for reply in ended])
-        for reply in ended:
-            if generation_registry.is_interrupted(reply.message, reply.has_files):
-                await self._mark_interrupted(reply)
+        live = await generation_registry.live_ids(self.conversation.id, replies)
+        ended = [message_id for message_id in replies if message_id not in live]
+        await self._settle_open_calls(ended)
+        for reply in await database_sync_to_async(close_lost_replies)(ended):
+            await self.send(
+                await WebSocketResponseService.format_message(
+                    message=reply, is_sender=False, streaming=False
+                )
+            )
         return sorted(live)
 
     @database_sync_to_async
-    def _recent_ai_replies(self) -> List[Message]:
+    def _recent_ai_replies(self) -> List[int]:
         return list(
             Message.active_objects.filter(
                 conversation=self.conversation,
                 sender_type=SenderType.AI_ASSISTANT,
             )
-            .annotate(
-                has_files=Exists(
-                    Message.files.through.objects.filter(message_id=OuterRef("pk"))
-                )
-            )
-            .order_by("-id")[:RECENT_REPLIES_CHECKED]
+            .order_by("-id")
+            .values_list("id", flat=True)[:RECENT_REPLIES_CHECKED]
         )
 
     async def _settle_open_calls(self, message_ids: List[int]) -> None:
@@ -948,21 +922,6 @@ class MessageCoordinator:
             await database_sync_to_async(announce)(
                 approval_settled, self.user.id, message_ids
             )
-
-    async def _mark_interrupted(self, reply: Message) -> None:
-        updated = await database_sync_to_async(
-            Message._base_manager.filter(pk=reply.pk, message="").update
-        )(message=INTERRUPTED_REPLY)
-        if not updated:
-            return
-        reply.message = INTERRUPTED_REPLY
-        await self._record_error(ErrorCode.STREAM_ERROR, ErrorMessage.INTERRUPTED)
-        logger.info("[journey] mid=%s marked interrupted", reply.id)
-        await self.send(
-            await WebSocketResponseService.format_message(
-                message=reply, is_sender=False, streaming=False
-            )
-        )
 
     async def stream_ai_response(
         self,
@@ -1149,14 +1108,14 @@ class MessageCoordinator:
                     message_obj.next_action = next_action(
                         next_step, result.rounds_capped
                     )
-                await self._finalize_message(
+                saved = await self._finalize_message(
                     message_obj=message_obj,
                     ai_response=result.text,
                     token_usage=token_usage,
                     regenerate=regenerate,
                 )
 
-                if not result.provider_failure:
+                if saved and not result.provider_failure:
                     await database_sync_to_async(announce)(
                         announce_finished_reply, message_obj
                     )
@@ -1199,29 +1158,7 @@ class MessageCoordinator:
                     regenerate=regenerate,
                 )
             else:
-                # Some provider streams can close cleanly without yielding a
-                # token or an exception. Treat that as a completed failure,
-                # otherwise the original empty placeholder remains forever.
-                logger.error(
-                    "[MessageCoordinator] Provider stream ended without text "
-                    "or tool calls; finalizing with retry guidance.",
-                    extra={
-                        "stream_failure": "empty_response",
-                        "message_id": message_obj.id,
-                    },
-                )
-                await self._record_error(
-                    ErrorCode.AI_RESPONSE_ERROR, ErrorMessage.EMPTY_RESPONSE
-                )
-                await self._finalize_message(
-                    message_obj=message_obj,
-                    ai_response=(
-                        "I couldn’t generate a response for that request. "
-                        "Your request is saved—please retry it."
-                    ),
-                    token_usage=token_usage,
-                    regenerate=regenerate,
-                )
+                await self._finalize_empty_turn(message_obj, token_usage, regenerate)
 
         except BotFilesUnavailable as error:
             logger.error("Message %s not answered: %s", message_obj.id, error)
@@ -1265,83 +1202,102 @@ class MessageCoordinator:
         regenerate: bool,
     ):
         """Single-pass streaming for image generation / audio transcription."""
-        try:
-            bot_message_id = message_obj.id
-            ai_response_accumulator = ""
-            token_usage = None
-            generated_image_data = None
-            generated_transcription_data = None
+        bot_message_id = message_obj.id
+        ai_response_accumulator = ""
+        token_usage = None
+        generated_image_data = None
+        generated_transcription_data = None
 
-            async for chunk, usage in self.llm_service.query(request):
-                if usage:
-                    token_usage = usage
+        async for chunk, usage in self.llm_service.query(request):
+            if usage:
+                token_usage = usage
 
-                    # Handle generated image
-                    if usage.get("image_bytes"):
-                        generated_image_data = await self._handle_generated_image(
-                            usage, message_data, message_obj
-                        )
-
-                    # Handle audio transcription (final result)
-                    if usage.get("transcription_result"):
-                        generated_transcription_data = build_transcription_data(usage)
-
-                    # Check billing during streaming (only for authenticated users)
-                    if self.user:
-                        can_continue, error_response = (
-                            await self.billing_service.check_streaming_credit_usage(
-                                self.user, llm, token_usage
-                            )
-                        )
-                        if not can_continue:
-                            await self._handle_insufficient_balance(
-                                message_obj,
-                                ai_response_accumulator,
-                                token_usage,
-                                error_response,
-                            )
-                            return
-
-                # Send chunk to client
-                # Keep whitespace-only chunks: providers (e.g. Responses API)
-                # stream newlines as standalone deltas; dropping them destroys
-                # markdown structure.
-                if chunk:
-                    ai_response_accumulator += chunk
-                    payload = WebSocketResponseService.format_streaming_chunk(
-                        message_id=bot_message_id,
-                        chunk=ai_response_accumulator,
-                        is_complete=False,
-                        metadata={
-                            "senderName": DEFAULT_AI_SENDER_NAME,
-                            "senderType": SenderType.AI_ASSISTANT,
-                            "streaming": True,
-                            "regenerate": regenerate,
-                            "createdAt": message_obj.created_at.isoformat(),
-                        },
+                # Handle generated image
+                if usage.get("image_bytes"):
+                    generated_image_data = await self._handle_generated_image(
+                        usage, message_data, message_obj
                     )
-                    await self.send(payload)
 
-            # Ensure we always finalize the message
-            if ai_response_accumulator.strip():
-                # Save memory context if present (before finalization)
-                await self._save_memory_context(message_obj, token_usage)
+                # Handle audio transcription (final result)
+                if usage.get("transcription_result"):
+                    generated_transcription_data = build_transcription_data(usage)
 
-                await self._finalize_message(
-                    message_obj=message_obj,
-                    ai_response=ai_response_accumulator,
-                    token_usage=token_usage,
-                    regenerate=regenerate,
-                    generated_image_data=generated_image_data,
-                    generated_transcription_data=generated_transcription_data,
+                # Check billing during streaming (only for authenticated users)
+                if self.user:
+                    can_continue, error_response = (
+                        await self.billing_service.check_streaming_credit_usage(
+                            self.user, llm, token_usage
+                        )
+                    )
+                    if not can_continue:
+                        await self._handle_insufficient_balance(
+                            message_obj,
+                            ai_response_accumulator,
+                            token_usage,
+                            error_response,
+                        )
+                        return
+
+            # Send chunk to client
+            # Keep whitespace-only chunks: providers (e.g. Responses API)
+            # stream newlines as standalone deltas; dropping them destroys
+            # markdown structure.
+            if chunk:
+                ai_response_accumulator += chunk
+                payload = WebSocketResponseService.format_streaming_chunk(
+                    message_id=bot_message_id,
+                    chunk=ai_response_accumulator,
+                    is_complete=False,
+                    metadata={
+                        "senderName": DEFAULT_AI_SENDER_NAME,
+                        "senderType": SenderType.AI_ASSISTANT,
+                        "streaming": True,
+                        "regenerate": regenerate,
+                        "createdAt": message_obj.created_at.isoformat(),
+                    },
                 )
-                await database_sync_to_async(announce)(
-                    announce_finished_reply, message_obj
-                )
+                await self.send(payload)
 
-        except Exception as e:
-            logger.exception(f"Error streaming media response: {str(e)}")
-            await self.send_error(ErrorCode.STREAM_ERROR, ErrorMessage.STREAM_ERROR)
+        if not ai_response_accumulator.strip():
+            await self._finalize_empty_turn(message_obj, token_usage, regenerate)
+            return
+
+        # Save memory context if present (before finalization)
+        await self._save_memory_context(message_obj, token_usage)
+        if await self._finalize_message(
+            message_obj=message_obj,
+            ai_response=ai_response_accumulator,
+            token_usage=token_usage,
+            regenerate=regenerate,
+            generated_image_data=generated_image_data,
+            generated_transcription_data=generated_transcription_data,
+        ):
+            await database_sync_to_async(announce)(announce_finished_reply, message_obj)
+
+    async def _finalize_empty_turn(
+        self, message_obj: Message, token_usage: Optional[Dict], regenerate: bool
+    ) -> None:
+        """Some provider streams close cleanly without a token or an exception.
+
+        That is a completed failure: otherwise the empty placeholder remains.
+        """
+        logger.error(
+            "[MessageCoordinator] Provider stream ended without text "
+            "or tool calls; finalizing with retry guidance.",
+            extra={"stream_failure": "empty_response", "message_id": message_obj.id},
+        )
+        await self._record_error(
+            ErrorCode.AI_RESPONSE_ERROR, ErrorMessage.EMPTY_RESPONSE
+        )
+        await self._finalize_message(
+            message_obj=message_obj,
+            ai_response=(
+                "I couldn’t generate a response for that request. "
+                "Your request is saved—please retry it."
+            ),
+            token_usage=token_usage,
+            regenerate=regenerate,
+        )
 
     async def _finalize_timed_out_turn(
         self, message_obj: Message, result: ToolLoopResult, regenerate: bool
@@ -1446,8 +1402,8 @@ class MessageCoordinator:
         regenerate: bool = False,
         generated_image_data: Optional[Dict] = None,
         generated_transcription_data: Optional[Dict] = None,
-    ):
-        """Finalize AI message with billing or budget update."""
+    ) -> bool:
+        """Finalize AI message with billing or budget update; whether it is saved."""
         return await finalize_message(
             message_obj=message_obj,
             ai_response=ai_response,

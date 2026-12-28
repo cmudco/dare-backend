@@ -40,6 +40,7 @@ billing, and research mode.
 - [Document ingestion](explanation/document-ingestion.md): how an upload becomes a verified
   search index.
 - [Tool loop](explanation/tool-loop.md): multi-round tool calling across providers.
+- [Ask DARE](explanation/ask-dare.md): how it answers, what it may do, and what makes it speak up.
 - [Advanced RAG](explanation/advanced-rag.md): the retrieval pipeline and its measurements.
 - [Shared libraries](explanation/shared-libraries.md): importing an external vector corpus.
 - [Quillmark integration](explanation/quillmark.md): how document generation plugs into chat.

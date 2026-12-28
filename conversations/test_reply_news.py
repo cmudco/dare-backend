@@ -13,15 +13,17 @@ from conversations.models import Conversation, Message
 from conversations.services.next_step import next_action
 from conversations.services.reply_news import (
     announce_approval_needed,
+    announce_failed_reply,
     announce_finished_reply,
     approval_settled,
-    next_step_settled,
+    chat_moves_on,
 )
 from core.services.tool_loop.policy import ProposedCall
 from notifications.constants import NotificationStatus
 from notifications.models import Notification
 from notifications.services import waiting_for
 from projects.models import PersonalProject
+from projects.services.project_service import delete_project
 
 
 class AwayFromTheChatTests(TestCase):
@@ -103,8 +105,23 @@ class AwayFromTheChatTests(TestCase):
         self.assertEqual(news.message, "Look up the shuttle times")
         self.assertEqual(list(waiting_for(self.user)), [news])
 
-        next_step_settled(self.user.pk, self.chat.pk)
+        chat_moves_on(self.user.pk, self.chat.pk)
         self.assertFalse(waiting_for(self.user).exists())
+
+    def test_a_failed_reply_stops_asking_once_the_chat_goes_on_or_is_deleted(self):
+        other = Conversation.active_objects.create(user=self.user, title="Acadia")
+        announce_failed_reply(other.pk)
+        announce_failed_reply(self.chat.pk)
+        chat_moves_on(self.user.pk, self.chat.pk)
+        [left] = Notification.objects.filter(status=NotificationStatus.UNREAD)
+        self.assertIn("Acadia", left.title)
+
+        project = PersonalProject.objects.create(user=self.user, name="Maine")
+        Conversation.active_objects.filter(pk=other.pk).update(project=project)
+        with self.captureOnCommitCallbacks(execute=True):
+            delete_project(project, delete_conversations=True)
+        left.refresh_from_db()
+        self.assertEqual(left.status, NotificationStatus.READ)
 
     def test_a_next_step_goes_with_its_reply_or_its_chat(self):
         client = APIClient()

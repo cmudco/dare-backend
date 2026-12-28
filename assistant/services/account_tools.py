@@ -4,6 +4,7 @@ Every query is scoped to the authenticated user passed in by the tool loop;
 ids in the model's arguments only select among that user's own records.
 """
 
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, FrozenSet, Optional
 
 from django.db.models import Count
@@ -12,35 +13,11 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
 from assistant.constants import (
-    ACCOUNT_TOOLS,
-    FEATURE_FLAG_BY_TOOL,
     FILE_START_CHARS,
-    GET_ACCOUNT_OVERVIEW,
-    GET_CONVERSATION,
-    GET_PROJECT,
-    GET_USAGE_BREAKDOWN,
     LIST_CONVERSATIONS_DEFAULT_LIMIT,
-    LIST_CONVERSATIONS_MAX_LIMIT,
     LIST_FILES_DEFAULT_LIMIT,
-    LIST_FILES_MAX_LIMIT,
-    LIST_MY_CONNECTIONS,
-    LIST_MY_CONVERSATIONS,
-    LIST_MY_FILES,
-    LIST_MY_GRAPHS,
-    LIST_MY_MODELS,
-    LIST_MY_PROJECTS,
-    LIST_MY_RESEARCH,
-    LIST_MY_WORKFLOWS,
-    LIST_SUGGESTIONS,
-    OFFER_NEXT_STEPS,
-    PROPOSE_CHANGES,
-    RUN_ACTION,
-    SEARCH_ACTIONS,
-    SEARCH_MY_PROMPTS,
-    START_PAGE_TOUR,
-    TOUR_PAGES,
 )
-from assistant.domain.tool_schemas import offer_next_steps_schema
+from assistant.domain import tool_schemas as schemas
 from assistant.services.agent_builder import list_my_models, search_my_prompts
 from assistant.services.feature_tools import (
     get_usage_breakdown,
@@ -62,6 +39,7 @@ from conversations.constants import (
 )
 from conversations.models import Conversation, Message, MessageToolCall
 from conversations.services.interaction_policy import rules_for
+from feature_flags.constants import ENABLE_MCP, ENABLE_RAG, ENABLE_RESEARCH
 from feature_flags.services import resolve_flags_for_user
 from files.constants import FileStatus
 from files.models import File
@@ -79,53 +57,59 @@ _FILE_STATUS_BY_NAME = {
 }
 
 
+@dataclass(frozen=True)
+class AccountTool:
+    schema: Dict[str, Any]
+    run: Callable[[Any, Dict[str, Any]], Dict[str, Any]]
+    # Offered only to users who have this feature turned on.
+    flag: str = ""
+
+    @property
+    def name(self) -> str:
+        return self.schema["function"]["name"]
+
+
 def tools_for(user) -> FrozenSet[str]:
     """The account tools this user may be offered: none for a feature that is off
     for them."""
     flags = resolve_flags_for_user(user)
-    return ACCOUNT_TOOLS - {
-        tool for tool, flag in FEATURE_FLAG_BY_TOOL.items() if not flags.get(flag)
-    }
+    return frozenset(
+        name
+        for name, tool in ACCOUNT_TOOLS.items()
+        if not tool.flag or flags.get(tool.flag)
+    )
 
 
-def execute_account_tool(
-    tool_name: str,
-    arguments: Dict[str, Any],
-    user,
-) -> Dict[str, Any]:
-    if tool_name in _READERS:
-        return _READERS[tool_name](user, arguments)
-    if tool_name == PROPOSE_CHANGES:
-        return propose_changes(user, arguments)
-    if tool_name == SEARCH_ACTIONS:
-        found = search_actions(user, str(arguments.get("query") or ""))
-        return {"success": True, **found}
-    if tool_name == RUN_ACTION:
-        return run_action(user, arguments)
-    if tool_name == START_PAGE_TOUR:
-        return _start_page_tour(arguments)
-    if tool_name == OFFER_NEXT_STEPS:
-        return _offer_next_steps(arguments)
-    return {"success": False, "error": f"Unknown assistant tool: {tool_name}"}
-
-
-def _start_page_tour(arguments: Dict[str, Any]) -> Dict[str, Any]:
-    page = arguments.get("page")
-    if page not in TOUR_PAGES:
-        return {"success": False, "error": f"No tour exists for page '{page}'."}
-    return {"success": True, "page": page}
-
-
-def _offer_next_steps(arguments: Dict[str, Any]) -> Dict[str, Any]:
-    """The app shows them as they are, so they must be what it can show."""
-    schema = offer_next_steps_schema()["function"]["parameters"]
-    problem = best_match(Draft202012Validator(schema).iter_errors(arguments))
+def execute_account_tool(name: str, arguments: Dict[str, Any], user) -> Dict[str, Any]:
+    tool, given = ACCOUNT_TOOLS[name], _without_blanks(arguments)
+    parameters = Draft202012Validator(tool.schema["function"]["parameters"])
+    problem = best_match(parameters.iter_errors(given))
     if problem:
-        return {"success": False, "error": problem.message}
+        where = ".".join(map(str, problem.absolute_path))
+        return {"success": False, "error": f"{where} {problem.message}".strip()}
+    return tool.run(user, given)
+
+
+def _without_blanks(value: Any) -> Any:
+    """Models may write null or {} for what they leave out."""
+    if isinstance(value, dict):
+        cleaned = {key: _without_blanks(item) for key, item in value.items()}
+        return {key: item for key, item in cleaned.items() if item not in (None, {})}
+    if isinstance(value, list):
+        return [_without_blanks(item) for item in value]
+    return value
+
+
+def _show(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """The app reads the call itself: a tour to start, next steps to offer."""
     return {"success": True}
 
 
-def _account_overview(user) -> Dict[str, Any]:
+def _search_actions(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    return {"success": True, **search_actions(user, arguments["query"])}
+
+
+def _account_overview(user, _) -> Dict[str, Any]:
     wallet = Wallet.objects.filter(user=user).first()
     preference = UserWalletPreference.objects.filter(user=user).first()
     active_wallet = (
@@ -143,21 +127,14 @@ def _account_overview(user) -> Dict[str, Any]:
 
 def _list_files(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     files = File.active_objects.filter(user=user, is_media=False)
-    status = arguments.get("status") or "all"
+    status = arguments.get("status", "all")
     if status != "all":
-        if status not in _FILE_STATUS_BY_NAME:
-            return {"success": False, "error": f"Unknown status '{status}'."}
         files = files.filter(status=_FILE_STATUS_BY_NAME[status])
-    name_contains = (arguments.get("name_contains") or "").strip()
+    name_contains = arguments.get("name_contains", "").strip()
     if name_contains:
         files = files.filter(name__icontains=name_contains)
     total = files.count()
-    try:
-        limit = int(arguments.get("limit") or LIST_FILES_DEFAULT_LIMIT)
-    except (TypeError, ValueError):
-        limit = LIST_FILES_DEFAULT_LIMIT
-    limit = max(1, min(limit, LIST_FILES_MAX_LIMIT))
-    with_start = arguments.get("with_start") is True
+    limit = arguments.get("limit", LIST_FILES_DEFAULT_LIMIT)
     rows = (
         files.defer("extracted_text", "document_model")
         .annotate(start=Left("extracted_text", FILE_START_CHARS))
@@ -177,14 +154,14 @@ def _list_files(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "tags": [tag.label for tag in file.tags.all()],
                 "folders": [folder.name for folder in file.folders.all()],
                 "uploaded_at": file.created_at.date().isoformat(),
-                **({"starts_with": file.start} if with_start else {}),
+                **({"starts_with": file.start} if arguments.get("with_start") else {}),
             }
             for file in rows
         ],
     }
 
 
-def _list_projects(user) -> Dict[str, Any]:
+def _list_projects(user, _) -> Dict[str, Any]:
     projects = owned_projects(user).annotate(
         file_count=Count("files", distinct=True),
         folder_count=Count("folders", distinct=True),
@@ -209,22 +186,18 @@ def _list_conversations(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     chats = Conversation.active_objects.filter(
         user=user, source=ConversationSource.DARE
     )
-    project = str(arguments.get("project") or "").strip().lower()
+    project = arguments.get("project", "").strip().lower()
     if project == "none":
         chats = chats.filter(project=None)
     elif project:
         if not project.isdigit():
             return {"success": False, "error": "project must be 'none' or an id."}
         chats = chats.filter(project_id=int(project))
-    title_contains = (arguments.get("title_contains") or "").strip()
+    title_contains = arguments.get("title_contains", "").strip()
     if title_contains:
         chats = chats.filter(title__icontains=title_contains)
     total = chats.count()
-    try:
-        limit = int(arguments.get("limit") or LIST_CONVERSATIONS_DEFAULT_LIMIT)
-    except (TypeError, ValueError):
-        limit = LIST_CONVERSATIONS_DEFAULT_LIMIT
-    limit = max(1, min(limit, LIST_CONVERSATIONS_MAX_LIMIT))
+    limit = arguments.get("limit", LIST_CONVERSATIONS_DEFAULT_LIMIT)
     rows = chats.select_related("project").order_by("-updated_at")[:limit]
     return {
         "success": True,
@@ -244,7 +217,7 @@ def _list_conversations(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
 def _conversation(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     conversation = (
         Conversation.active_objects.filter(
-            user=user, conversation_id=str(arguments.get("conversation_id", ""))
+            user=user, conversation_id=arguments["conversation_id"]
         )
         .select_related("selected_model", "prompt", "project")
         .prefetch_related("selected_mcp_servers")
@@ -341,11 +314,7 @@ def _line_up(reply: Optional[Message]) -> Optional[Dict[str, Any]]:
 
 
 def _project(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
-    try:
-        project_id = int(arguments.get("project_id"))
-    except (TypeError, ValueError):
-        return {"success": False, "error": "project_id must be an integer."}
-    project = owned_projects(user).filter(pk=project_id).first()
+    project = owned_projects(user).filter(pk=arguments["project_id"]).first()
     if project is None:
         return {"success": False, "error": "Project not found."}
     return {
@@ -364,19 +333,28 @@ def _project(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-_READERS: Dict[str, Callable[[Any, Dict[str, Any]], Dict[str, Any]]] = {
-    GET_ACCOUNT_OVERVIEW: lambda user, _: _account_overview(user),
-    LIST_MY_FILES: _list_files,
-    GET_CONVERSATION: _conversation,
-    GET_PROJECT: _project,
-    LIST_MY_PROJECTS: lambda user, _: _list_projects(user),
-    LIST_MY_CONVERSATIONS: _list_conversations,
-    LIST_MY_MODELS: lambda user, _: list_my_models(user),
-    SEARCH_MY_PROMPTS: search_my_prompts,
-    LIST_MY_GRAPHS: lambda user, _: list_my_graphs(user),
-    LIST_MY_WORKFLOWS: lambda user, _: list_my_workflows(user),
-    LIST_MY_RESEARCH: lambda user, _: list_my_research(user),
-    LIST_MY_CONNECTIONS: lambda user, _: list_my_connections(user),
-    GET_USAGE_BREAKDOWN: get_usage_breakdown,
-    LIST_SUGGESTIONS: lambda user, _: account_suggestions(user),
+ACCOUNT_TOOLS: Dict[str, AccountTool] = {
+    tool.name: tool
+    for tool in (
+        AccountTool(schemas.GET_ACCOUNT_OVERVIEW_TOOL, _account_overview),
+        AccountTool(schemas.LIST_MY_FILES_TOOL, _list_files),
+        AccountTool(schemas.GET_CONVERSATION_TOOL, _conversation),
+        AccountTool(schemas.GET_PROJECT_TOOL, _project),
+        AccountTool(schemas.LIST_MY_PROJECTS_TOOL, _list_projects),
+        AccountTool(schemas.LIST_MY_CONVERSATIONS_TOOL, _list_conversations),
+        AccountTool(schemas.LIST_MY_MODELS_TOOL, list_my_models),
+        AccountTool(schemas.SEARCH_MY_PROMPTS_TOOL, search_my_prompts),
+        AccountTool(schemas.LIST_MY_GRAPHS_TOOL, list_my_graphs, ENABLE_RAG),
+        AccountTool(schemas.LIST_MY_WORKFLOWS_TOOL, list_my_workflows),
+        AccountTool(schemas.LIST_MY_RESEARCH_TOOL, list_my_research, ENABLE_RESEARCH),
+        AccountTool(schemas.LIST_MY_CONNECTIONS_TOOL, list_my_connections, ENABLE_MCP),
+        AccountTool(schemas.GET_USAGE_BREAKDOWN_TOOL, get_usage_breakdown),
+        AccountTool(schemas.LIST_SUGGESTIONS_TOOL, account_suggestions),
+        # These two make a card that waits for the user.
+        AccountTool(schemas.PROPOSE_CHANGES_TOOL, propose_changes),
+        AccountTool(schemas.RUN_ACTION_TOOL, run_action),
+        AccountTool(schemas.SEARCH_ACTIONS_TOOL, _search_actions),
+        AccountTool(schemas.START_PAGE_TOUR_TOOL, _show),
+        AccountTool(schemas.OFFER_NEXT_STEPS_TOOL, _show),
+    )
 }

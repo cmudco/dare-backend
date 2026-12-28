@@ -70,7 +70,8 @@ from knowledge_graph.models import (
     RelationLabel,
 )
 from knowledge_graph.services.cluster_service import EntityClusterService
-from knowledge_graph.services.graph_news import announce_graph
+from knowledge_graph.services.graph_news import announce_graph, graph_moves_on
+from notifications.services import announce
 
 logger = logging.getLogger(__name__)
 
@@ -760,7 +761,7 @@ class RelationBuildService:
         graph = graphs.first()
         # The owner may have deleted the graph while the job ran.
         if graph is not None:
-            announce_graph(graph)
+            announce(announce_graph, graph)
 
     @classmethod
     def mark_failed(cls, graph_id: int, message: str) -> None:
@@ -788,6 +789,8 @@ class RelationBuildService:
             error="",
             name_check={**asdict(result), "checked_at": timezone.now().isoformat()},
         )
+        if resting_status != GraphStatus.AWAITING_APPROVAL:
+            announce(graph_moves_on, graph.user_id, graph_id)
 
     @classmethod
     def run_discovery(cls, graph_id: int) -> None:

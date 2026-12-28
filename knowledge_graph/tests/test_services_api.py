@@ -1,7 +1,9 @@
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core.services.decisions_service import Answer, DecisionBatch
@@ -18,6 +20,8 @@ from knowledge_graph.models import (
 )
 from knowledge_graph.services.cluster_service import EntityClusterService
 from knowledge_graph.services.fact_loader import load_facts
+from knowledge_graph.services.graph_jobs import close_interrupted_graphs
+from knowledge_graph.services.graph_news import announce_graph
 from knowledge_graph.services.ingest_hook import sync_clusters_after_ingest
 from knowledge_graph.services.relation_service import (
     LabelOperation,
@@ -27,6 +31,7 @@ from knowledge_graph.services.relation_service import (
 from knowledge_graph.services.walk_loader import load_walk_graph, resolve_query_entities
 from notifications.constants import NotificationCategory
 from notifications.models import Notification
+from notifications.services import waiting_for
 
 User = get_user_model()
 
@@ -376,11 +381,14 @@ class RelationBuildTests(TestCase):
         with patch(
             "knowledge_graph.services.relation_service.DecisionsService",
             return_value=self.fake_client(),
-        ):
+        ), self.captureOnCommitCallbacks(execute=True):
             RelationBuildService.run_build(self.graph.pk)
-        with patch.object(RelationBuildService, "discover_labels"):
+        with patch.object(
+            RelationBuildService, "discover_labels"
+        ), self.captureOnCommitCallbacks(execute=True):
             RelationBuildService.run_discovery(self.graph.pk)
-        RelationBuildService.mark_failed(self.graph.pk, "The worker stopped.")
+        with self.captureOnCommitCallbacks(execute=True):
+            RelationBuildService.mark_failed(self.graph.pk, "The worker stopped.")
         self.assertEqual(
             list(Notification.objects.order_by("pk").values_list("title", "category")),
             [
@@ -389,6 +397,42 @@ class RelationBuildTests(TestCase):
                 ("Your graph “g” stopped", NotificationCategory.WARNING),
             ],
         )
+
+    def test_only_a_graph_whose_job_is_gone_is_closed(self):
+        old = timezone.now() - timedelta(minutes=5)
+        gone, alive, just_started, done = (
+            KnowledgeGraph.objects.create(user=self.user, name=name, job_id=name)
+            for name in ("gone", "alive", "just started", "done")
+        )
+        KnowledgeGraph.objects.exclude(pk=done.pk).update(status=GraphStatus.BUILDING)
+        KnowledgeGraph.objects.exclude(pk=just_started.pk).update(updated_at=old)
+        with patch(
+            "knowledge_graph.services.graph_jobs.job_is_alive",
+            lambda graph: graph.name in ("alive", "g"),
+        ), self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(close_interrupted_graphs(), 1)
+        for graph, failed in (
+            (gone, True),
+            (alive, False),
+            (just_started, False),
+            (done, False),
+        ):
+            graph.refresh_from_db()
+            self.assertEqual(graph.status == GraphStatus.FAILED, failed, graph.name)
+        self.assertEqual(Notification.objects.get().title, "Your graph “gone” stopped")
+
+    def test_a_name_check_leaves_the_question_about_the_price(self):
+        for resting, still_asks in (
+            (GraphStatus.AWAITING_APPROVAL, True),
+            (GraphStatus.READY, False),
+        ):
+            Notification.objects.all().delete()
+            KnowledgeGraph.objects.update(status=GraphStatus.AWAITING_APPROVAL)
+            self.graph.refresh_from_db()
+            announce_graph(self.graph)
+            with self.captureOnCommitCallbacks(execute=True):
+                RelationBuildService.run_name_check(self.graph.pk, resting)
+            self.assertEqual(waiting_for(self.user).exists(), still_asks)
 
     def test_build_stores_only_stated_relations_with_direction(self):
         with patch(
