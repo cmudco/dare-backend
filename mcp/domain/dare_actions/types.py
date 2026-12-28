@@ -53,6 +53,8 @@ class Input:
     for_page: bool = False
     # Left out, it is what the user used last.
     usual: bool = False
+    # What the app calls a value, where that is not the value itself.
+    names: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,8 @@ class Action:
     title: str = ""
     button: str = "Apply"
     inputs: Mapping[str, Input] = field(default_factory=dict)
+    # Inputs of which at least one must be filled.
+    needs_one_of: Tuple[str, ...] = ()
     # Other words people use for it.
     words: str = ""
     # Body fields that never vary, and those that follow from an input.
@@ -107,13 +111,6 @@ class Action:
     @property
     def can_undo(self) -> bool:
         return bool(self.puts_back or self.flips or self.undone_by)
-
-    @property
-    def asks_first(self) -> bool:
-        """Never run on the assistant's word alone, whatever the mode."""
-        if self.effect in (Effect.SPENDS, Effect.SHARES):
-            return True
-        return self.effect == Effect.CHANGES and not self.can_undo
 
     @property
     def path_inputs(self) -> FrozenSet[str]:

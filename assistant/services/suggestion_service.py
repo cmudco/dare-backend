@@ -40,13 +40,12 @@ from assistant.models import (
     AssistantThread,
 )
 from assistant.services.proposal_actions import find_project, live_files
-from assistant.services.proposal_service import propose_in_mode
+from assistant.services.proposal_service import propose_changes
 from assistant.services.thread_service import today_thread
 from billing.constants import UserWalletPreferenceTypeChoice
 from billing.models import UserWalletPreference, Wallet
 from conversations.constants import ConversationSource, SenderType
 from conversations.models import Conversation, Message
-from conversations.services.interaction_policy import assistant_mode
 from conversations.services.source_groups import searchable_instead
 from core.services.token_counting import measure_files
 from feature_flags.constants import ENABLE_RAG, ENABLE_RESEARCH
@@ -55,9 +54,10 @@ from files.constants import FileStatus
 from files.models import File
 from knowledge_graph.constants import GraphStatus
 from knowledge_graph.models import KnowledgeGraph
+from notifications.services import waiting_for
 from research.constants import ResearchProjectStatus, StagingItemStatus
 from research.models import ResearchProject
-from users.constants import InteractionMode, ProactiveHelp
+from users.constants import ProactiveHelp
 from workflows.constants import WorkflowKind, WorkflowRunStepStatus
 from workflows.models import WorkflowRun
 
@@ -107,18 +107,20 @@ def suggestions_for(user, path: str) -> List[Suggestion]:
         if item.action.target == path.rstrip("/"):
             continue
         found.setdefault(item.kind, item)
-    shown = list(found.values())[:MAX_SUGGESTIONS]
-    if shown and assistant_mode(user, page.conversation_id) == InteractionMode.MANUAL:
-        return [texts.explained_only(item) for item in shown]
-    return shown
+    return list(found.values())[:MAX_SUGGESTIONS]
 
 
 def account_suggestions(user) -> Dict[str, Any]:
-    """The list_suggestions tool: everything that stands out in the account."""
+    """The list_suggestions tool: what waits for the user, then everything else
+    that stands out in the account."""
     found = _run(ACCOUNT_RULES, user, resolve_page_context("/"))
     found = found[:MAX_ACCOUNT_SUGGESTIONS]
     return {
         "success": True,
+        "waiting_for_the_user": [
+            {"title": news.title, "detail": news.message, "page": news.action_url}
+            for news in waiting_for(user)[:MAX_ACCOUNT_SUGGESTIONS]
+        ],
         "suggestions": [
             {
                 "title": suggestion.title,
@@ -161,9 +163,8 @@ def unmute(user, kind: str) -> None:
 
 @transaction.atomic
 def prepare_change(user, path: str, kind: str, subject: str) -> AssistantMessage:
-    """Write the suggestion's change into Today as a card, applied at
-    once in Automated mode. The plan is rebuilt here, never taken from the client.
-    """
+    """Write the suggestion's change into Today as a card. The plan is rebuilt
+    here, never taken from the client."""
     thread = today_thread(user)
     # Serialises repeated clicks: the second finds the suggestion answered.
     AssistantThread.objects.select_for_update().get(pk=thread.pk)
@@ -178,18 +179,12 @@ def prepare_change(user, path: str, kind: str, subject: str) -> AssistantMessage
     )
     if suggestion is None:
         raise SuggestionGone()
-    mode = assistant_mode(user, resolve_page_context(path).conversation_id)
-    result = propose_in_mode(user, suggestion.action.plan, mode)
+    result = propose_changes(user, suggestion.action.plan)
     if not result["success"]:
         raise SuggestionGone(result["error"])
-    if result.get("applied"):
-        content = _("Done: {summary}. You can undo it below.").format(
-            summary=suggestion.action.plan["summary"]
-        )
-    else:
-        content = _(
-            "{detail}\n\nHere is the change. Nothing happens until you apply it."
-        ).format(detail=suggestion.detail)
+    content = _(
+        "{detail}\n\nHere is the change. Nothing happens until you apply it."
+    ).format(detail=suggestion.detail)
     message = AssistantMessage.active_objects.create(
         thread=thread,
         role=AssistantRole.ASSISTANT,

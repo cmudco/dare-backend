@@ -29,6 +29,7 @@ ACTIONS = (
             "file_ids": many(Kind.FILE, "Processed files to read.", "Files", limit=500),
             "folder_ids": many(Kind.FOLDER, "Folders to read.", "Folders"),
         },
+        needs_one_of=("file_ids", "folder_ids"),
         shows=_SHOWN,
         opens="/knowledge-graphs/{id}",
         flag=ENABLE_RAG,

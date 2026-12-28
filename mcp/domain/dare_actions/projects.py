@@ -31,7 +31,8 @@ ACTIONS = (
             "description": text("New description.", "About", max_length=500),
             "web_search_enabled": switch("New chats search the web.", "Web search"),
             "artifacts_enabled": switch(
-                "New chats make artifacts.", "Visuals and files"
+                "New chats draw and make visuals, pages, slides and documents.",
+                "Visuals and files",
             ),
             "memory_enabled": switch("New chats use memories.", "Memory"),
             "memory_scope": choice(

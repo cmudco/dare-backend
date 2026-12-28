@@ -61,7 +61,7 @@ from core.services.provider_tool_requests import (
     REQUESTED_TOOLS,
     HeldTool,
 )
-from core.services.tool_loop.binding import AccountHost, ArtifactHost, ToolLoopStore
+from core.services.tool_loop.binding import ArtifactHost, ToolLoopStore
 from core.services.tool_loop.events import ToolEventEmitter
 from core.services.tool_loop.policy import (
     EDITED_CALL_NOTE,
@@ -116,7 +116,7 @@ class ToolExecutionContext:
     offered_tools: AbstractSet[str]
     retrieval_scope: Optional[RetrievalScope] = None
     artifact_host: Optional[ArtifactHost] = None
-    account_host: Optional[AccountHost] = None
+    may_use_account: bool = False
     position: int = 0
     after_hosted_tool: bool = False
     earlier_calls: Tuple[str, ...] = ()
@@ -404,10 +404,10 @@ class ToolExecutionService:
                 scope=ctx.retrieval_scope,
             )
         elif tool_name in ACCOUNT_TOOLS:
-            if ctx.account_host is None:
+            if not ctx.may_use_account:
                 return self._unavailable_in_context(tool_name)
             raw_result = await sync_to_async(execute_account_tool)(
-                tool_name, arguments, ctx.user, ctx.account_host.mode
+                tool_name, arguments, ctx.user
             )
         elif tool_name in MEMORY_TOOLS:
             raw_result = await sync_to_async(_search_sessions)(ctx, arguments)

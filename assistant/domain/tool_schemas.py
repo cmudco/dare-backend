@@ -22,8 +22,12 @@ from assistant.constants import (
     LIST_MY_RESEARCH,
     LIST_MY_WORKFLOWS,
     LIST_SUGGESTIONS,
+    MAX_NEXT_STEPS,
     MAX_REPLY_TOKENS,
     MIN_REPLY_TOKENS,
+    NEXT_STEP_MAX_LENGTH,
+    NEXT_STEP_OUTCOME_MAX_LENGTH,
+    OFFER_NEXT_STEPS,
     PLAN_MAX_ACTIONS,
     PLANNED_TYPES,
     PROPOSE_CHANGES,
@@ -83,10 +87,13 @@ def list_my_files_schema() -> Dict:
     return _function(
         LIST_MY_FILES,
         "The user's most recent files: id, name, ingestion status (processing, "
-        "processed, failed, needs OCR), stage, error, tags and folders. Use it "
+        "processed, failed, needs OCR), stage, error, tags and folders (an empty "
+        "folder only shows in the list_folders action). Use it "
         "for questions like 'why isn't my file ready?'. One call with "
         "status='all' and limit=100 returns every file; never call it once "
-        "per status.",
+        "per status. with_start=true adds how each file begins: use it "
+        "whenever it matters what files are about, such as to describe, sort "
+        "or tag them or to suggest what to do with them.",
         {
             "status": {
                 "type": "string",
@@ -103,6 +110,10 @@ def list_my_files_schema() -> Dict:
                 "maximum": 100,
                 "description": "How many files to return (default 20).",
             },
+            "with_start": {
+                "type": "boolean",
+                "description": "Also return the first lines of each file.",
+            },
         },
     )
 
@@ -112,11 +123,12 @@ def get_conversation_schema() -> Dict:
         GET_CONVERSATION,
         "Settings and size of one of the user's conversations: title, chosen "
         "model and the model of the latest reply (with the full line-up when a "
-        "panel or council answered), interaction mode, retrieval (RAG) mode, "
+        "panel or council answered), interaction mode, how it searches files, "
         "attached files, folders and knowledge graphs, enabled tools, connected "
         "services, message count, max_tokens (the longest a reply may be, "
-        "thinking included), and last_error: why the latest attempt to "
-        "answer failed, or null when it went through.",
+        "thinking included), what it is waiting for the user to approve or "
+        "run, and last_error: why the latest attempt to answer failed, or "
+        "null when it went through.",
         {
             "conversation_id": {
                 "type": "string",
@@ -342,16 +354,20 @@ def propose_changes_schema() -> Dict:
         "Plan changes to the user's files, chats, projects and agents, and to "
         "the knowledge graphs their chats use. The plan "
         "is shown to the user as a card where each change can be applied and, "
-        "except reprocess_files, undone; the result says whether it was applied. "
+        "except reprocess_files, undone. "
         "Use only ids from "
         "list_my_files and list_my_conversations, and project, folder, tag and graph "
         "names that exist (add_* and create_project may use new names). "
-        "Deletes are recoverable with Undo. Send one complete plan.\n"
+        "Deletes are recoverable with Undo. Send one complete plan with only what "
+        "the user asked for; another plan in the same answer replaces it.\n"
         "Action types:\n"
-        "- add_to_folder / remove_from_folder: name=folder, file_ids.\n"
-        "- add_tag / remove_tag: name=tag label, file_ids.\n"
+        "- add_to_folder / remove_from_folder: name=folder, file_ids. add_to_folder "
+        "makes a folder that does not exist yet, empty when it gets no file_ids.\n"
+        "- add_tag / remove_tag: name=tag label, file_ids. add_tag makes a new tag "
+        "in the same way.\n"
         "- delete_files: file_ids.\n"
-        "- create_project: name, optional description.\n"
+        "- create_project: name, optional description. Only when they ask for a "
+        "project; it is no folder.\n"
         "- add_to_project / remove_from_project: name=project, file_ids "
         "(project sources) and/or conversation_ids (chats). add_to_project "
         "creates the project if it does not exist.\n"
@@ -371,7 +387,9 @@ def propose_changes_schema() -> Dict:
         {
             "summary": {
                 "type": "string",
-                "description": "One short sentence describing the plan.",
+                "description": "The card's title, at most eight words, starting "
+                "with a verb: 'Empty the six old folders'. The card lists the "
+                "changes, so do not repeat them here.",
             },
             "actions": {
                 "type": "array",
@@ -435,8 +453,8 @@ def run_action_schema() -> Dict:
     return _function(
         RUN_ACTION,
         "Run one action from search_actions. An action whose effect is reads answers "
-        "at once. Any other becomes a card, and the result says whether it was "
-        "applied or waits for the user to press its button.",
+        "at once. Any other becomes a card that waits for the user to press its "
+        "button, which the result names.",
         {
             "name": {
                 "type": "string",
@@ -461,6 +479,50 @@ def list_suggestions_schema() -> Dict:
         "what needs attention or how to get more out of DARE. An empty list "
         "means nothing stands out.",
         {},
+    )
+
+
+def offer_next_steps_schema() -> Dict:
+    return _function(
+        OFFER_NEXT_STEPS,
+        "Put a card under your answer that asks yes or no about something you can "
+        "do for the user next; with several, they see one card after the other, the "
+        "most useful first. A yes sends the request to you as their message. Call it "
+        "in the same round as your last lookup, or on its own just before you answer. "
+        "The card does the asking: do not repeat it in the answer, announce it or ask "
+        "'Want me to?'.",
+        {
+            "steps": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_NEXT_STEPS,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "request": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": NEXT_STEP_MAX_LENGTH,
+                            "description": "The card's title: a request in the user's "
+                            "words, starting with a verb and naming their own thing, "
+                            "in three to nine words, such as 'Make slides from this "
+                            "plan'.",
+                        },
+                        "outcome": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": NEXT_STEP_OUTCOME_MAX_LENGTH,
+                            "description": "What a yes leads to, in one short "
+                            "sentence, and what stays as it is when that matters: "
+                            "'Your 12 files stay in Sources; only the folders are "
+                            "emptied.'",
+                        },
+                    },
+                    "required": ["request", "outcome"],
+                },
+            }
+        },
+        required=("steps",),
     )
 
 

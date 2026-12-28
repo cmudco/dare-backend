@@ -5,12 +5,15 @@ from decimal import Decimal
 from django.utils import timezone
 
 from assistant.constants import (
+    FILE_START_CHARS,
     GET_CONVERSATION,
     GET_USAGE_BREAKDOWN,
     LIST_MY_CONNECTIONS,
+    LIST_MY_FILES,
     LIST_MY_GRAPHS,
     LIST_MY_RESEARCH,
     LIST_MY_WORKFLOWS,
+    OFFER_NEXT_STEPS,
     PROPOSE_CHANGES,
 )
 from assistant.services.account_tools import execute_account_tool, tools_for
@@ -18,10 +21,12 @@ from assistant.services.proposal_service import apply_actions, undo_actions
 from assistant.tests.test_assistant import AssistantTestCase
 from billing.constants import TransactionTypeChoice
 from billing.models import Transaction
-from conversations.constants import RagMode, SenderType
-from conversations.models import Conversation, Message
+from conversations.constants import RagMode, SenderType, ToolCallStatus
+from conversations.models import Conversation, Message, MessageToolCall
+from conversations.services.next_step import next_action
 from feature_flags.constants import ENABLE_MCP, ENABLE_RAG, ENABLE_RESEARCH
 from feature_flags.models import FeatureFlag
+from files.models import File
 from knowledge_graph.constants import GraphStatus
 from knowledge_graph.models import KnowledgeGraph
 from mcp.constants import ExecutionStatus
@@ -42,9 +47,7 @@ class FeatureToolTests(AssistantTestCase):
     """Each tool reports the asking user's own records, and what went wrong."""
 
     def call(self, tool, arguments=None, user=None):
-        result = execute_account_tool(
-            tool, arguments or {}, user or self.user, InteractionMode.AUGMENTED
-        )
+        result = execute_account_tool(tool, arguments or {}, user or self.user)
         # What the model reads is the serialized result.
         return json.loads(json.dumps(result))
 
@@ -182,7 +185,58 @@ class FeatureToolTests(AssistantTestCase):
             {"type": "council", "models": ["A", "B"], "chairman": "C"},
         )
 
-    def test_tools_follow_the_users_features_and_mode(self):
+    def test_a_chat_says_what_it_waits_for(self):
+        chat = self.chat(rag_mode=RagMode.ADVANCED)
+
+        def waiting():
+            found = self.call(
+                GET_CONVERSATION, {"conversation_id": chat.conversation_id}
+            )
+            self.assertEqual(found["how_it_searches_files"], "Thorough")
+            return found["waiting_for_the_user"]
+
+        self.assertEqual(waiting(), {"tools_to_approve": [], "next_step": None})
+        reply = Message.active_objects.create(
+            conversation=chat,
+            sender_type=SenderType.AI_ASSISTANT,
+            next_action=next_action("Read the shuttle page", rounds_capped=False),
+        )
+        MessageToolCall.objects.create(
+            message=reply,
+            tool_call_id="1",
+            tool_name="web",
+            status=ToolCallStatus.AWAITING_CONFIRMATION,
+        )
+        self.assertEqual(
+            waiting(),
+            {"tools_to_approve": ["web"], "next_step": "Read the shuttle page"},
+        )
+
+    def test_next_steps_must_be_ones_the_app_can_show(self):
+        step = {"request": "Make slides from this chat", "outcome": "Six slides."}
+        for steps, is_fine in (
+            ([step], True),
+            ([], False),
+            ([step] * 4, False),
+            ([{**step, "request": ""}], False),
+            ([{**step, "request": "Make slides. " * 20}], False),
+            ([{"request": "Make slides"}], False),
+            (["Make slides"], False),
+        ):
+            with self.subTest(steps=steps):
+                result = self.call(OFFER_NEXT_STEPS, {"steps": steps})
+                self.assertEqual(result["success"], is_fine)
+
+    def test_files_show_how_they_begin_only_when_asked(self):
+        File.active_objects.create(
+            user=self.user, file="files/a.md", name="a.md", extracted_text="Zion " * 99
+        )
+        [plain] = self.call(LIST_MY_FILES)["files"]
+        self.assertNotIn("starts_with", plain)
+        [file] = self.call(LIST_MY_FILES, {"with_start": True})["files"]
+        self.assertEqual(file["starts_with"], ("Zion " * 99)[:FILE_START_CHARS])
+
+    def test_tools_follow_the_users_features(self):
         gated = {
             ENABLE_RAG: LIST_MY_GRAPHS,
             ENABLE_RESEARCH: LIST_MY_RESEARCH,
@@ -193,13 +247,12 @@ class FeatureToolTests(AssistantTestCase):
                 FeatureFlag.objects.update_or_create(
                     key=key, defaults={"default_enabled": enabled}
                 )
-            offered = tools_for(self.user, InteractionMode.AUGMENTED)
+            offered = tools_for(self.user)
             self.assertEqual(
                 {tool for tool in gated.values() if tool in offered},
                 set(gated.values()) if enabled else set(),
             )
             self.assertIn(LIST_MY_WORKFLOWS, offered)
-        self.assertNotIn(PROPOSE_CHANGES, tools_for(self.user, InteractionMode.MANUAL))
 
 
 class GraphInChatsTests(AssistantTestCase):
@@ -235,7 +288,6 @@ class GraphInChatsTests(AssistantTestCase):
                 ],
             },
             self.user,
-            InteractionMode.AUGMENTED,
         )
 
     def picked(self):

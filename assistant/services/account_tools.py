@@ -7,10 +7,14 @@ ids in the model's arguments only select among that user's own records.
 from typing import Any, Callable, Dict, FrozenSet, Optional
 
 from django.db.models import Count
+from django.db.models.functions import Left
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import best_match
 
 from assistant.constants import (
     ACCOUNT_TOOLS,
     FEATURE_FLAG_BY_TOOL,
+    FILE_START_CHARS,
     GET_ACCOUNT_OVERVIEW,
     GET_CONVERSATION,
     GET_PROJECT,
@@ -28,6 +32,7 @@ from assistant.constants import (
     LIST_MY_RESEARCH,
     LIST_MY_WORKFLOWS,
     LIST_SUGGESTIONS,
+    OFFER_NEXT_STEPS,
     PROPOSE_CHANGES,
     RUN_ACTION,
     SEARCH_ACTIONS,
@@ -35,6 +40,7 @@ from assistant.constants import (
     START_PAGE_TOUR,
     TOUR_PAGES,
 )
+from assistant.domain.tool_schemas import offer_next_steps_schema
 from assistant.services.agent_builder import list_my_models, search_my_prompts
 from assistant.services.feature_tools import (
     get_usage_breakdown,
@@ -43,12 +49,18 @@ from assistant.services.feature_tools import (
     list_my_research,
     list_my_workflows,
 )
-from assistant.services.proposal_service import propose_in_mode, run_action
+from assistant.services.proposal_service import propose_changes, run_action
 from assistant.services.suggestion_service import account_suggestions
 from billing.constants import UserWalletPreferenceTypeChoice
 from billing.models import UserWalletPreference, Wallet
-from conversations.constants import ConversationSource, ProviderTool, SenderType
-from conversations.models import Conversation, Message
+from conversations.constants import (
+    RAG_MODE_NAMES,
+    ConversationSource,
+    ProviderTool,
+    SenderType,
+    ToolCallStatus,
+)
+from conversations.models import Conversation, Message, MessageToolCall
 from conversations.services.interaction_policy import rules_for
 from feature_flags.services import resolve_flags_for_user
 from files.constants import FileStatus
@@ -67,39 +79,33 @@ _FILE_STATUS_BY_NAME = {
 }
 
 
-def tools_for(user, mode: str) -> FrozenSet[str]:
-    """The account tools this user may be offered: no changes in Manual, and
-    none for a feature that is off for them."""
+def tools_for(user) -> FrozenSet[str]:
+    """The account tools this user may be offered: none for a feature that is off
+    for them."""
     flags = resolve_flags_for_user(user)
-    withheld = {
+    return ACCOUNT_TOOLS - {
         tool for tool, flag in FEATURE_FLAG_BY_TOOL.items() if not flags.get(flag)
     }
-    if mode == InteractionMode.MANUAL:
-        withheld.add(PROPOSE_CHANGES)
-    return ACCOUNT_TOOLS - withheld
 
 
 def execute_account_tool(
     tool_name: str,
     arguments: Dict[str, Any],
     user,
-    mode: str,
 ) -> Dict[str, Any]:
     if tool_name in _READERS:
         return _READERS[tool_name](user, arguments)
     if tool_name == PROPOSE_CHANGES:
-        return propose_in_mode(user, arguments, mode)
+        return propose_changes(user, arguments)
     if tool_name == SEARCH_ACTIONS:
-        found = search_actions(
-            user,
-            str(arguments.get("query") or ""),
-            reads_only=mode == InteractionMode.MANUAL,
-        )
+        found = search_actions(user, str(arguments.get("query") or ""))
         return {"success": True, **found}
     if tool_name == RUN_ACTION:
-        return run_action(user, arguments, mode)
+        return run_action(user, arguments)
     if tool_name == START_PAGE_TOUR:
         return _start_page_tour(arguments)
+    if tool_name == OFFER_NEXT_STEPS:
+        return _offer_next_steps(arguments)
     return {"success": False, "error": f"Unknown assistant tool: {tool_name}"}
 
 
@@ -108,6 +114,15 @@ def _start_page_tour(arguments: Dict[str, Any]) -> Dict[str, Any]:
     if page not in TOUR_PAGES:
         return {"success": False, "error": f"No tour exists for page '{page}'."}
     return {"success": True, "page": page}
+
+
+def _offer_next_steps(arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """The app shows them as they are, so they must be what it can show."""
+    schema = offer_next_steps_schema()["function"]["parameters"]
+    problem = best_match(Draft202012Validator(schema).iter_errors(arguments))
+    if problem:
+        return {"success": False, "error": problem.message}
+    return {"success": True}
 
 
 def _account_overview(user) -> Dict[str, Any]:
@@ -142,7 +157,13 @@ def _list_files(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     except (TypeError, ValueError):
         limit = LIST_FILES_DEFAULT_LIMIT
     limit = max(1, min(limit, LIST_FILES_MAX_LIMIT))
-    rows = files.prefetch_related("tags", "folders").order_by("-created_at")[:limit]
+    with_start = arguments.get("with_start") is True
+    rows = (
+        files.defer("extracted_text", "document_model")
+        .annotate(start=Left("extracted_text", FILE_START_CHARS))
+        .prefetch_related("tags", "folders")
+        .order_by("-created_at")[:limit]
+    )
     return {
         "success": True,
         "total_matching": total,
@@ -156,6 +177,7 @@ def _list_files(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "tags": [tag.label for tag in file.tags.all()],
                 "folders": [folder.name for folder in file.folders.all()],
                 "uploaded_at": file.created_at.date().isoformat(),
+                **({"starts_with": file.start} if with_start else {}),
             }
             for file in rows
         ],
@@ -238,7 +260,7 @@ def _conversation(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
         for label, enabled in (
             ("image generation", conversation.image_generation_enabled),
             ("audio transcription", conversation.audio_transcription_enabled),
-            ("artifacts", conversation.artifacts_enabled),
+            ("visuals and files", conversation.artifacts_enabled),
             ("memory", conversation.memory_enabled),
         )
         if enabled
@@ -254,7 +276,7 @@ def _conversation(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
         and (reply.llm.name if reply.llm else reply.litellm_model_name),
         "latest_reply_line_up": _line_up(reply),
         "interaction_mode": str(InteractionMode(rules.mode).label),
-        "rag_mode": conversation.get_rag_mode_display(),
+        "how_it_searches_files": RAG_MODE_NAMES[conversation.rag_mode],
         "saved_prompt": conversation.prompt.title if conversation.prompt else None,
         "project": conversation.project.name if conversation.project else None,
         "knowledge_graphs": list(
@@ -273,10 +295,24 @@ def _conversation(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
         ],
         "max_tokens": conversation.max_tokens,
         "last_error": conversation.last_error,
+        "waiting_for_the_user": _waiting(conversation),
         "message_count": Message.active_objects.filter(
             conversation=conversation
         ).count(),
         "created_at": conversation.created_at.isoformat(),
+    }
+
+
+def _waiting(conversation) -> Dict[str, Any]:
+    """What the chat cannot go on without: tools to approve, a next step to run."""
+    asked = MessageToolCall.objects.filter(
+        message__conversation=conversation, status=ToolCallStatus.AWAITING_CONFIRMATION
+    )
+    latest = conversation.messages.order_by("-created_at", "-id").first()
+    step = latest.next_action if latest else None
+    return {
+        "tools_to_approve": list(asked.values_list("tool_name", flat=True)),
+        "next_step": step["step"] if step else None,
     }
 
 

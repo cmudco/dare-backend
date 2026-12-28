@@ -6,7 +6,7 @@ exact occurrence, so an answer to one failure does not hide the next.
 """
 
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, Optional, Sequence
@@ -32,15 +32,12 @@ from projects.constants import PROJECT_NAME_MAX_LENGTH
 
 @dataclass(frozen=True)
 class SuggestionAction:
-    """``target`` is the question to ask, the path to open or the tour to start.
-
-    A PREPARE action also carries the change ``plan``; its target is the
-    question asked instead when the user works in Manual mode.
-    """
+    """``target`` is the question to ask, the path to open or the tour to start;
+    a PREPARE action carries the change ``plan`` instead."""
 
     type: str
     label: str
-    target: str
+    target: str = ""
     plan: Optional[Dict[str, Any]] = None
 
 
@@ -62,18 +59,9 @@ def _open(label: str, path: str) -> SuggestionAction:
     return SuggestionAction(SuggestionActionType.OPEN, label, path)
 
 
-def _prepare(
-    label: str, question: str, summary: str, change: Dict[str, Any]
-) -> SuggestionAction:
+def _prepare(label: str, summary: str, change: Dict[str, Any]) -> SuggestionAction:
     plan = {"summary": summary, "actions": [change]}
-    return SuggestionAction(SuggestionActionType.PREPARE, label, question, plan)
-
-
-def explained_only(suggestion: Suggestion) -> Suggestion:
-    """The same suggestion for Manual mode, where nothing is prepared."""
-    if suggestion.action.type != SuggestionActionType.PREPARE:
-        return suggestion
-    return replace(suggestion, action=_ask(_("Show me how"), suggestion.action.target))
+    return SuggestionAction(SuggestionActionType.PREPARE, label, plan=plan)
 
 
 def _thousands(tokens: int) -> str:
@@ -96,7 +84,6 @@ def heavy_sources(
         ).format(tokens=_thousands(document_tokens)),
         action=_prepare(
             _("Switch to search"),
-            _("How do I search this chat's documents instead of reading them all?"),
             # Names its chat: later questions in the thread may be about another.
             _(
                 "Search the documents of “{chat}” instead of reading them in full"
@@ -141,9 +128,6 @@ def graph_fits_chat(
         detail=_("Use it here to ask how people, places and events connect."),
         action=_prepare(
             _("Use the graph"),
-            _("How do I use my knowledge graph “{name}” in this chat?").format(
-                name=name
-            ),
             _("Use the graph “{name}” in “{chat}”").format(name=name, chat=chat_title),
             {
                 "type": ProposalActionType.ADD_GRAPH_TO_CHATS.value,
@@ -173,7 +157,6 @@ def repeated_setup(
         ),
         action=_prepare(
             _("Make a project"),
-            _("How do I put chats that share the same sources into a project?"),
             _("Put {count} chats and their shared sources in a project").format(
                 count=len(conversation_ids)
             ),

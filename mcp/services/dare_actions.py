@@ -1,7 +1,7 @@
 """The DARE MCP: finds, prepares, runs and undoes the actions in the catalog.
 
-Callers decide whether a prepared action may run now or needs the user first
-(``Prepared.asks_first`` always does); this module never decides that for them.
+Callers ask the user before they run a prepared action that changes something;
+this module runs what it is told to.
 """
 
 import json
@@ -23,7 +23,7 @@ from knowledge_graph.models import KnowledgeGraph
 from libraries.models import SharedLibrary
 from mcp.domain.action_search import best_matches
 from mcp.domain.dare_actions import ACTIONS, Action
-from mcp.domain.dare_actions.types import Effect, Kind
+from mcp.domain.dare_actions.types import Effect, Input, Kind
 from mcp.services.dare_api import ApiRefused, call_api
 from memory.services.api_service import MemoryNotFound, get_item
 from projects.models import PersonalProject
@@ -71,8 +71,14 @@ class Prepared:
     seen_by_others: bool
 
     @property
-    def asks_first(self) -> bool:
-        return self.action.asks_first or self.seen_by_others
+    def effect(self) -> Effect:
+        """A question that waits in a message box changes nothing that exists."""
+        only_asks = _only_asks(self.action, self.arguments)
+        return Effect.ADDS if only_asks else self.action.effect
+
+    @property
+    def can_undo(self) -> bool:
+        return self.action.can_undo and not _only_asks(self.action, self.arguments)
 
 
 @dataclass(frozen=True)
@@ -96,12 +102,8 @@ def available_actions(user) -> Dict[str, Action]:
     }
 
 
-def search_actions(user, query: str, *, reads_only: bool = False) -> Dict[str, Any]:
-    actions = [
-        action
-        for action in available_actions(user).values()
-        if action.reads or not reads_only
-    ]
+def search_actions(user, query: str) -> Dict[str, Any]:
+    actions = list(available_actions(user).values())
     names: Dict[str, List[str]] = {}
     for action in actions:
         names.setdefault(action.area, []).append(action.name)
@@ -130,7 +132,7 @@ def prepare(user, name: str, arguments: Dict[str, Any]) -> Prepared:
     names = _names_behind_ids(user, action, arguments)
     _check_flip(user, action, arguments)
     shown = {
-        key: names[key] if key in names else str(value)
+        key: names[key] if key in names else _as_shown(action.inputs[key], value)
         for key, value in arguments.items()
     }
     return Prepared(
@@ -143,6 +145,10 @@ def prepare(user, name: str, arguments: Dict[str, Any]) -> Prepared:
     )
 
 
+def _as_shown(spec: Input, value: Any) -> str:
+    return spec.names[value] if spec.names else str(value)
+
+
 def _check_inputs(action: Action, arguments: Dict[str, Any]) -> None:
     problems = [
         f"{'.'.join(map(str, error.path)) or 'inputs'}: {error.message}"
@@ -150,6 +156,9 @@ def _check_inputs(action: Action, arguments: Dict[str, Any]) -> None:
     ]
     if problems:
         raise ActionInvalid(f"{action.name}: {'; '.join(problems)}")
+    wanted = action.needs_one_of
+    if wanted and not any(arguments.get(name) for name in wanted):
+        raise ActionInvalid(f"{action.name}: fill in {' or '.join(wanted)}.")
     if action.puts_back and arguments.keys() <= action.path_inputs:
         raise ActionInvalid(f"{action.name}: say what should change.")
 
@@ -179,6 +188,11 @@ def _usual(user, action: Action, arguments: Dict[str, Any]) -> Dict[str, Any]:
     return dict.fromkeys(wanted, answer.llm_id) if answer.llm.is_active else {}
 
 
+def _only_asks(action: Action, arguments: Dict[str, Any]) -> bool:
+    given = arguments.keys() - action.path_inputs
+    return bool(given) and all(action.inputs[name].for_page for name in given)
+
+
 def _check_flip(user, action: Action, arguments: Dict[str, Any]) -> None:
     if not action.flips:
         return
@@ -190,7 +204,9 @@ def _check_flip(user, action: Action, arguments: Dict[str, Any]) -> None:
 def _is_seen_by_others(user, action: Action, arguments: Dict[str, Any]) -> bool:
     """Whether what the action changes is published or shared. The one switch
     that is no publishing, a chat's favorite mark, only its owner sees."""
-    if action.effect != Effect.CHANGES or action.asks_first or action.flips:
+    if action.effect != Effect.CHANGES or not action.can_undo or action.flips:
+        return False
+    if _only_asks(action, arguments):
         return False
     for name in action.path_inputs:
         shared_as = _SHARED_AS.get(action.inputs[name].kind)
@@ -352,8 +368,8 @@ def run(user, name: str, arguments: Dict[str, Any]) -> Outcome:
         raise ApiRefused("It is already set that way.")
     if action.flips:
         sent.pop(action.flips)
-    sent.update(_implied(action, arguments))
-    sent.update(action.sends)
+    # What was asked for wins over what would follow from it.
+    sent = {**_implied(action, arguments), **sent, **action.sends}
     data = call_api(
         user,
         action.method,

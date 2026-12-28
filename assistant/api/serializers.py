@@ -133,6 +133,7 @@ class AssistantMessageSerializer(serializers.ModelSerializer):
             "id",
             "thread_id",
             "news",
+            "page_path",
             "role",
             "content",
             "status",
@@ -184,7 +185,7 @@ class SuggestionActionSerializer(serializers.Serializer):
 
     type = serializers.ChoiceField(choices=SuggestionActionType.choices)
     label = serializers.CharField()
-    target = serializers.CharField()
+    target = serializers.CharField(allow_blank=True)
 
 
 class SuggestionSerializer(serializers.Serializer):

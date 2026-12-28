@@ -194,4 +194,4 @@ class ChatToolLoopBinding:
         self.sink = ChatStreamSink(message_obj, send_callback, regenerate)
         self.gate = ChatBillingGate(billing_service, user, llm)
         self.policy = policy
-        self.account_host = None
+        self.may_use_account = False

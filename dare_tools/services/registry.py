@@ -18,6 +18,7 @@ from assistant.domain.tool_schemas import (
     list_my_research_schema,
     list_my_workflows_schema,
     list_suggestions_schema,
+    offer_next_steps_schema,
     propose_changes_schema,
     run_action_schema,
     search_actions_schema,
@@ -212,6 +213,7 @@ class DareToolRegistry:
         "search_actions": RoutedTool(search_actions_schema),
         "run_action": RoutedTool(run_action_schema),
         "start_page_tour": RoutedTool(start_page_tour_schema),
+        "offer_next_steps": RoutedTool(offer_next_steps_schema),
     }
 
     @classmethod

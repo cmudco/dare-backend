@@ -60,7 +60,10 @@ ACTIONS = (
             "embedding_files": many(Kind.FILE, "Files it searches.", "Searches in"),
             "enable_web_search": switch("It searches the web.", "Web search"),
             "web_fetch_enabled": switch("It opens web pages.", "Read web pages"),
-            "artifacts_enabled": switch("It makes artifacts.", "Visuals and files"),
+            "artifacts_enabled": switch(
+                "It draws and makes visuals, pages, slides and documents.",
+                "Visuals and files",
+            ),
             "code_sandbox_enabled": switch("It runs code.", "Run code"),
             "memory_enabled": switch("It uses memories.", "Memory"),
             "temperature": number(

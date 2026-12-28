@@ -6,7 +6,7 @@ from typing import Callable
 from uuid import uuid4
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
@@ -88,6 +88,17 @@ def notify_problem(
         path=path,
         key=key,
         project_id=project_id,
+    )
+
+
+def waiting_for(user) -> QuerySet[Notification]:
+    """The news with a step only the user can take, newest first."""
+    return (
+        Notification.objects.filter(
+            user=user, status=NotificationStatus.UNREAD, is_deleted=False
+        )
+        .exclude(action_label="")
+        .order_by("-created_at")
     )
 
 

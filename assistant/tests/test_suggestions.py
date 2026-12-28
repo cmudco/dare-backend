@@ -22,7 +22,7 @@ from assistant.models import (
     AssistantSuggestionAnswer,
 )
 from assistant.services.account_tools import execute_account_tool
-from assistant.services.proposal_service import undo_actions
+from assistant.services.proposal_service import apply_actions, undo_actions
 from assistant.tests.test_assistant import AssistantTestCase
 from billing.models import Wallet
 from conversations.constants import SenderType
@@ -33,8 +33,10 @@ from files.constants import FileStatus
 from files.models import File, Folder
 from knowledge_graph.constants import GraphStatus
 from knowledge_graph.models import KnowledgeGraph
+from notifications.constants import NotificationCategory
+from notifications.services import notify
 from projects.models import PersonalProject
-from users.constants import InteractionMode, ProactiveHelp
+from users.constants import ProactiveHelp
 from workflows.constants import WorkflowRunStepStatus
 from workflows.models import Workflow, WorkflowRun
 
@@ -64,10 +66,35 @@ class SuggestionTestCase(AssistantTestCase):
 
     def standing_out(self):
         """What Ask DARE finds when it looks through the whole account."""
-        found = execute_account_tool(
-            LIST_SUGGESTIONS, {}, self.user, InteractionMode.AUGMENTED
-        )
+        found = execute_account_tool(LIST_SUGGESTIONS, {}, self.user)
         return [item["title"] for item in found["suggestions"]]
+
+    def test_what_waits_for_the_user_comes_first(self):
+        notify(
+            self.user.pk,
+            title="OK to use Web Search?",
+            message="It waits.",
+            category=NotificationCategory.INFO,
+            path="/conversation/A",
+            action_label="Review it",
+        )
+        notify(
+            self.user.pk,
+            title="Your graph is ready",
+            message="",
+            category=NotificationCategory.SUCCESS,
+        )
+        found = execute_account_tool(LIST_SUGGESTIONS, {}, self.user)
+        self.assertEqual(
+            found["waiting_for_the_user"],
+            [
+                {
+                    "title": "OK to use Web Search?",
+                    "detail": "It waits.",
+                    "page": "/conversation/A",
+                }
+            ],
+        )
 
     def outdated_graph(self, name="Pensions"):
         graph = KnowledgeGraph.objects.create(
@@ -269,10 +296,9 @@ class PrepareSuggestionTests(SuggestionTestCase):
         stored = self.file("notes.md", status=FileStatus.STORED)
         searched = chat.selected_file_ids
         chat.selected_file_ids = [*searched, stored.id]
-        chat.interaction_mode = InteractionMode.AUTOMATED
-        chat.save(update_fields=["selected_file_ids", "interaction_mode"])
+        chat.save(update_fields=["selected_file_ids"])
         card = self.prepare(self.shown(path)[0], path).json()["proposals"][0]
-        self.assertEqual(card["status"], ProposalStatus.APPLIED)
+        apply_actions(self.user, card["id"])
         chat.refresh_from_db()
         self.assertEqual(
             (chat.selected_file_ids, chat.selected_embedding_ids),
@@ -288,9 +314,9 @@ class PrepareSuggestionTests(SuggestionTestCase):
         whole.files.add(self.file("a.md"))
         partial.files.add(self.file("b.md"), self.file("c", status=FileStatus.STORED))
         chat.selected_read_folder_ids = [whole.id, partial.id]
-        chat.interaction_mode = InteractionMode.AUTOMATED
-        chat.save(update_fields=["selected_read_folder_ids", "interaction_mode"])
+        chat.save(update_fields=["selected_read_folder_ids"])
         card = self.prepare(self.shown(path)[0], path).json()["proposals"][0]
+        apply_actions(self.user, card["id"])
         chat.refresh_from_db()
         self.assertEqual(
             (chat.selected_read_folder_ids, chat.selected_folder_ids),
@@ -307,15 +333,6 @@ class PrepareSuggestionTests(SuggestionTestCase):
         self.assertEqual(self.prepare(suggestion, path).status_code, 404)
         self.assertEqual(AssistantProposal.active_objects.count(), 1)
 
-    def test_manual_mode_explains_and_prepares_nothing(self):
-        chat, path = self.reading_chat()
-        chat.interaction_mode = InteractionMode.MANUAL
-        chat.save(update_fields=["interaction_mode"])
-        suggestion = self.shown(path)[0]
-        self.assertEqual(suggestion["action"]["type"], "ask")
-        self.assertEqual(self.prepare(suggestion, path).status_code, 404)
-        self.assertFalse(AssistantProposal.active_objects.exists())
-
     def test_repeated_sources_become_a_project(self):
         source = self.file()
         PersonalProject.active_objects.create(user=self.user, name="Paul Barnwell")
@@ -323,11 +340,10 @@ class PrepareSuggestionTests(SuggestionTestCase):
             self.chat(selected_embedding_ids=[source.id])
             for _ in range(REPEATED_SETUP_CHATS)
         ]
-        self.user.interaction_mode = InteractionMode.AUTOMATED
-        self.user.save(update_fields=["interaction_mode"])
         suggestion = self.shown("/projects")[0]
         self.assertEqual(suggestion["kind"], SuggestionKind.REPEATED_SETUP)
-        self.prepare(suggestion, "/projects")
+        card = self.prepare(suggestion, "/projects").json()["proposals"][0]
+        apply_actions(self.user, card["id"])
         project = PersonalProject.active_objects.latest("id")
         # The user's own project of that name is not touched.
         self.assertEqual(project.name, "Paul Barnwell 2")

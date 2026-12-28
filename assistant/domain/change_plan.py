@@ -41,6 +41,8 @@ FILES_ONLY = {
     Type.DELETE_FILES,
     Type.REPROCESS_FILES,
 }
+# Without files these make the folder or tag alone.
+MAY_BE_EMPTY = {Type.ADD_TO_FOLDER, Type.ADD_TAG}
 GRAPH_IN_CHATS = {Type.ADD_GRAPH_TO_CHATS, Type.REMOVE_GRAPH_FROM_CHATS}
 CHATS_ONLY = {
     Type.DELETE_CONVERSATIONS,
@@ -121,7 +123,9 @@ def _action(entry: Any, label: str, errors: List[str]) -> Optional[PlannedAction
     )
     if file_ids is None or conversation_ids is None:
         return None
-    if kind in FILES_ONLY and (not file_ids or conversation_ids):
+    if kind in FILES_ONLY and (
+        conversation_ids or not (file_ids or kind in MAY_BE_EMPTY)
+    ):
         errors.append(f"{label} needs file_ids and no conversation_ids.")
         return None
     if kind in PROJECT_MEMBERSHIP and not (file_ids or conversation_ids):

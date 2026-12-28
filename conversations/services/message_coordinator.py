@@ -84,6 +84,7 @@ from conversations.services.reply_news import (
     announce_failed_reply,
     announce_finished_reply,
     approval_settled,
+    next_step_settled,
 )
 from conversations.services.source_groups import SOURCE_KEYS, add_group_files
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
@@ -761,6 +762,10 @@ class MessageCoordinator:
     async def _run_generation(self, message_obj: Message, **kwargs) -> None:
         """Run ``stream_ai_response`` as an owned task so it can be cancelled."""
         await self._save_last_error(None)
+        if self.user:
+            await database_sync_to_async(announce)(
+                next_step_settled, self.user.id, self.conversation.pk
+            )
         task = asyncio.create_task(
             self.stream_ai_response(message_obj=message_obj, **kwargs)
         )

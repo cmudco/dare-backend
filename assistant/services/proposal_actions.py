@@ -16,6 +16,7 @@ from assistant.constants import ProposalActionType as Type
 from assistant.services.agent_builder import create_agent, remove_agent
 from conversations.constants import ConversationSource, RagMode
 from conversations.models import Conversation
+from conversations.services.reply_news import next_step_settled
 from conversations.services.source_groups import (
     SwitchedSources,
     add_graph_to_chats,
@@ -35,6 +36,7 @@ from files.services.trash_service import move_to_trash, restore_files
 from knowledge_graph.models import KnowledgeGraph
 from mcp.services import dare_actions
 from mcp.services.dare_api import ApiRefused
+from notifications.services import announce
 from projects.models import PersonalProject
 from projects.services.project_service import touch_project
 
@@ -242,6 +244,7 @@ def _apply_delete_conversations(user, action: Action) -> Tuple[Journal, Notes]:
     chats = live_chats(user, _chat_ids(action))
     deleted = sorted(chats.values_list("id", flat=True))
     Conversation._base_manager.filter(user=user, id__in=deleted).update(is_deleted=True)
+    announce(next_step_settled, user.pk, *deleted)
     return {"deleted": deleted}, _gone_notes(action, 0, len(deleted))
 
 

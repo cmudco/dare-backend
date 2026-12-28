@@ -61,6 +61,7 @@ from conversations.services.message_query_service import (
     message_file_prefetches,
     messages_for_display,
 )
+from conversations.services.reply_news import next_step_settled
 from conversations.services.sharing_service import (
     ConversationSharingService,
     SharingValidationError,
@@ -69,6 +70,7 @@ from conversations.services.turn_files import conversation_files
 from core.services.pdf_renderer import render_pdf
 from core.services.sb_client import SocraticBooksClient
 from feature_flags.permissions import IsRagEnabled
+from notifications.services import announce
 from projects.services.project_service import start_chat_in_project
 from sharing.services.sharing_service import SharingService
 from users.constants import AuthSourceChoice
@@ -244,6 +246,8 @@ class ConversationViewSet(
         return conversation
 
     def perform_destroy(self, instance):
+        if instance.user_id:
+            announce(next_step_settled, instance.user_id, instance.pk)
         # An assessment chat is its instructor's record: deleting only hides it.
         if instance.assessment_id:
             instance.soft_delete()
@@ -741,15 +745,22 @@ class MessageViewSet(
         )
 
     def perform_destroy(self, instance):
+        self._settle_next_step(instance)
         if instance.conversation.assessment_id:
             instance.soft_delete()
         else:
             instance.delete()
 
+    def _settle_next_step(self, message):
+        """The button goes with its reply, so it no longer waits for the user."""
+        if message.next_action:
+            announce(next_step_settled, self.request.user.id, message.conversation_id)
+
     @action(detail=True, methods=["delete"], url_path="next-action")
     def dismiss_next_action(self, request, pk=None):
         """The user is done here: take the button off the reply."""
         message = self.get_object()
+        self._settle_next_step(message)
         message.next_action = None
         message.save(update_fields=["next_action", "updated_at"])
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -761,6 +772,7 @@ class MessageViewSet(
         This is a non-destructive operation that hides the message from conversation history.
         """
         message = self.get_object()
+        self._settle_next_step(message)
         message.soft_delete()
         return Response(
             {

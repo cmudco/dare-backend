@@ -1,3 +1,4 @@
+from conversations.constants import RAG_MODE_NAMES, RagMode
 from mcp.domain.dare_actions.types import (
     Action,
     Effect,
@@ -32,6 +33,15 @@ _SOURCES = {
     "selected_graph_ids": many(
         Kind.GRAPH, "Knowledge graphs the chat searches.", "Uses graph", limit=5
     ),
+    "rag_mode": choice(
+        "How it searches the files in selected_embedding_ids. naive is Fast: one "
+        "lookup. advanced is Thorough: looks wider, keeps the best; the usual one. "
+        "agentic is Autonomous: the model searches again until it has enough. A "
+        "knowledge graph brings a search of its own, so leave this out with one.",
+        "How it searches",
+        (RagMode.NAIVE, RagMode.ADVANCED, RagMode.AGENTIC),
+        names=RAG_MODE_NAMES,
+    ),
 }
 # A chat searches by graph exactly while it has one, as the source picker does.
 _GRAPH_SEARCH = {
@@ -40,10 +50,21 @@ _GRAPH_SEARCH = {
 _TOOLS = {
     "web_search_enabled": switch("Let the model search the web.", "Web search"),
     "web_fetch_enabled": switch("Let the model open web pages.", "Read web pages"),
-    "artifacts_enabled": switch("Let the model make artifacts.", "Visuals and files"),
+    "artifacts_enabled": switch(
+        "Lets the model draw and make things: diagrams, charts, timelines, pages, "
+        "slides, documents. Off, it can only write text.",
+        "Visuals and files",
+    ),
     "code_sandbox_enabled": switch("Let the model run code.", "Run code"),
     "image_generation_enabled": switch("Let the model make images.", "Images"),
 }
+_QUESTION = text(
+    "What the user wants to ask or have made, in their own words. It waits in the "
+    "chat's message box for them to review and send.",
+    "Your question",
+    max_length=4000,
+    for_page=True,
+)
 _PROMPT = one(
     Kind.PROMPT,
     "Prompt the chat follows, from search_my_prompts.",
@@ -67,12 +88,7 @@ ACTIONS = (
         words="new conversation ask about file document summarize read discuss",
         inputs={
             "title": text("Short title for the chat.", max_length=255, required=True),
-            "question": text(
-                "The user's question in their own words, for them to review and send.",
-                "Your question",
-                max_length=4000,
-                for_page=True,
-            ),
+            "question": _QUESTION,
             **_SOURCES,
             "prompt_id": _PROMPT,
             "selected_model": Input(
@@ -101,13 +117,21 @@ ACTIONS = (
         effect=Effect.CHANGES,
         method="PATCH",
         path=_CHAT,
-        does="Change one chat's title, prompt, sources, tools or model settings. Send "
-        "only what should change; a list of sources replaces the one it has.",
-        title="Change the chat “{conversation_id}”",
-        words="rename title conversation settings temperature web search tools turn on",
+        does="Set up a chat the user already has: its title, prompt, sources, tools or "
+        "model settings, and a question for its message box. Use it for the open chat, "
+        "also to have something drawn or made from what it says. Send only what should "
+        "change; a list of sources replaces the one it has.",
+        title="Set up the chat “{conversation_id}”",
+        words="change rename title conversation settings temperature web search tools "
+        "turn on ask question this chat draw make slides",
         inputs={
             "conversation_id": _THE_CHAT,
-            "title": text("New title.", "New title", max_length=255),
+            "question": _QUESTION,
+            "title": text(
+                "New title, only when they ask to rename it.",
+                "New title",
+                max_length=255,
+            ),
             "prompt_id": _PROMPT,
             **_SOURCES,
             **_TOOLS,
@@ -221,10 +245,11 @@ ACTIONS = (
         effect=Effect.READS,
         method="GET",
         path=_CHAT + "artifacts/",
-        does="The documents, charts and apps made in one chat.",
+        does="The visuals, pages, slides and documents made in one chat. Rows with "
+        "the same title are versions of one thing.",
         words="conversation artifact files created output",
         inputs={"conversation_id": _THE_CHAT},
-        shows=("id", "title", "kind", "created_at"),
+        shows=("id", "title", "kind", "version", "created_at"),
     ),
     Action(
         name="search_past_chats",

@@ -16,6 +16,7 @@ from assistant.constants import (
     CARD_RESULT_LENGTH,
     CARDS_REMEMBERED,
     HISTORY_MESSAGES,
+    PROPOSE_CHANGES,
     THREAD_HISTORY_LIMIT,
     THREAD_PAYLOAD_MESSAGES,
     THREAD_TITLE_LENGTH,
@@ -290,6 +291,28 @@ def _cards(thread: AssistantThread) -> Tuple[str, ...]:
     return tuple(lines)
 
 
+def _keep_final_cards(
+    reply: AssistantMessage, tool_calls: List[Dict[str, Any]]
+) -> None:
+    """Put the cards of a turn on its reply. One that the model made again, to
+    correct it, replaces the earlier one: both would look equally valid."""
+    ids = {
+        call["proposal_id"]: call["name"]
+        for call in tool_calls
+        if "proposal_id" in call
+    }
+    made = AssistantProposal.active_objects.filter(
+        pk__in=ids, user_id=reply.thread.user_id
+    )
+    final = {
+        # A turn has one plan of changes, and one card for each other thing to do.
+        PROPOSE_CHANGES if ids[card.pk] == PROPOSE_CHANGES else card.summary: card.pk
+        for card in made.order_by("pk")
+    }
+    made.exclude(pk__in=final.values()).delete()
+    made.update(message=reply)
+
+
 def finish_turn(
     reply: AssistantMessage,
     *,
@@ -299,11 +322,7 @@ def finish_turn(
     tool_calls: List[Dict[str, Any]],
 ) -> AssistantMessage:
     usage_totals = token_usage or {}
-    proposal_ids = [call["proposal_id"] for call in tool_calls if "proposal_id" in call]
-    if proposal_ids:
-        AssistantProposal.active_objects.filter(
-            pk__in=proposal_ids, user_id=reply.thread.user_id
-        ).update(message=reply)
+    _keep_final_cards(reply, tool_calls)
     reply.content = text
     reply.status = status
     reply.tool_calls = tool_calls

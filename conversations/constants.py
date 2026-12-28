@@ -69,6 +69,15 @@ class RagMode(models.TextChoices):
     GRAPH = "graph", "Graph RAG"
 
 
+# What the source picker calls each mode.
+RAG_MODE_NAMES = {
+    RagMode.NAIVE: "Fast",
+    RagMode.ADVANCED: "Thorough",
+    RagMode.AGENTIC: "Autonomous",
+    RagMode.GRAPH: "Graph",
+}
+
+
 class ToolCallStatus(models.TextChoices):
     """Status of a tool call execution."""
 

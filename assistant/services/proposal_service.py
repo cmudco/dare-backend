@@ -42,12 +42,6 @@ from files.models import Tag
 from knowledge_graph.models import KnowledgeGraph
 from mcp.services.dare_actions import ActionInvalid, Prepared, prepare, run
 from mcp.services.dare_api import ApiRefused
-from users.constants import InteractionMode
-
-MANUAL_CHANGES_ERROR = (
-    "The user works in Manual mode, so you cannot prepare changes. Tell them how "
-    "to do it themselves, one step at a time."
-)
 
 
 class ProposalNotFound(Exception):
@@ -105,32 +99,9 @@ def propose_changes(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-@transaction.atomic
-def propose_in_mode(user, arguments: Dict[str, Any], mode: str) -> Dict[str, Any]:
-    """``mode`` decides what a plan of changes becomes: refused in Manual, a
-    card to review in Augmented, applied in Automated as far as it can be undone."""
-    if mode == InteractionMode.MANUAL:
-        return {"success": False, "error": MANUAL_CHANGES_ERROR}
-    result = propose_changes(user, arguments)
-    if mode == InteractionMode.AUTOMATED and result["success"]:
-        result["applied"] = _apply_undoable(user, result["proposal_id"])
-    return result
-
-
-def _apply_undoable(user, proposal_id: int) -> bool:
-    """Apply what the user can take back; the rest waits on the card. Returns
-    whether that was everything."""
-    actions = _locked(user, proposal_id).plan["actions"]
-    undoable = [action["id"] for action in actions if action["can_undo"]]
-    if undoable:
-        apply_actions(user, proposal_id, undoable)
-    return len(undoable) == len(actions)
-
-
-def run_action(user, arguments: Dict[str, Any], mode: str) -> Dict[str, Any]:
-    """Run an action of the DARE MCP as ``mode`` allows. One that reads answers
-    at once; any other is a card, applied already only in Automated and only
-    when the user can take it back or lose nothing by it."""
+def run_action(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """Run an action of the DARE MCP: one that reads answers at once, any other
+    becomes a card that waits for the user."""
     try:
         prepared = prepare(
             user, str(arguments.get("name")), arguments.get("inputs") or {}
@@ -138,37 +109,19 @@ def run_action(user, arguments: Dict[str, Any], mode: str) -> Dict[str, Any]:
         if prepared.action.reads:
             answer = run(user, prepared.action.name, prepared.arguments).result
             return {"success": True, "answer": answer}
-        if mode == InteractionMode.MANUAL:
-            return {"success": False, "error": MANUAL_CHANGES_ERROR}
-        applies_now = mode == InteractionMode.AUTOMATED and not prepared.asks_first
-        return _card(user, prepared, applies_now)
     except (ActionInvalid, ApiRefused) as problem:
         return {"success": False, "error": str(problem)}
-
-
-@transaction.atomic
-def _card(user, prepared: Prepared, applies_now: bool) -> Dict[str, Any]:
     proposal = AssistantProposal.active_objects.create(
         user=user,
         summary=prepared.title[:SUMMARY_MAX_LENGTH],
         plan={"actions": [_stored_run(prepared)]},
     )
-    result = {"success": True, "proposal_id": proposal.id, "card": prepared.title}
-    if not applies_now:
-        return {
-            **result,
-            "applied": False,
-            "waits_for_button": prepared.action.button,
-            "price_usd": prepared.price_usd,
-        }
-    action = apply_actions(user, proposal.id).plan["actions"][0]
-    if action["status"] != ProposalActionStatus.APPLIED:
-        raise ApiRefused(action["notes"][0])
     return {
-        **result,
-        "applied": True,
-        "result": action["run"]["result"],
-        "notes": action["notes"],
+        "success": True,
+        "proposal_id": proposal.id,
+        "card": prepared.title,
+        "waits_for_button": prepared.action.button,
+        "price_usd": prepared.price_usd,
     }
 
 
@@ -182,7 +135,7 @@ def _stored_run(prepared: Prepared) -> Dict[str, Any]:
         "description": "",
         "agent": None,
         "max_tokens": None,
-        "can_undo": action.can_undo,
+        "can_undo": prepared.can_undo,
         "files": [],
         "conversations": [],
         "status": ProposalActionStatus.PENDING,
@@ -192,7 +145,7 @@ def _stored_run(prepared: Prepared) -> Dict[str, Any]:
             "action": action.name,
             "inputs": prepared.arguments,
             "area": action.area,
-            "effect": action.effect.value,
+            "effect": prepared.effect.value,
             "button": action.button,
             "details": [asdict(detail) for detail in prepared.details],
             "price_usd": prepared.price_usd,

@@ -9,7 +9,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from assistant.models import AssistantMessage
 from core.services.llm_helpers.retrieval_targets import TransientRetrievalTarget
-from core.services.tool_loop.binding import AccountHost
 from core.services.tool_loop.policy import RunFreely
 
 
@@ -76,15 +75,13 @@ class PlatformPaidGate:
 
 
 class AssistantToolLoopBinding:
-    def __init__(
-        self, *, reply: AssistantMessage, user, emit: Callable, mode: str
-    ) -> None:
+    def __init__(self, *, reply: AssistantMessage, user, emit: Callable) -> None:
         self.store = AssistantToolLoopStore(reply)
         self.sink = AssistantStreamSink(reply, emit)
         self.gate = PlatformPaidGate()
-        # Every tool here reads; the one that plans changes follows ``mode``.
+        # Every tool here reads or makes a card that waits for the user.
         self.policy = RunFreely()
-        self.account_host = AccountHost(mode=mode)
+        self.may_use_account = True
         self.correlation = {"message_id": reply.id}
         self.send_callback = emit
         self.user = user

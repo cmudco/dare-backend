@@ -20,10 +20,12 @@ THREAD_TITLE_LENGTH = 80
 MAX_OUTPUT_TOKENS = 4000
 DOCS_SEARCH_TOP_K = 6
 # After either cap the model must answer with what it has found.
-MAX_TOOL_ROUNDS = 5
-MAX_TOOL_CALLS = 8
+MAX_TOOL_ROUNDS = 6
+MAX_TOOL_CALLS = 12
 LIST_FILES_DEFAULT_LIMIT = 20
 LIST_FILES_MAX_LIMIT = 100
+# Enough of a file to tell what it is about.
+FILE_START_CHARS = 250
 LIST_CONVERSATIONS_DEFAULT_LIMIT = 30
 LIST_CONVERSATIONS_MAX_LIMIT = 100
 # Graphs, workflows and research projects returned by their tools.
@@ -35,6 +37,9 @@ PLAN_MAX_ACTIONS = 25
 PLAN_MAX_ITEMS = 100
 PLAN_NAME_MAX_LENGTH = 255
 SUMMARY_MAX_LENGTH = 500
+MAX_NEXT_STEPS = 3
+NEXT_STEP_MAX_LENGTH = 90
+NEXT_STEP_OUTCOME_MAX_LENGTH = 200
 # The latest cards of a thread the model is reminded of, and what each made.
 CARDS_REMEMBERED = 10
 CARD_RESULT_LENGTH = 200
@@ -68,6 +73,7 @@ PROPOSE_CHANGES = "propose_changes"
 SEARCH_ACTIONS = "search_actions"
 RUN_ACTION = "run_action"
 START_PAGE_TOUR = "start_page_tour"
+OFFER_NEXT_STEPS = "offer_next_steps"
 
 # Page keys (see domain/page_context.PAGES) the client has a guided tour for.
 TOUR_PAGES = (
@@ -89,10 +95,9 @@ TOUR_PAGES = (
 )
 
 # Tools over the requesting user's own data; ToolExecutionService routes them
-# to the assistant executor with the authenticated user. Only propose_changes and
-# run_action can write, and the user's interaction mode decides whether that is
-# refused, recorded for them to apply, or applied at once. The tour tool only
-# tells the client which tour to open.
+# to the assistant executor with the authenticated user. None of them changes
+# anything: propose_changes and run_action record a card, which the user applies.
+# The tour and next step tools only tell the client what to show.
 ACCOUNT_TOOLS = frozenset(
     {
         GET_ACCOUNT_OVERVIEW,
@@ -113,6 +118,7 @@ ACCOUNT_TOOLS = frozenset(
         SEARCH_ACTIONS,
         RUN_ACTION,
         START_PAGE_TOUR,
+        OFFER_NEXT_STEPS,
     }
 )
 
