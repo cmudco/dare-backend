@@ -1,6 +1,7 @@
 """RQ worker defaults shared by document, memory and scheduler queues."""
 
 import logging
+import os
 
 from django.conf import settings
 from django.db import connections
@@ -19,6 +20,9 @@ class InspectableWorker(Worker):
         super().__init__(*args, **kwargs)
 
     def work(self, *args, **kwargs):
+        # Idle PyTorch threads busy-wait by default, which starves the other
+        # workers' models. OpenMP reads this once, when a job first loads PyTorch.
+        os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
         # A restarted worker is the first to know its predecessor's jobs are
         # dead, so sweep before taking new work. RQ still lists a dead worker
         # until its heartbeat expires, so the scheduler also gets a one-off
