@@ -1,10 +1,16 @@
-"""What an action of the DARE MCP is: one call to DARE's own API, described for
-the model that picks it and for the user who agrees to it."""
+"""What an app may note about its endpoints for Ask DARE.
+
+Ask DARE reads DARE's API description by itself, so an endpoint needs no note to
+be offered. A note says what that description cannot: better words, the text of
+the card, a price, who else is affected. A view lists its notes by the name of
+the method that answers::
+
+    ask_dare = {"clone_workflow": Note(name="copy_workflow", title="Copy “{workflow_id}”")}
+"""
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from string import Formatter
-from typing import Any, Dict, FrozenSet, Mapping, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 
 class Effect(StrEnum):
@@ -44,6 +50,9 @@ TEXT_IDS = (Kind.CHAT, Kind.MEMORY)
 
 @dataclass(frozen=True)
 class Input:
+    """One input of an action. Without a type, the API's own description of the
+    field supplies it and its limits."""
+
     schema: Mapping[str, Any]
     # Its name on the card; without one it stays off.
     label: str = ""
@@ -56,76 +65,58 @@ class Input:
 
 
 @dataclass(frozen=True)
-class Action:
-    name: str
-    area: str
-    effect: Effect
-    method: str
-    path: str
+class Note:
+    """Everything here is optional; what is left out follows from the API."""
+
+    # What the model calls it. Saved cards keep this name, so it stays.
+    name: str = ""
     # For the model: what it does and when to use it.
-    does: str
+    does: str = ""
+    # Other words people use for it.
+    words: str = ""
+    effect: Optional[Effect] = None
     # For the card; {input} is replaced by the value, or by the name behind an id.
     title: str = ""
     button: str = "Apply"
-    inputs: Mapping[str, Input] = field(default_factory=dict)
-    # Other words people use for it.
-    words: str = ""
-    # Body fields that never vary, and those that follow from an input.
+    # Which inputs it takes besides the id in its address; None is all of them.
+    inputs: Optional[Mapping[str, Input]] = None
+    # Body fields that never vary, and those that follow from an input: what
+    # follows when it is filled, what follows when it is emptied.
     sends: Mapping[str, Any] = field(default_factory=dict)
-    # An input's (what follows when it is filled, what follows when it is emptied).
     implies: Mapping[str, Tuple[Mapping[str, Any], Mapping[str, Any]]] = field(
         default_factory=dict
     )
-    # Fields of the API's answer the model gets; none named means all.
-    shows: Tuple[str, ...] = ()
+    # Fields of the API's answer the model gets.
+    shows: Optional[Tuple[str, ...]] = None
     # The end of a long list matters more than its start.
     newest_last: bool = False
-    # Where the record can be read, when that is not `path`.
-    record: str = ""
-    # Undo: write the fields that were sent back as they were.
-    puts_back: bool = False
+    # Whether undo can write the fields back as they were; None follows the API.
+    puts_back: Optional[bool] = None
     # Where the record holds a field under another name than it is written by.
     reads_as: Mapping[str, str] = field(default_factory=dict)
     # The endpoint flips this field; the input of the same name says which way.
     flips: str = ""
-    # Undo: the endpoint that does the opposite.
+    # Undo: the last part of the address of the endpoint that does the opposite.
     undone_by: str = ""
     opens: str = ""
     # The page it opens is the point of it, so pressing its button goes there.
     goes_there: bool = False
-    # Where the price is read before asking: the path, the field in its answer, and
-    # the field instead when an input is on.
-    price_path: str = ""
+    # Where the price is read before asking: the last part of that address, the
+    # field in its answer, and the field instead when an input is on.
+    price_at: str = ""
     price_field: str = ""
     price_when: Mapping[str, str] = field(default_factory=dict)
+    # A feature the view itself does not check.
     flag: str = ""
 
-    @property
-    def reads(self) -> bool:
-        return self.effect == Effect.READS
 
-    @property
-    def can_undo(self) -> bool:
-        return bool(self.puts_back or self.flips or self.undone_by)
+# An endpoint Ask DARE leaves alone.
+NOT_OFFERED = None
 
-    @property
-    def asks_first(self) -> bool:
-        """Never run on the assistant's word alone, whatever the mode."""
-        if self.effect in (Effect.SPENDS, Effect.SHARES):
-            return True
-        return self.effect == Effect.CHANGES and not self.can_undo
 
-    @property
-    def path_inputs(self) -> FrozenSet[str]:
-        return frozenset(name for _, name, _, _ in Formatter().parse(self.path) if name)
-
-    def schema(self) -> Dict[str, Any]:
-        return {
-            "type": "object",
-            "properties": {name: dict(i.schema) for name, i in self.inputs.items()},
-            "required": [name for name, i in self.inputs.items() if i.required],
-            "additionalProperties": False,
-        }
+def told(about: str, label: str = "", **options) -> Input:
+    """An input whose type and limits the API describes."""
+    return Input({"description": about}, label, **options)
 
 
 def text(about: str, label: str = "", *, max_length: int = 0, **options) -> Input:
@@ -148,10 +139,8 @@ def number(about: str, label: str, low: float, high: float, *, whole=True) -> In
     )
 
 
-def choice(about: str, label: str, options: Tuple[str, ...], **more) -> Input:
-    return Input(
-        {"type": "string", "enum": list(options), "description": about}, label, **more
-    )
+def choice(about: str, label: str, options: Tuple[str, ...]) -> Input:
+    return Input({"type": "string", "enum": list(options), "description": about}, label)
 
 
 def one(kind: Kind, about: str = "", label: str = "", *, required=True) -> Input:

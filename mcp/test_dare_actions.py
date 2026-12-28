@@ -7,7 +7,6 @@ from uuid import uuid4
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.test import SimpleTestCase, TestCase, override_settings
-from django.urls import resolve
 from redis.exceptions import RedisError
 
 from agents.models import Agent
@@ -21,9 +20,10 @@ from knowledge_graph.constants import GraphStatus
 from knowledge_graph.models import KnowledgeGraph, RelationLabel
 from libraries.models import SharedLibrary
 from mcp.domain.action_search import best_matches
-from mcp.domain.dare_actions import ACTIONS
-from mcp.domain.dare_actions.types import Effect
+from mcp.domain.ask_dare import Effect
+from mcp.domain.dare_actions import LeftOut
 from mcp.services import dare_actions
+from mcp.services.action_catalog import catalog
 from mcp.services.dare_actions import ActionInvalid
 from mcp.services.dare_api import ApiRefused
 from projects.models import PersonalProject
@@ -67,18 +67,24 @@ NEVER = ("billing", "/users/", "api-keys", "purge", "delete", "trash", "clear")
 
 
 class CatalogTests(SimpleTestCase):
-    def test_every_action_is_a_real_endpoint_that_deletes_nothing(self):
-        for action in ACTIONS.values():
+    def setUp(self):
+        self.actions = catalog().actions
+
+    def test_every_note_fits_its_endpoint(self):
+        found = catalog()
+        self.assertEqual((found.stale_notes, found.unreadable), ((), ()))
+        wrong = {LeftOut.BROKEN, LeftOut.SAME_NAME}
+        self.assertFalse(wrong & {reason for _, reason in found.left_out})
+
+    def test_no_action_deletes(self):
+        for action in self.actions.values():
             with self.subTest(action.name):
-                path = action.path.format_map(dict.fromkeys(action.path_inputs, "1"))
-                view = resolve(path).func
-                self.assertIn(action.method.lower(), view.actions or {})
                 self.assertIn(action.method, ("GET", "POST", "PATCH"))
                 if not action.reads:
-                    self.assertFalse([word for word in NEVER if word in path])
+                    self.assertFalse([word for word in NEVER if word in action.path])
 
     def test_a_card_names_what_it_does(self):
-        for action in ACTIONS.values():
+        for action in self.actions.values():
             if not action.reads:
                 with self.subTest(action.name):
                     shown = dict.fromkeys(action.inputs, "x")
@@ -87,14 +93,16 @@ class CatalogTests(SimpleTestCase):
     def test_what_may_run_unasked_is_decided_here_by_hand(self):
         """Add a name only after reading what its endpoint really does: it must
         be free, private, and undoable or purely additive."""
-        unasked = {name for name, a in ACTIONS.items() if not (a.reads or a.asks_first)}
+        unasked = {
+            name for name, a in self.actions.items() if not (a.reads or a.asks_first)
+        }
         self.assertEqual(unasked, MAY_RUN_UNASKED)
         for name in unasked:
-            action = ACTIONS[name]
+            action = self.actions[name]
             self.assertTrue(action.can_undo or action.effect == Effect.ADDS, name)
 
     def test_no_action_touches_how_much_the_assistant_may_do(self):
-        inputs = {name for action in ACTIONS.values() for name in action.inputs}
+        inputs = {name for action in self.actions.values() for name in action.inputs}
         self.assertFalse(
             inputs & {"interaction_mode", "approved_tools", "manual_tools"}
         )
@@ -117,11 +125,15 @@ class SearchTests(SimpleTestCase):
             ("find an earlier conversation about budgets", "search_past_chats"),
         ):
             with self.subTest(request):
-                found = [a.name for a in best_matches(request, ACTIONS.values(), 8)]
+                found = [
+                    a.name for a in best_matches(request, catalog().actions.values(), 8)
+                ]
                 self.assertIn(name, found[:4])
 
     def test_nothing_in_common_finds_nothing(self):
-        self.assertEqual(best_matches("quantum zebra", ACTIONS.values(), 8), [])
+        self.assertEqual(
+            best_matches("quantum zebra", catalog().actions.values(), 8), []
+        )
 
 
 @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
@@ -206,6 +218,8 @@ class ActionTestCase(TestCase):
                 return [found] if spec.schema["type"] == "array" else found
             if name == "run_id":
                 return things["run"]
+            if name == "object_id":
+                return str(things["workflow"])
             if name == "emails":
                 return [self.other.email]
             if name in ("since", "until"):
@@ -245,7 +259,7 @@ NEED_MORE = {
 @patch("knowledge_graph.api.views.enqueue")
 class EveryActionTests(ActionTestCase):
     def test_every_action_runs_and_undo_puts_everything_back(self, _enqueue):
-        for action in ACTIONS.values():
+        for action in catalog().actions.values():
             if action.name in NEED_MORE:
                 continue
             with self.subTest(action.name), transaction.atomic():
@@ -280,7 +294,7 @@ class EveryActionTests(ActionTestCase):
             dare_actions.run(self.user, "rename_folder", inputs)
 
     def test_another_users_things_are_out_of_reach(self, enqueue):
-        for action in ACTIONS.values():
+        for action in catalog().actions.values():
             kinds = {spec.kind for spec in action.inputs.values() if spec.kind}
             if not kinds or kinds <= {"shared library", "library prompt"}:
                 continue

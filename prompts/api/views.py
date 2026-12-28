@@ -1,9 +1,11 @@
+from drf_spectacular.utils import extend_schema
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from common.permissions import IsOwner
+from prompts.api.ask_dare import LIBRARY, PROMPTS
 from prompts.models import Prompt, PublishedPrompt
 from prompts.services import (
     PromptCloningService,
@@ -21,6 +23,7 @@ class PromptViewSet(viewsets.ModelViewSet):
     """Endpoint for listing, retrieving, creating, updating and deleting prompts."""
     serializer_class = PromptSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = PROMPTS
 
     @staticmethod
     def _service_error_response(error: PromptServiceError) -> Response:
@@ -88,6 +91,7 @@ class PromptViewSet(viewsets.ModelViewSet):
         response_serializer = self.get_serializer(cloned_prompt)
         return Response(response_serializer.data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(request=PromptSerializer)
     def simple_update(self, request, pk=None):
         """Custom action to perform a simple update without creating a new version."""
         instance = self.get_object()
@@ -140,6 +144,7 @@ class PublishedPromptViewSet(viewsets.ReadOnlyModelViewSet):
     """
     serializer_class = PublishedPromptSerializer
     permission_classes = [IsAuthenticated]
+    ask_dare = LIBRARY
 
     def get_queryset(self):
         return PublishedPrompt.active_objects.select_related('prompt', 'prompt__user').all()

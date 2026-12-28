@@ -13,6 +13,7 @@ from urllib.parse import urlencode, urlsplit
 from django.core.handlers.wsgi import WSGIRequest
 from django.db import transaction
 from django.urls import resolve
+from rest_framework.response import Response
 from rest_framework.utils.encoders import JSONEncoder
 from rest_framework_simplejwt.tokens import AccessToken
 
@@ -38,6 +39,8 @@ def call_api(
     request.resolver_match = match
     with transaction.atomic():
         response = match.func(request, *match.args, **match.kwargs)
+        if not isinstance(response, Response):
+            raise ApiRefused("This is a file. The user can open it on its page.")
         if response.status_code >= 400:
             raise ApiRefused(_reason(response))
     return json.loads(json.dumps(response.data, cls=JSONEncoder))

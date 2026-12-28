@@ -87,6 +87,7 @@ Responses and events must have explicit serializers or schemas. Never make the f
 - Record every paid model call, including repair calls, immediately after it succeeds.
 - Close async clients in the same event-loop lifecycle that created them.
 - Bound retries and make each attempt visible in logs and billing.
+- Ask DARE offers the endpoints of the parts of DARE listed in `mcp/domain/resources.py` by itself. Say in the docstring what an endpoint does and declare its body with `@extend_schema`; `python manage.py ask_dare_endpoints` lists what is missing. A price, a warning or better words for the card go into the app's `api/ask_dare.py`.
 
 ## 7. Tools and skills
 
