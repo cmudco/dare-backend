@@ -118,7 +118,11 @@ def _list_files(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "id": file.id,
                 "name": file.name,
                 "status": file.get_status_display(),
-                "stage": file.get_processing_stage_display(),
+                "stage": (
+                    file.get_processing_stage_display()
+                    if file.status == FileStatus.PROCESSING
+                    else None
+                ),
                 "error": file.error_message or None,
                 "tags": [tag.label for tag in file.tags.all()],
                 "folders": [folder.name for folder in file.folders.all()],

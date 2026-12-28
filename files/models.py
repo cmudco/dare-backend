@@ -113,7 +113,7 @@ class File(BaseModel):
     processing_stage = models.CharField(
         max_length=20,
         choices=FileProcessingStage.choices,
-        default=FileProcessingStage.PARSING,
+        default=FileProcessingStage.QUEUED,
         help_text="Current ingestion phase shown while the background job runs",
     )
     processing_journey = models.JSONField(
