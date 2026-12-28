@@ -48,6 +48,8 @@ class ProposalAgentSerializer(serializers.Serializer):
     options = ProposalModelOptionSerializer(many=True)
     enable_web_search = serializers.BooleanField()
     web_search_why = serializers.CharField(allow_blank=True)
+    # Cards from before agents could have other tools hold none.
+    tools = serializers.ListField(child=serializers.CharField(), default=list)
     selected_model_ref = serializers.CharField(allow_null=True)
 
 

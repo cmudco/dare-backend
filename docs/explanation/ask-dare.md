@@ -150,6 +150,12 @@ for files. A new version of an earlier reply is the exception: the earlier text 
 ### Suggestions
 
 `assistant/services/suggestion_service.py` looks at the page a user opens and at what they have, for
-example documents that make a chat expensive or files without a folder. The rules are plain queries, no
-model runs. A suggestion ends when it is no longer true; **Not now** rests it for 30 days, and each kind
-can be turned off for good.
+example documents that make a chat expensive, a folder that could be a graph, or a question that several
+chats began with. The rules are plain queries, no model runs; whether two first questions are the same is
+compared by the database, word for word. `PAGE_RULES` says which page raises what.
+
+A suggestion ends when it is no longer true. **Not now** rests it for 30 days, and each kind can be turned
+off for good. Most suggestions are about one thing, such as one graph. An idea, such as "make this an
+agent", has the subject `all` and rests as a whole, so the next page does not repeat it with another
+example. Sorting files or chats comes back 3 days after a yes, because new ones keep arriving. A tour is
+offered once.

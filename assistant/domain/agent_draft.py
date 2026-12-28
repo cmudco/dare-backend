@@ -1,10 +1,11 @@
 """A model-written agent setup inside a create_agent action.
 
 The assistant offers one to three models, each with a sentence on why it
-suits the user's task, whether (and why) to search the web, and optionally
-one of the user's own prompts it found for the task; the user picks one of
-the models when applying. Whether the models and prompt are the user's to
-use is checked against their data by the proposal service.
+suits the user's task, whether (and why) to search the web, other tools to
+turn on, and optionally one of the user's own prompts it found for the task;
+the user picks one of the models when applying. Whether the models and prompt
+are the user's to use, and the models can use the tools, is checked by the
+proposal service.
 """
 
 from dataclasses import dataclass
@@ -31,6 +32,7 @@ class AgentDraft:
     offers: Tuple[ModelOffer, ...]
     enable_web_search: bool
     web_search_why: str
+    tools: Tuple[str, ...]
     prompt: Optional[PromptSuggestion]
 
     @property
@@ -56,6 +58,7 @@ def parse_agent_draft(raw: Dict[str, Any]) -> AgentDraft:
             if searches
             else ""
         ),
+        tools=tuple(dict.fromkeys(raw.get("tools", ()))),
         prompt=_prompt(raw.get("prompt")),
     )
 

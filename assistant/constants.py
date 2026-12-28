@@ -84,8 +84,20 @@ LONG_CHAT_MESSAGES = 30
 REPEATED_SETUP_CHATS = 3
 UNSORTED_FILES = 10
 UNSORTED_CHATS = 15
+UNUSED_FILES = 3
+# Fewer documents have little to connect.
+GRAPH_WORTHY_FILES = 3
+# What someone does again and again within this many days is a habit.
+SUGGESTION_HABIT_DAYS = 60
+REPEATED_QUESTION_CHATS = 3
+# A shorter question is quicker typed than picked; a longer one is mostly pasted text.
+REPEATED_QUESTION_LENGTHS = (40, 1500)
+REPEATED_TOOLS_CHATS = 5
+REPEATED_RUNS = 3
 # How long an answer keeps the same suggestion away; turning its kind off lasts.
 SUGGESTION_REST_DAYS = 30
+# Sorting is never done for good, so a yes to it rests for less.
+SORTING_REST_DAYS = 3
 # Suggestions the list_suggestions tool returns.
 MAX_ACCOUNT_SUGGESTIONS = 10
 # Accounts with fewer chats than this are offered each page's tour.
@@ -149,6 +161,14 @@ PLANNED_TYPES = tuple(
 )
 
 
+class AgentTool(models.TextChoices):
+    """What a proposed agent can have on besides web search, by its field on Agent."""
+
+    WEB_FETCH = "web_fetch_enabled", _("reading web pages")
+    CODE_SANDBOX = "code_sandbox_enabled", _("running code")
+    ARTIFACTS = "artifacts_enabled", _("visuals and files")
+
+
 class SuggestionKind(models.TextChoices):
     """What Ask DARE can notice; users turn each kind off by its label."""
 
@@ -158,14 +178,21 @@ class SuggestionKind(models.TextChoices):
     REPEATED_SETUP = "repeated_setup", _("Sources picked again and again")
     FILES_FAILED = "files_failed", _("Files that could not be processed")
     FILES_UNSORTED = "files_unsorted", _("Files without a folder or tag")
+    FILES_UNUSED = "files_unused", _("Files no chat has used yet")
     CHATS_UNSORTED = "chats_unsorted", _("Chats without a project")
+    CHAT_FITS_PROJECT = "chat_fits_project", _("A chat that fits a project")
+    REPEATED_QUESTION = "repeated_question", _("Questions asked again and again")
+    REPEATED_TOOLS = "repeated_tools", _("Chats set up the same way")
     GRAPH_FAILED = "graph_failed", _("A knowledge graph that failed")
     GRAPH_AWAITS_APPROVAL = "graph_awaits_approval", _(
         "A knowledge graph waiting for approval"
     )
     GRAPH_OUTDATED = "graph_outdated", _("A knowledge graph with unread documents")
+    GRAPH_UNUSED = "graph_unused", _("A knowledge graph no chat uses yet")
+    FOLDER_TO_GRAPH = "folder_to_graph", _("A folder that could be a graph")
     RESEARCH_TO_REVIEW = "research_to_review", _("Research waiting for review")
     WORKFLOW_FAILED = "workflow_failed", _("A workflow run that failed")
+    WORKFLOW_ONE_BY_ONE = "workflow_one_by_one", _("Workflows run one by one")
     WALLET_LOW = "wallet_low", _("A low wallet balance")
     PAGE_TOUR = "page_tour", _("Page tours")
 

@@ -16,6 +16,7 @@ from assistant.constants import (
     PROPOSE_CHANGES,
     SEARCH_PLATFORM_DOCS,
     TOUR_PAGES,
+    AgentTool,
 )
 from billing.constants import USAGE_PERIOD_DAYS
 
@@ -172,7 +173,8 @@ LIST_MY_MODELS_TOOL = _function(
     "Flash) or budget (cheapest good option), all within the price limit "
     "for agents. Per model: model_ref (pass to create_agent), name, "
     "recommended_as, output price in USD per million tokens (null when "
-    "unknown), and whether it accepts images and can search the web.",
+    "unknown), whether it accepts images and can search the web, and which other "
+    "tools an agent with it can have.",
     {},
 )
 
@@ -306,6 +308,15 @@ _AGENT_SCHEMA = {
                 "up for this task, such as the official documentation."
             ),
         },
+        "tools": {
+            "type": "array",
+            "items": {"type": "string", "enum": AgentTool.values},
+            "description": (
+                "Other tools it has on: web_fetch_enabled opens web pages, "
+                "code_sandbox_enabled runs Python on files, artifacts_enabled makes "
+                "visuals, slides and documents."
+            ),
+        },
     },
     "required": ["options", "enable_web_search"],
 }
@@ -342,7 +353,7 @@ PROPOSE_CHANGES_TOOL = _function(
     "searched instead, which sends far fewer tokens.\n"
     "- reprocess_files: file_ids. Reads the stored files again from the start.\n"
     "- create_agent: name=agent name, agent={options (1-3 models, each "
-    "with why), enable_web_search, web_search_why, optional prompt "
+    "with why), enable_web_search, web_search_why, optional tools, optional prompt "
     "{prompt_id, why}, description}. The user picks the model on the card.",
     {
         "summary": {

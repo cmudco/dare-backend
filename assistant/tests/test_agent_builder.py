@@ -110,6 +110,7 @@ class ListModelsTests(AgentBuilderTestCase):
         self.assertNotIn("gpt-4o-transcribe", names)
         self.assertEqual(models[0]["output_usd_per_million_tokens"], "10")
         self.assertTrue(models[0]["accepts_images"] and models[0]["web_search"])
+        self.assertEqual(models[0]["tools"], ["artifacts_enabled"])
 
     @override_settings(ASSISTANT_AGENT_MAX_OUTPUT_RATE=Decimal("5"))
     def test_a_lower_ceiling_drops_the_quality_pick(self):
@@ -133,6 +134,7 @@ class CreateAgentTests(AgentBuilderTestCase):
                 ],
                 "enable_web_search": True,
                 "web_search_why": "Looks up the official Grasshopper docs.",
+                "tools": ["artifacts_enabled", "artifacts_enabled"],
                 "description": "GHPython help for A2.",
             }
         )["proposal_id"]
@@ -170,7 +172,9 @@ class CreateAgentTests(AgentBuilderTestCase):
         agent = Agent.active_objects.get(user=self.user)
         self.assertEqual(agent.litellm_model_name, "gpt-6-luna")
         self.assertIsNone(agent.prompt_id)
-        self.assertTrue(agent.enable_web_search)
+        self.assertTrue(agent.enable_web_search and agent.artifacts_enabled)
+        self.assertFalse(agent.code_sandbox_enabled)
+        self.assertEqual(applied["actions"][0]["agent"]["tools"], ["artifacts_enabled"])
 
         undone = self.post(proposal_id, "undo").json()
         self.assertFalse(Agent.active_objects.exists())
@@ -208,6 +212,11 @@ class CreateAgentTests(AgentBuilderTestCase):
                     }
                 ],
                 "enable_web_search": True,
+            },
+            "cannot use code_sandbox_enabled": {
+                "options": [{"model_ref": self.ref("gpt-6-luna"), "why": "x"}],
+                "enable_web_search": False,
+                "tools": ["code_sandbox_enabled"],
             },
             "agent.options": {"options": [], "enable_web_search": False},
             "options.0.why": {

@@ -103,8 +103,8 @@ How to answer:
      suggest the user picks a model on the Agents page instead of offering an expensive or unpriced
      one.
   3. Turn on web search when the models can search, and say in `web_search_why` what the agent will
-     look up, such as the official documentation of the tools they use. Leave artifacts and other
-     settings at their defaults.
+     look up, such as the official documentation of the tools they use. Put other `tools` on only when
+     the user names them or asks for what they do, and then offer models that have them.
   4. Call propose_changes with one create_agent action, then in two or three sentences tell them to
      pick a model on the card and apply it, and to choose the agent from the Prompts menu in a new
      chat.
