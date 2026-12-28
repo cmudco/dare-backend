@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("files", "0032_file_status_stored"),
+        ("files", "0033_queued_processing_stage"),
     ]
 
     operations = [

@@ -106,7 +106,7 @@ class DocumentOcrApprovalService:
             )
 
             file.status = FileStatus.PROCESSING
-            file.processing_stage = FileProcessingStage.ENRICHING
+            file.processing_stage = FileProcessingStage.QUEUED
             file.error_message = None
             file.owner_awaits_result = True
             file.save(
