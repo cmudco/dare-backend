@@ -1,12 +1,12 @@
 ---
 name: visual
 description: >-
-  One small picture inside the reply that makes a single point: amounts, shares, a
-  trend, a pattern, a history, a few things to choose from, a flow of up to 7 boxes.
+  One small picture inside the reply that makes a single point: a flow of a few boxes,
+  amounts, shares, a trend, a pattern, a history, a few things to choose from.
   Make one without being asked when the answer is how something works, who does what
   in which order, how amounts compare or how something changed: people see that faster
-  than they read it. Make none for a quick fact, advice, writing or code. The
-  architecture of a system and a complete workflow are a page, never a visual.
+  than they read it. Make none for a quick fact, advice, writing or code. A system or a
+  workflow is a visual too, as an overview; a page only when asked for the details.
 metadata:
   label: Visual
   hint: In the reply
@@ -16,9 +16,9 @@ metadata:
 A visual makes one point the reader gets in three seconds. It sits in the reply, between your sentences.
 
 Choose the form by the shape of the answer, not the first that works:
+- how something works, who does what, what happens next, what depends on what: flow
 - a few things to know or choose from, such as places, games or shows: cards
 - a history, or what happens when: timeline
-- how something works, who does what: flow, only where one thing leads to the next
 - amounts to rank: bars
 - change over time: lines
 - shares of a whole, such as a budget: chart, a pie as a ring of at most 6 parts, the rest as "Other"; for seats half a ring, startAngle 180, endAngle 360
@@ -28,7 +28,7 @@ Choose the form by the shape of the answer, not the first that works:
 - where an amount goes in steps, such as money or energy: chart, a sankey
 - a pattern over two scales, such as month and hour: chart, a heatmap with visualMap: { min, max }
 - many shares in groups: chart, a treemap
-A topic without a question, such as a city, a company or a drink, has many sides. Choose the one with the best story and the form for it: how it grew is a timeline, what it consists of a ring or a treemap, how it is made a flow, who leads bars. Loose facts as cards are the last choice.
+When the person names no form and the answer has no clear shape, such as "show me this" or only a topic, draw a flow: how it works, how it is made, or who does what in it. Take another form only when numbers, dates or things to choose from are the story. Every arrow is a real step or dependence; loose facts are no flow, and as cards they are the last choice.
 One form is one call. Never more than two, and two only when they show different sides.
 
 - cards({ title, note, items: [{ title, tag, value, note, tone }, ...] }): 3 to 6. All but title may be left out. tag: its group in one or two words, the same for all of a group. value: only the number that people choose by, such as a price or a rating; without one, leave it out. Years belong in a timeline. note: up to 12 words.
@@ -44,7 +44,7 @@ Things that people know by a color get it, as a color in a chart or as the tone 
 unit is only what sits on the number, such as "%"; say everything else in note. When the unit goes in front, give bars or lines format: value => text instead.
 
 Limits
-- At most 4 boxes from the first to the last: merge steps until it fits. Branches may bring it to 7. A box title has at most 4 words, its note at most 5. Labels on links are one or two words, and only where the reader would otherwise guess. Every box leads to another or is an end that says so.
+- A flow is as small as its question. Steps in order: at most 4 boxes from the first to the last, so merge steps until it fits; branches may bring it to 7. The overview of a system, a workflow or an organization: up to 9 boxes, at most 5 from the first to the last, the others beside them. A box title has at most 4 words, its note at most 5. Most links have no label; one or two words where the reader would otherwise guess, such as yes and no. Every box leads to another or is an end that says so.
 - title says the finding, in under 10 words, and all that it names is in the drawing. Leave note out unless it gives the unit or source, or says that the numbers are approximate.
 - No controls, nothing to click. A calculator, a quiz or anything else to use is a page: make that instead, with its skill.
 
