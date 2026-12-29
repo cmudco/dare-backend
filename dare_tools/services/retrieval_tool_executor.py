@@ -91,20 +91,21 @@ class RetrievalToolExecutor:
         failures = []
 
         if scope.embedding_ids or scope.tag_ids or scope.folder_ids:
-            file_ids = await collect_embedding_file_ids(
+            files_by_owner = await collect_embedding_file_ids(
                 list(scope.embedding_ids),
                 list(scope.tag_ids),
                 list(scope.folder_ids),
                 scope.user_id,
+                scope.file_owner_id,
             )
-            if file_ids:
+            for owner_id, owner_file_ids in files_by_owner.items():
                 try:
                     blocks.extend(
                         await sync_to_async(run_document_search)(
                             document_processor=document_processor,
                             query=query,
-                            file_ids=sorted(file_ids),
-                            vector_user_id=scope.file_owner_id or scope.user_id,
+                            file_ids=owner_file_ids,
+                            vector_user_id=owner_id,
                             payer_user_id=scope.user_id,
                             payer_bot_id=scope.payer_bot_id,
                             max_context_snippets=top_k,

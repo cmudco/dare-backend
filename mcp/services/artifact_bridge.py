@@ -15,6 +15,7 @@ from conversations.constants import ArtifactType
 from conversations.models import Artifact, Message
 from conversations.services.artifact_service import (create_artifact,
                                                      create_artifact_version)
+from core.helpers.public_http import AsyncPublicHTTPTransport
 from core.services.tool_loop.binding import ArtifactHost
 from mcp.models import MCPServer
 
@@ -103,11 +104,12 @@ def _validate_artifact_url(url: str, server_url: str) -> None:
         raise ValueError("MCP artifact URL is not on the configured server origin")
 
 
-async def _fetch_pdf(url: str, server_url: str) -> bytes:
-    _validate_artifact_url(url, server_url)
+async def _fetch_pdf(url: str, server: MCPServer) -> bytes:
+    _validate_artifact_url(url, server.remote_url)
     async with httpx.AsyncClient(
         timeout=FETCH_TIMEOUT_SECONDS,
         follow_redirects=False,
+        transport=AsyncPublicHTTPTransport() if server.public_network_only else None,
     ) as client:
         async with client.stream("GET", url) as response:
             response.raise_for_status()
@@ -142,13 +144,15 @@ async def _fetch_pdf(url: str, server_url: str) -> bytes:
 
 
 @sync_to_async
-def _get_server_url(server_slug: str) -> str:
+def _get_server(server_slug: str) -> MCPServer:
     server = (
-        MCPServer.active_objects.filter(slug=server_slug).only("remote_url").first()
+        MCPServer.active_objects.filter(slug=server_slug)
+        .only("remote_url", "public_network_only")
+        .first()
     )
     if not server or not server.remote_url:
         raise ValueError("The MCP server has no configured remote URL")
-    return server.remote_url
+    return server
 
 
 @sync_to_async
@@ -211,8 +215,8 @@ async def maybe_create_pdf_artifact(
         return BridgeResult(BridgeStatus.NOT_APPLICABLE)
 
     try:
-        server_url = await _get_server_url(server_slug)
-        pdf_bytes = await _fetch_pdf(url, server_url)
+        server = await _get_server(server_slug)
+        pdf_bytes = await _fetch_pdf(url, server)
         meta = _extract_document_meta(arguments)
         data_uri = "data:application/pdf;base64," + base64.b64encode(pdf_bytes).decode(
             "ascii"

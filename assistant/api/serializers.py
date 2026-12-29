@@ -4,8 +4,13 @@ from assistant.constants import (
     MESSAGE_MAX_LENGTH,
     PAGE_PATH_MAX_LENGTH,
     PLAN_MAX_ACTIONS,
+    SUGGESTION_SUBJECT_MAX_LENGTH,
     ProposalActionStatus,
     ProposalActionType,
+    SuggestionActionType,
+    SuggestionAnswer,
+    SuggestionKind,
+    SuggestionLevel,
 )
 from assistant.models import AssistantMessage, AssistantProposal
 
@@ -125,10 +130,54 @@ class AssistantThreadSerializer(serializers.Serializer):
     usage = AssistantUsageSerializer()
 
 
-class AssistantSendSerializer(serializers.Serializer):
-    """Socket ``send_message`` payload."""
+class PagePathSerializer(serializers.Serializer):
+    """The route the user is on."""
 
-    message = serializers.CharField(max_length=MESSAGE_MAX_LENGTH, trim_whitespace=True)
     path = serializers.RegexField(
         r"^/[\w\-/]*$", max_length=PAGE_PATH_MAX_LENGTH, default="/"
     )
+
+
+class AssistantSendSerializer(PagePathSerializer):
+    """Socket ``send_message`` payload."""
+
+    message = serializers.CharField(max_length=MESSAGE_MAX_LENGTH, trim_whitespace=True)
+
+
+class SuggestionActionSerializer(serializers.Serializer):
+    """The one step a suggestion offers; a prepared plan stays on the server."""
+
+    type = serializers.ChoiceField(choices=SuggestionActionType.choices)
+    label = serializers.CharField()
+    target = serializers.CharField()
+
+
+class SuggestionSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=SuggestionKind.choices)
+    subject = serializers.CharField()
+    level = serializers.ChoiceField(choices=SuggestionLevel.choices)
+    title = serializers.CharField()
+    detail = serializers.CharField()
+    action = SuggestionActionSerializer()
+
+
+class SuggestionKeySerializer(serializers.Serializer):
+    """Names one shown suggestion."""
+
+    kind = serializers.ChoiceField(choices=SuggestionKind.choices)
+    subject = serializers.CharField(max_length=SUGGESTION_SUBJECT_MAX_LENGTH)
+
+
+class SuggestionAnswerSerializer(SuggestionKeySerializer):
+    answer = serializers.ChoiceField(choices=SuggestionAnswer.choices)
+
+
+class PrepareSuggestionSerializer(SuggestionKeySerializer, PagePathSerializer):
+    pass
+
+
+class MutedSuggestionSerializer(serializers.Serializer):
+    """A kind of suggestion the user turned off."""
+
+    kind = serializers.ChoiceField(choices=SuggestionKind.choices)
+    label = serializers.CharField()

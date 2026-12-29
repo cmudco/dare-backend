@@ -3,12 +3,14 @@ from decimal import Decimal
 from typing import Dict, Optional
 
 from channels.db import database_sync_to_async
-from djangorestframework_camel_case.util import camelize
 
+from assessments.services.lock import scope_to_running_assessment
+from common.casing import camelize_payload
 from conversations.api.serializers import MessageSerializer
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
 from conversations.services.message_query_service import messages_for_display
+from conversations.services.turn_files import conversation_files
 from core.constants import BackgroundTask
 from core.services.background_model_service import (
     BackgroundModelService,
@@ -16,7 +18,7 @@ from core.services.background_model_service import (
 )
 from core.services.billing_service import BillingService
 from core.services.dtos import LLMDescriptor
-from files.models import File, Tag
+from files.models import Tag
 from users.models import User
 
 logger = logging.getLogger(__name__)
@@ -48,7 +50,7 @@ class ConversationService:
         serialized_messages = await database_sync_to_async(
             lambda: MessageSerializer(reversed(messages), many=True).data
         )()
-        return camelize(serialized_messages)
+        return camelize_payload(serialized_messages)
 
     async def create_message(
         self,
@@ -61,52 +63,28 @@ class ConversationService:
         embedding_ids: list = None,
         descriptor: Optional[LLMDescriptor] = None,
     ) -> Message:
-        """Create a new message with file attachments and tags.
-
-        Persists the dispatch target via three discriminated fields (rules.md
-        §11): real-LLM messages set ``llm``; LiteLLM-routed messages leave
-        ``llm`` NULL and set ``litellm_key`` + ``litellm_model_name``. User
-        messages typically pass no descriptor (all three NULL).
-        """
-        if descriptor is not None and descriptor.is_synthetic:
-            llm_fk = None
-            litellm_key = descriptor.litellm_key
-            litellm_model_name = descriptor.litellm_model_name
-        elif descriptor is not None:
-            llm_fk = descriptor.llm
-            litellm_key = None
-            litellm_model_name = None
-        else:
-            llm_fk = None
-            litellm_key = None
-            litellm_model_name = None
-
+        """Create a new message with file attachments and tags."""
         message = await database_sync_to_async(
             lambda: Message.active_objects.create(
                 conversation=conversation,
                 sender_type=sender_type,
                 message=message_content,
                 sender=sender,
-                llm=llm_fk,
-                litellm_key=litellm_key,
-                litellm_model_name=litellm_model_name,
                 cost=Decimal("0.000000") if sender_type == SenderType.PLAYER else None,
+                **(descriptor.message_fields if descriptor else {}),
             )
         )()
 
         all_file_ids = list(set((file_ids or []) + (embedding_ids or [])))
 
         if all_file_ids:
-            # For forked conversations, allow files from both current user and original owner
+
             def _get_accessible_files():
-                allowed_user_ids = [conversation.user_id]
-                if conversation.file_owner_id:
-                    allowed_user_ids.append(conversation.file_owner_id)
                 # Ids only: a full row carries the file's whole parsed document.
                 return list(
-                    File.active_objects.filter(
-                        pk__in=all_file_ids, user_id__in=allowed_user_ids
-                    ).values_list("pk", flat=True)
+                    conversation_files(conversation)
+                    .filter(pk__in=all_file_ids)
+                    .values_list("pk", flat=True)
                 )
 
             files = await database_sync_to_async(_get_accessible_files)()
@@ -125,10 +103,13 @@ class ConversationService:
     async def get_conversation(
         self, conversation_id: str, user: "User"
     ) -> Optional[Conversation]:
-        """Retrieve a conversation by ID for the given user."""
+        """A conversation the user owns and may open right now."""
         return await database_sync_to_async(
-            lambda: Conversation.active_objects.filter(
-                conversation_id=conversation_id, user=user
+            lambda: scope_to_running_assessment(
+                Conversation.active_objects.filter(
+                    conversation_id=conversation_id, user=user
+                ),
+                user,
             ).first()
         )()
 
@@ -219,35 +200,15 @@ class ConversationService:
             title = title[:119].rstrip() + "…"
         return title or "New Chat"
 
-    async def get_latest_user_message(
-        self, conversation: Conversation
-    ) -> Optional[Message]:
-        """Retrieve the latest user message."""
-        return await database_sync_to_async(
-            lambda: Message.active_objects.filter(
-                conversation=conversation, sender_type=SenderType.PLAYER
-            )
-            .order_by("-created_at")
-            .first()
-        )()
-
-    async def edit_message(
-        self, message_id: str, new_content: str, conversation: Conversation
-    ) -> Message:
-        """Edit the latest user message."""
-        message = await database_sync_to_async(
-            lambda: Message.active_objects.get(id=message_id)
-        )()
-        latest_user_message = await self.get_latest_user_message(conversation)
-        if not latest_user_message or str(latest_user_message.id) != message_id:
-            raise ValueError("Can only edit the latest user message")
-
+    async def edit_message(self, message: Message, new_content: str) -> None:
+        """Replace a user message's text, keeping the first version."""
         if not message.is_edited:
             message.original_message = message.message
             message.is_edited = True
         message.message = new_content
-        await database_sync_to_async(message.save)()
-        return message
+        await database_sync_to_async(message.save)(
+            update_fields=["message", "original_message", "is_edited"]
+        )
 
     def finalize_ai_message_with_billing(
         self, message_obj: Message, ai_response: str, token_usage: Dict

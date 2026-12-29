@@ -29,6 +29,8 @@ Subscribe to real-time updates for a conversation. Returns conversation history 
 
 **Callback response:** `{ success: boolean, error?: string, conversationId?: string }`
 
+While the user sits an assessment, only that assessment's chats can be subscribed to.
+
 After subscribing, the server emits a `message` event with `type: 'conversation_history'` containing full message history, then one `generation_active` event per AI turn still streaming in that conversation.
 
 #### `unsubscribe_conversation`
@@ -49,7 +51,6 @@ Send a chat message. Triggers LLM streaming response.
 |---|---|---|---|
 | `conversationId` | `string` | Yes | Conversation UUID |
 | `message` | `string` | Yes | User message text |
-| `active_artifact_id` | `number` | No | Currently open artifact (for intent detection) |
 | *(additional fields)* | `any` | No | Model config, file IDs, etc. |
 
 **Callback response:** `{ success: boolean, error?: string }`
@@ -69,13 +70,14 @@ Send an audio recording for transcription + LLM response.
 
 #### `edit_message`
 
-Edit a previously sent message. Triggers re-generation of AI response.
+Replace the text of the latest user message and answer it again in place of the earlier reply (or with a new reply if that one was deleted). The edit is saved only when the turn may run; otherwise an `error` event says why and nothing changes. An older message is refused with `invalid_edit`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `conversationId` | `string` | Yes | Conversation UUID |
-| `messageId` | `string` | Yes | Message ID to edit |
+| `message_id` | `string` | Yes | ID of the user message to edit |
 | `message` | `string` | Yes | New message content |
+| *(additional fields)* | `any` | No | The same model config and source IDs as `send_message` |
 
 **Callback response:** `{ success: boolean, error?: string }`
 
@@ -91,27 +93,20 @@ Regenerate an AI response for a specific message.
 
 **Callback response:** `{ success: boolean, error?: string }`
 
-#### `continue_artifact`
+#### `respond_tool_approval`
 
-Resume generation of a paused artifact.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `conversationId` | `string` | Yes | Conversation UUID |
-| `artifactId` | `number` | Yes | Artifact ID to continue |
-
-**Callback response:** `{ success: boolean, error?: string }`
-
-#### `pause_artifact`
-
-Pause an in-progress artifact generation.
+Answer the tool calls that are waiting for the user (see [interaction modes](../explanation/tool-loop.md#3-interaction-modes)). Only the conversation's owner can answer, from any connected tab.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `conversationId` | `string` | Yes | Conversation UUID |
-| `artifactId` | `number` | Yes | Artifact ID to pause |
+| `messageId` | `number` | Yes | AI message the calls belong to |
+| `answers` | `object[]` | Yes | One entry per call, as below |
+| `answers[].toolCallId` | `string` | Yes | The waiting call |
+| `answers[].decision` | `'approve'` \| `'approve_in_chat'` \| `'skip'` | Yes | `approve_in_chat` also stops asking for this tool in this chat |
+| `answers[].arguments` | `object` | No | The full arguments, when the user changed any; names exactly as the service defines them |
 
-**Callback response:** `{ success: boolean, error?: string }`
+**Callback response:** `{ success: true }`, or `{ error: string }` when any named call is no longer waiting; then none of the answers is recorded.
 
 ### Server → client events
 
@@ -273,14 +268,15 @@ Sent after `subscribe_conversation` for each AI message whose turn is still stre
 
 #### `message` (type: `edit_message`)
 
-Confirmation that a message was edited.
+The edited user message, with the same fields as `message`. The new reply follows as `message` and `ai_stream` events.
 
 ```typescript
 {
   type: 'edit_message',
   id: number,
   message: string,
-  isEdited: boolean
+  isEdited: true,
+  originalMessage: string     // The first version
 }
 ```
 

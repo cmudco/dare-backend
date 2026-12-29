@@ -13,7 +13,11 @@ from django.utils import timezone
 from assistant.constants import ProposalActionStatus
 from assistant.constants import ProposalActionType as Type
 from assistant.constants import ProposalStatus
-from assistant.domain.change_plan import PlannedAction, parse_change_plan
+from assistant.domain.change_plan import (
+    GRAPH_IN_CHATS,
+    PlannedAction,
+    parse_change_plan,
+)
 from assistant.models import AssistantProposal
 from assistant.services.agent_builder import (
     ModelChoiceInvalid,
@@ -25,12 +29,22 @@ from assistant.services.agent_builder import (
 from assistant.services.proposal_actions import (
     HANDLERS,
     find_folder,
+    find_graph,
     find_project,
     find_tag,
     live_chats,
     live_files,
 )
+from feature_flags.constants import ENABLE_RAG
+from feature_flags.services import is_flag_enabled_for_user
 from files.models import Tag
+from knowledge_graph.models import KnowledgeGraph
+from users.constants import InteractionMode
+
+MANUAL_CHANGES_ERROR = (
+    "The user works in Manual mode, so you cannot prepare changes. Tell them how "
+    "to do it themselves, one step at a time."
+)
 
 
 class ProposalNotFound(Exception):
@@ -46,6 +60,8 @@ _EXISTING_TARGET = {
     Type.REMOVE_TAG: ("tag", find_tag),
     Type.REMOVE_FROM_PROJECT: ("project", find_project),
     Type.DELETE_PROJECT: ("project", find_project),
+    Type.ADD_GRAPH_TO_CHATS: ("knowledge graph", find_graph),
+    Type.REMOVE_GRAPH_FROM_CHATS: ("knowledge graph", find_graph),
 }
 _NEW_TARGET = {
     Type.ADD_TO_FOLDER: find_folder,
@@ -86,6 +102,18 @@ def propose_changes(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def propose_in_mode(user, arguments: Dict[str, Any], mode: str) -> Dict[str, Any]:
+    """``mode`` decides what a plan of changes becomes: refused in Manual, a
+    card to review in Augmented, applied (with Undo) in Automated."""
+    if mode == InteractionMode.MANUAL:
+        return {"success": False, "error": MANUAL_CHANGES_ERROR}
+    result = propose_changes(user, arguments)
+    if mode == InteractionMode.AUTOMATED and result["success"]:
+        apply_actions(user, result["proposal_id"])
+        result["applied"] = True
+    return result
+
+
 def _reference_errors(user, actions, file_names, chat_titles, roster) -> List[str]:
     errors = []
     unknown_files = sorted({i for a in actions for i in a.file_ids} - file_names.keys())
@@ -117,9 +145,22 @@ def _reference_errors(user, actions, file_names, chat_titles, roster) -> List[st
             and Tag.objects.filter(label__iexact=action.name).exists()
         ):
             errors.append(f'The tag name "{action.name}" is taken; pick another.')
+        if action.type in GRAPH_IN_CHATS:
+            errors.extend(_graph_errors(user, action.name))
         if action.agent is not None:
             errors.extend(draft_errors(action.agent, roster, user))
     return errors
+
+
+def _graph_errors(user, name: str) -> List[str]:
+    if not is_flag_enabled_for_user(user, ENABLE_RAG):
+        return ["Knowledge graphs are turned off for this user."]
+    if KnowledgeGraph.objects.filter(user=user, name__iexact=name).count() > 1:
+        return [
+            f'More than one knowledge graph is named "{name}". Ask the user to '
+            "rename one on the Knowledge graphs page first."
+        ]
+    return []
 
 
 def _stored(

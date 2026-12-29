@@ -1,6 +1,11 @@
 from django.db.models import Prefetch, QuerySet
 
-from conversations.models import Artifact, Conversation, Message
+from conversations.models import (
+    Artifact,
+    Conversation,
+    Message,
+    MessageToolCall,
+)
 from files.models import File
 
 
@@ -39,7 +44,9 @@ def messages_for_display(conversation: Conversation) -> QuerySet[Message]:
             "tags",
             "snippets__library",
             "web_search_sources",
-            "mcp_tool_calls",
+            Prefetch(
+                "mcp_tool_calls", queryset=MessageToolCall.objects.defer("model_text")
+            ),
             Prefetch("artifacts", queryset=Artifact.active_objects.all()),
         )
     )

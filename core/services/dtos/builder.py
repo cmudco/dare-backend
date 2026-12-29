@@ -1,7 +1,7 @@
 """Builder pattern for constructing LLMQueryRequest from dictionaries."""
 
 from dataclasses import replace
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from conversations.constants import SOCRATIC_HISTORY_LIMIT, Provider, RagMode
 from core.services.image_formats import to_provider_data_url
@@ -89,6 +89,7 @@ class LLMQueryRequestBuilder:
         message_obj: Optional[Any] = None,
         workflow_run_step_obj: Optional[Any] = None,
         platform: Optional[str] = None,
+        held_tools: Tuple[str, ...] = (),
     ) -> LLMQueryRequest:
         """Build LLMQueryRequest from WebSocket message data.
 
@@ -101,25 +102,16 @@ class LLMQueryRequestBuilder:
             message_obj: Optional Message model instance
             workflow_run_step_obj: Optional WorkflowRunStep instance
             platform: Platform name (for Socratic mode detection)
+            held_tools: Provider tools the model must ask the user for first
 
         Returns:
             Fully constructed LLMQueryRequest with conversation defaults applied
         """
-        # Determine file_owner_id: prioritize message_data, fall back to conversation
-        # This handles forked conversations where file_owner_id is set on the conversation
-        file_owner_id = message_data.get("file_owner_id")
-        if (
-            not file_owner_id
-            and conversation
-            and hasattr(conversation, "file_owner_id")
-        ):
-            file_owner_id = conversation.file_owner_id
-
         # Build context config
         context = ContextConfig(
             file_ids=message_data.get("file_ids", []),
             embedding_ids=message_data.get("embedding_ids", []),
-            file_owner_id=file_owner_id,  # For forked conversations or bot creator's ID
+            file_owner_id=message_data.get("file_owner_id"),
             media_ids=message_data.get("media_ids", []),
             tag_ids=message_data.get("tag_ids", []),
             folder_ids=message_data.get("folder_ids", []),
@@ -194,6 +186,7 @@ class LLMQueryRequestBuilder:
             web_search_enabled=message_data.get("web_search_enabled", False),
             web_fetch_enabled=message_data.get("web_fetch_enabled", False),
             code_sandbox_enabled=message_data.get("code_sandbox_enabled", False),
+            held_tools=held_tools,
             image_generation_enabled=message_data.get(
                 "image_generation_enabled", False
             ),

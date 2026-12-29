@@ -15,7 +15,9 @@ from conversations.constants import SenderType
 from conversations.models import LLM, Conversation, Message
 from data_exports.constants import ExportScope
 from data_exports.services import export_service, restore_service
+from data_exports.services.archive import read_archive, write_archive
 from prompts.models import Prompt
+from users.constants import InteractionMode, ProactiveHelp
 from workflows.models import Workflow, WorkflowEdge, WorkflowNode
 from workflows.models.nodes import StartNodeData, StepNodeData
 
@@ -50,6 +52,29 @@ class RoundTripTests(TestCase):
         restored = Conversation.active_objects.get(user=self.target)
         self.assertNotEqual(restored.conversation_id, original.conversation_id)
         self.assertTrue(restored.conversation_id)
+
+    def test_interaction_mode_of_the_account_and_of_each_chat_come_back(self):
+        self.source.interaction_mode = InteractionMode.MANUAL
+        self.source.proactive_help = ProactiveHelp.QUIET
+        self.source.save(update_fields=["interaction_mode", "proactive_help"])
+        for title, mode in (("Own", InteractionMode.AUTOMATED), ("Default", None)):
+            Conversation.active_objects.create(
+                user=self.source, title=title, interaction_mode=mode
+            )
+
+        self._restore_into_target()
+
+        self.target.refresh_from_db()
+        self.assertEqual(self.target.interaction_mode, InteractionMode.MANUAL)
+        self.assertEqual(self.target.proactive_help, ProactiveHelp.QUIET)
+        self.assertEqual(
+            dict(
+                Conversation.active_objects.filter(user=self.target).values_list(
+                    "title", "interaction_mode"
+                )
+            ),
+            {"Own": InteractionMode.AUTOMATED, "Default": None},
+        )
 
     def test_transcript_keeps_its_order_despite_auto_now_add(self):
         conversation = Conversation.active_objects.create(
@@ -161,6 +186,23 @@ class RoundTripTests(TestCase):
         self.assertEqual(restored.selected_file_ids, [])
         self.assertEqual(restored.selected_embedding_ids, [])
         self.assertIsNone(restored.file_owner_id)
+
+    def test_a_workflow_node_restores_node_data_and_nothing_else(self):
+        workflow = Workflow.objects.create(user=self.source)
+        start = StartNodeData.objects.create(title="Weekend in Zion")
+        self._node(workflow, "start-1", "start", start)
+        documents = read_archive(
+            export_service.build_archive(self.source, ExportScope.FULL)
+        )
+        nodes = documents["workflows.json"][0]["nodes"]
+        other = {"model": "users.user", "fields": {"email": "new@example.invalid"}}
+        nodes.append({**nodes[0], "node_id": "other-1", "data": other})
+
+        restore_service.restore_archive(self.target, write_archive(documents))
+
+        restored = WorkflowNode.objects.get(workflow__user=self.target)
+        self.assertEqual(restored.data_object.title, "Weekend in Zion")
+        self.assertFalse(User.objects.filter(email="new@example.invalid").exists())
 
     def test_an_archive_from_another_build_is_refused(self):
         with self.assertRaises(restore_service.RestoreError):

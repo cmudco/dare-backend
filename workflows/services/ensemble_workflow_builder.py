@@ -18,6 +18,7 @@ from typing import List, Optional
 from django.contrib.contenttypes.models import ContentType
 
 from conversations.models import LLM
+from core.services.dtos.ensemble_dto import ensemble_signature
 from prompts.models import Prompt
 from workflows.constants import Mode, WorkflowKind
 from workflows.models import (
@@ -112,10 +113,6 @@ PROMPTS = {
         "describe this process.",
     ),
 }
-
-
-def ensemble_signature(depth: str, responder_ids: List[int], chairman_id: int) -> str:
-    return f"{depth}:{','.join(str(i) for i in responder_ids)}>{chairman_id}"
 
 
 def get_or_create_prompt(user, role: str) -> Prompt:

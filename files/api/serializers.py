@@ -106,6 +106,8 @@ class FileUploadOptionsSerializer(serializers.Serializer):
         choices=DocumentProcessingMode.choices,
         default=DocumentProcessingMode.ADVANCED,
     )
+    # The uploader's folder to save the files into; the view scopes it.
+    folder_id = serializers.IntegerField(required=False)
 
 
 class FileSerializer(serializers.ModelSerializer):
@@ -128,6 +130,10 @@ class FileSerializer(serializers.ModelSerializer):
     # Headline counts only. The elements themselves are large, so the full
     # document model is served by the dedicated `structure` endpoint.
     failed_image_count = serializers.SerializerMethodField()
+    # Tokens of the whole text; None until a count is saved.
+    text_tokens = serializers.IntegerField(
+        source="token_counts.o200k", read_only=True, default=None
+    )
     structure_counts = serializers.SerializerMethodField()
     ocr = serializers.SerializerMethodField()
 
@@ -157,6 +163,7 @@ class FileSerializer(serializers.ModelSerializer):
             "is_shared_by_me",
             "is_shared_publicly",
             "page_count",
+            "text_tokens",
             "pages_without_text",
             "parser_name",
             "processing_mode",

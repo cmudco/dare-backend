@@ -208,7 +208,9 @@ async def build_standard_messages(
     with trace.stage("prompt") as stage:
         prompt = request.generation.system_prompt
         if prompt is None:
-            prompt = await get_prompt(request.generation.prompt_id)
+            prompt = await get_prompt(
+                request.generation.prompt_id, request.conversation
+            )
         prompt_chars = append_saved_system_prompt(messages, prompt)
         if prompt_chars:
             stage["chars"] = prompt_chars
@@ -250,7 +252,7 @@ async def build_standard_messages(
     elif request.context.file_ids:
         with trace.stage("files") as stage:
             file_contents = await get_full_file_contents(
-                request.context.file_ids, file_processor
+                request.context.file_ids, request.file_owner_ids, file_processor
             )
             for file_content in file_contents:
                 messages.append({"role": "user", "content": file_content["content"]})

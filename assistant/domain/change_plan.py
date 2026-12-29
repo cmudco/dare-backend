@@ -21,6 +21,8 @@ NAMED = {
     Type.ADD_TO_PROJECT,
     Type.REMOVE_FROM_PROJECT,
     Type.DELETE_PROJECT,
+    Type.ADD_GRAPH_TO_CHATS,
+    Type.REMOVE_GRAPH_FROM_CHATS,
     Type.CREATE_AGENT,
 }
 FILES_ONLY = {
@@ -29,6 +31,12 @@ FILES_ONLY = {
     Type.ADD_TAG,
     Type.REMOVE_TAG,
     Type.DELETE_FILES,
+}
+GRAPH_IN_CHATS = {Type.ADD_GRAPH_TO_CHATS, Type.REMOVE_GRAPH_FROM_CHATS}
+CHATS_ONLY = {
+    Type.DELETE_CONVERSATIONS,
+    Type.SEARCH_FILES_IN_CHATS,
+    *GRAPH_IN_CHATS,
 }
 PROJECT_MEMBERSHIP = {Type.ADD_TO_PROJECT, Type.REMOVE_FROM_PROJECT}
 PROJECT_NAMED = {
@@ -108,7 +116,7 @@ def _action(entry: Any, label: str, errors: List[str]) -> Optional[PlannedAction
     if kind in PROJECT_MEMBERSHIP and not (file_ids or conversation_ids):
         errors.append(f"{label} needs file_ids or conversation_ids.")
         return None
-    if kind == Type.DELETE_CONVERSATIONS and (not conversation_ids or file_ids):
+    if kind in CHATS_ONLY and (not conversation_ids or file_ids):
         errors.append(f"{label} needs conversation_ids and no file_ids.")
         return None
     if kind in (Type.CREATE_PROJECT, Type.DELETE_PROJECT) and (

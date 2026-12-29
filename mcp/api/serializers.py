@@ -2,14 +2,22 @@
 Serializers for MCP API.
 """
 
+from django.db.models import Q
 from rest_framework import serializers
+from core.helpers.public_http import is_public_url
 from mcp.constants import MCPAuthType, MCPTransport
 from mcp.models import MCPServer, UserMCPConnection, MCPToolExecution
 from mcp.services.credential_service import MCPCredentialService
+from mcp.services.server_access import visible_servers
 
 
 class MCPServerSerializer(serializers.ModelSerializer):
-    """Serializer for listing available MCP servers."""
+    """
+    Serializer for listing available MCP servers. ``created_by`` is null here: only
+    reviewers see it, through ``MCPServerReviewSerializer``.
+    """
+
+    created_by = serializers.SerializerMethodField()
 
     class Meta:
         model = MCPServer
@@ -22,13 +30,51 @@ class MCPServerSerializer(serializers.ModelSerializer):
             'transport',
             'auth_type',
             'remote_url',
+            'oauth_authorize_url',
+            'oauth_token_url',
+            'oauth_registration_url',
             'required_credentials',
             'credentials_help_url',
             'setup_guide',
+            'review_status',
+            'created_by',
             'is_active',
             'created_at',
         ]
         read_only_fields = fields
+
+    def get_created_by(self, server) -> None:
+        return None
+
+
+class MCPServerSubmitterSerializer(serializers.Serializer):
+    """The person who added a server, as its reviewers see them."""
+
+    name = serializers.CharField(source='get_full_name')
+    email = serializers.EmailField()
+
+
+class MCPServerReviewSerializer(MCPServerSerializer):
+    """A server as its reviewers see it, with who added it."""
+
+    created_by = MCPServerSubmitterSerializer(read_only=True)
+
+
+class MCPServerSelectionField(serializers.PrimaryKeyRelatedField):
+    """
+    Servers selected on a saved record (``many=True``): any its owner may use, plus
+    those already on it, since access can end after a server was selected. The owner
+    is ``context["owner"]``, or else the requesting user. Running a server's tools
+    checks access again.
+    """
+
+    def get_queryset(self):
+        owner = self.context.get('owner') or self.context['request'].user
+        allowed = Q(pk__in=visible_servers(owner))
+        saved = self.parent.parent.instance
+        if saved is not None:
+            allowed |= Q(pk__in=getattr(saved, self.parent.source).values('pk'))
+        return MCPServer.all_objects.filter(allowed)
 
 
 class MCPServerCreateSerializer(serializers.ModelSerializer):
@@ -54,10 +100,14 @@ class MCPServerCreateSerializer(serializers.ModelSerializer):
             'required_credentials',
             'credentials_help_url',
             'setup_guide',
+            'review_status',
             'is_active',
             'created_at',
         ]
-        read_only_fields = ['id', 'created_at']
+        read_only_fields = ['id', 'review_status', 'created_at']
+
+    # DARE itself calls these; the authorize URL only opens in the user's browser.
+    SERVER_SIDE_URL_FIELDS = ('remote_url', 'oauth_token_url', 'oauth_registration_url')
 
     def validate(self, attrs):
         transport = attrs.get('transport', MCPTransport.STREAMABLE_HTTP)
@@ -78,6 +128,13 @@ class MCPServerCreateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 'remote_url': 'Remote MCP URL must use HTTPS.'
             })
+
+        for field in self.SERVER_SIDE_URL_FIELDS:
+            url = attrs.get(field)
+            if url and not is_public_url(url):
+                raise serializers.ValidationError({
+                    field: 'This address must be reachable on the public internet.'
+                })
 
         if auth_type == MCPAuthType.OAUTH2:
             registration_url = attrs.get('oauth_registration_url', '')
@@ -114,7 +171,7 @@ class UserMCPConnectionSerializer(serializers.ModelSerializer):
     """
     server = MCPServerSerializer(read_only=True)
     server_slug = serializers.SlugRelatedField(
-        queryset=MCPServer.active_objects.all(),
+        queryset=MCPServer.active_objects.none(),
         slug_field='slug',
         write_only=True,
         source='server'
@@ -141,6 +198,14 @@ class UserMCPConnectionSerializer(serializers.ModelSerializer):
             'auth_metadata', 'last_used_at', 'created_at', 'updated_at'
         ]
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Only a request can write; without one this serializer only reads.
+        if 'request' in self.context:
+            self.fields['server_slug'].queryset = visible_servers(
+                self.context['request'].user
+            )
+
     def get_masked_credentials(self, obj):
         """Return masked version of stored credentials."""
         if not obj.encrypted_credentials:
@@ -162,7 +227,7 @@ class UserMCPConnectionCreateSerializer(serializers.Serializer):
     Serializer for creating/updating MCP connections with credentials.
     """
     server_slug = serializers.SlugRelatedField(
-        queryset=MCPServer.active_objects.all(),
+        queryset=MCPServer.active_objects.none(),
         slug_field='slug',
         source='server'
     )
@@ -170,6 +235,12 @@ class UserMCPConnectionCreateSerializer(serializers.Serializer):
         child=serializers.CharField(allow_blank=True),
         help_text="Credential key-value pairs"
     )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['server_slug'].queryset = visible_servers(
+            self.context['request'].user
+        )
 
     def validate(self, attrs):
         """Validate required credentials are provided."""

@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from django.test import SimpleTestCase
 
@@ -38,6 +38,22 @@ class ChatNamespaceDisconnectTests(SimpleTestCase):
         )
         self.assertEqual(namespace.sessions, {})
         self.assertEqual(namespace.coordinators, {})
+
+    async def test_unsubscribing_only_pauses_a_chat_the_socket_joined(self):
+        namespace = ChatNamespace()
+        namespace.sessions["socket-id"] = {
+            "user": SimpleNamespace(id=7),
+            "subscriptions": {"joined"},
+        }
+        namespace._pause_conversation_artifacts = AsyncMock()
+
+        with patch("conversations.namespaces.chat.sio", AsyncMock()):
+            for conversation_id in ("elsewhere", "joined"):
+                await namespace.on_unsubscribe_conversation(
+                    "socket-id", {"conversationId": conversation_id}
+                )
+
+        namespace._pause_conversation_artifacts.assert_awaited_once_with("joined")
 
     async def test_disconnect_accepts_legacy_call_without_reason(self):
         namespace = ChatNamespace()

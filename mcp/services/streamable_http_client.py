@@ -7,6 +7,7 @@ from typing import Optional
 
 import httpx
 
+from core.helpers.public_http import AsyncPublicHTTPTransport
 from mcp.services.base_client import BaseMCPClient
 from mcp.services.client_dtos import MCPConnectionConfig
 from mcp.services.mcp_client import (
@@ -33,7 +34,12 @@ class StreamableHTTPMCPClient(BaseMCPClient):
         self.request_id = 0
         self._initialized = False
         self._session_id: Optional[str] = None
-        self._client = httpx.AsyncClient(timeout=config.timeout)
+        self._client = httpx.AsyncClient(
+            timeout=config.timeout,
+            transport=(
+                AsyncPublicHTTPTransport() if config.public_network_only else None
+            ),
+        )
 
     async def initialize(self) -> dict:
         response = await self._send_request("initialize", {

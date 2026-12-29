@@ -11,10 +11,10 @@ from conversations.api.views import (
     ArtifactDownloadView,
     FeedbackViewSet,
     ModelCardDataViewSet,
-    AnonymousConversationsView,
 )
 from conversations.api.ensemble_views import EnsemblePresetViewSet
 from conversations.api.internal_views import (
+    AnonymousConversationsView,
     InternalBotModelCheckView,
     InternalUserConversationsView,
     InternalConversationMessagesView,
@@ -42,9 +42,8 @@ urlpatterns = [
     path('artifacts/<int:artifact_id>/status/', ArtifactStatusView.as_view(), name='artifact-status'),
     path('artifacts/<int:artifact_id>/content/', ArtifactContentView.as_view(), name='artifact-content'),
     path('artifacts/<int:artifact_id>/download/', ArtifactDownloadView.as_view(), name='artifact-download'),
-    # Anonymous conversations endpoint (JWT authenticated)
-    path('anonymous-conversations/', AnonymousConversationsView.as_view(), name='anonymous-conversations'),
     # Internal endpoints for service-to-service communication (SocraticBots -> DARE)
+    path('anonymous-conversations/', AnonymousConversationsView.as_view(), name='anonymous-conversations'),
     path('internal/bot-model-check/', InternalBotModelCheckView.as_view(), name='internal-bot-model-check'),
     path('internal/user-conversations/', InternalUserConversationsView.as_view(), name='internal-user-conversations'),
     path('internal/conversations/<str:conversation_id>/messages/', InternalConversationMessagesView.as_view(), name='internal-conversation-messages'),

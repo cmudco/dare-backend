@@ -19,7 +19,18 @@ All endpoints require JWT authentication unless noted otherwise. Include the acc
 Authorization: Bearer <access_token>
 ```
 
-Get tokens from `POST /users/api/dj-rest-auth/login/` and refresh them with `POST /users/api/dj-rest-auth/token/refresh/`.
+`POST /users/api/dj-rest-auth/login/` returns the access token as `access`. The refresh token is never
+in a response body: login sets it as the `dare_refresh` cookie (HttpOnly, Secure, `SameSite=Strict`,
+sent only to `/users/api/dj-rest-auth/`).
+
+- `POST /users/api/dj-rest-auth/token/refresh/` with that cookie returns a new `access` and rotates the
+  cookie. The old refresh token keeps working for 30 seconds, so a page that reloads mid-renewal is not
+  signed out; after that it is refused.
+- `POST /users/api/dj-rest-auth/logout/` with that cookie revokes the refresh token at once and clears
+  the cookie. An access token already issued stays valid until it expires.
+
+Browser clients must send these three requests with credentials (`withCredentials` in axios). Scripts need
+a client that keeps cookies.
 
 ## API overview
 
@@ -55,6 +66,33 @@ instructions. Multiple presets may share a name; clients identify them by ID.
 Apply migration `conversations.0100_ensemble_preset` before deploying the briefs
 frontend. It adds a table without changing existing conversations. Panel/council
 execution remains controlled by the existing `enable_ensemble` feature flag.
+
+## MCP servers added in the app
+
+`POST /mcp/api/servers/` (researchers and above) adds a hosted MCP server. A
+supervisor's or super admin's server is approved at once; anyone else's is
+`pending` and appears only to its creator and to reviewers (supervisors and super
+admins). Every server endpoint, connection, conversation or agent selection, and
+tool call uses that same visibility, so a pending server returns 404 to anyone
+else. `POST /mcp/api/servers/{slug}/approve/` (reviewers only) shows it to
+everyone. Both responses carry `reviewStatus`.
+
+The list, detail and approve responses also say where a server sends people:
+`oauthAuthorizeUrl`, `oauthTokenUrl` and `oauthRegistrationUrl` (strings, empty when
+unset). `createdBy` is `{name, email}` for reviewers; it is null for everyone else, and
+for a server an admin set up.
+
+A copied chat or workflow keeps only the servers its new owner may use. A chat, agent or
+workflow step that already holds a server its owner can no longer use still saves; the
+server's tools do not run.
+
+The remote URL, OAuth token URL and OAuth registration URL must resolve only to
+public addresses, or the request returns 400. DARE checks the address again on
+every request and redirect, and connects to the address it checked. An admin can
+turn off `public_network_only` in Django admin for a first-party server on
+DARE's own network; Quillmark is the only one. Apply migration
+`mcp.0014_mcpserver_review_and_network` before deploying: it approves every
+existing server.
 
 ## Transaction history and exports
 
@@ -142,7 +180,7 @@ signed-in user owns:
 | `PUT /api/assessments/owned/{groupId}/` | Create or replace the settings: `isActive`, `title`, `startsAt`, `endsAt`, `masterPrompt`, `savedPrompt`, `studentNote`, `allowedFeatures`. |
 | `GET /api/assessments/owned/{groupId}/participants/` | Each student with `conversationCount`, `messageCount` and `lastMessageAt`. |
 | `GET /api/assessments/owned/{groupId}/transcript/?student={userId}` | The record as flat message rows, for one student or everyone. |
-| `GET /api/assessments/owned/{groupId}/export/` | The whole record as CSV. |
+| `GET /api/assessments/owned/{groupId}/export/?student={userId}` | The record as CSV, for one student or everyone, named `transcript-<exam>-<student or all-students>-<exam date>.csv`. |
 
 `allowedFeatures` takes `web_search`, `artifacts` and `image_generation`.
 Everything else stays locked.
@@ -163,11 +201,28 @@ While an assessment runs for a user:
 - `GET /api/feature-flags/me/` reports every flag off except those listed in
   `assessments/domain/flags.py` and the flags of allowed features.
 - The model catalog follows the assessment group's model group.
+- Only the assessment group's LiteLLM key can route a chat. A student who
+  joined by code sees that key in `GET /api/billing/wallets/` for the length of
+  the assessment and is held to the group's per-member limit on it.
 - Deleting an assessment chat or message is a soft delete, and message text
   cannot be rewritten over REST, so the record stays complete.
 
 A group has one assessment. Changing its dates reopens the same assessment
 with the chats already made in it.
+
+## Interaction mode
+
+`manual`, `augmented` or `automated`; see [interaction modes](../explanation/tool-loop.md#3-interaction-modes).
+
+- The profile's `interactionMode` is the user's default.
+- A conversation's `interactionMode` overrides it for that chat. `null` follows
+  the default, so changing the default never overwrites a chat's own choice.
+- A conversation's `approvedTools` lists the tools the owner approved for that
+  chat. Remove a name to be asked again.
+- A conversation's `manualTools` lists the provider tools the owner turned on
+  for Manual mode: `web_search`, `web_fetch`, `code_sandbox`. Manual ignores
+  `webSearchEnabled`, `webFetchEnabled` and `codeSandboxEnabled`; the other
+  modes ignore `manualTools`.
 
 ## Document reprocessing and vision model selection
 

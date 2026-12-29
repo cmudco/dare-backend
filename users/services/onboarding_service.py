@@ -3,6 +3,8 @@
 import logging
 from decimal import Decimal
 
+from django.db import transaction
+
 from billing.constants import TransactionSourceChoice
 from billing.group_wallet import adopt_group_wallet
 from billing.models import Wallet
@@ -13,9 +15,19 @@ logger = logging.getLogger(__name__)
 DEFAULT_INITIAL_CREDIT = Decimal("5.00")
 
 
+class AccessCodeUnavailable(Exception):
+    """The access-code group is full, expired or switched off."""
+
+
 def onboard_user(user, code_group=None):
-    """Join an access-code group whose slot the caller already took, and grant the starting credit."""
+    """Take a slot in the access-code group, join it, and grant the starting credit.
+
+    Call it in the transaction that creates the account, so that a refusal
+    leaves neither behind.
+    """
     if code_group:
+        if not code_group.use_code():
+            raise AccessCodeUnavailable
         user.access_code_group = code_group
         user.platform_role = code_group.default_role
     user.save()
@@ -32,6 +44,7 @@ def onboard_user(user, code_group=None):
         logger.exception("Failed to apply initial wallet credit for user %s", user.id)
 
 
+@transaction.atomic
 def _grant_initial_credit(user, code_group):
     if getattr(user, "wallet", None) is None:
         Wallet.objects.create(user=user, balance=Decimal("0.00"))

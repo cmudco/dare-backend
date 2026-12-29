@@ -118,6 +118,15 @@ def _count_tokens(value: Any) -> int:
     return len(_encoder().encode(text, disallowed_special=()))
 
 
+def _text_only(message: Dict[str, Any]) -> Dict[str, Any]:
+    """The turn without its images, whose encoded bytes are not tokens."""
+    content = message.get("content")
+    if isinstance(content, list):
+        content = [part for part in content if part.get("type") == "text"]
+    kept = {key: value for key, value in message.items() if key != "images"}
+    return {**kept, "content": content}
+
+
 def estimate_usage(
     messages: List[Dict[str, Any]],
     tools: Optional[List[Dict[str, Any]]],
@@ -135,7 +144,9 @@ def estimate_usage(
     reported = {
         key: value for key, value in (observed or {}).items() if key != "provisional"
     }
-    input_tokens = reported.get("input_tokens") or _count_tokens([messages, tools])
+    input_tokens = reported.get("input_tokens") or _count_tokens(
+        [[_text_only(message) for message in messages], tools]
+    )
     output_tokens = max(reported.get("output_tokens") or 0, _count_tokens(output_text))
     counts = {"input_tokens": input_tokens, "output_tokens": output_tokens}
     estimated_fields = [

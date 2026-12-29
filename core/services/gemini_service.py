@@ -119,7 +119,7 @@ class GeminiService:
         """
         try:
             # Step 1: Prepare messages with vision if needed
-            prepared_messages = self._prepare_messages(messages, images)
+            prepared_messages = self.attach_images(messages, images)
 
             # Step 2: Create streaming response
             response_stream = await self._create_stream(
@@ -138,7 +138,7 @@ class GeminiService:
         except Exception as e:
             logger.exception("Error in Gemini stream_chat_completion")
             error_message = GeminiErrorHandler.format_error(e)
-            yield LLMStreamEvent.text_delta(f"Error: {error_message}")
+            yield LLMStreamEvent.provider_failure(error_message)
 
     async def get_chat_completion(
         self,
@@ -272,7 +272,7 @@ class GeminiService:
             return [cls._sanitize_response_schema(item) for item in value]
         return value
 
-    def _prepare_messages(
+    def attach_images(
         self, messages: List[Dict], images: Optional[List[Dict]]
     ) -> List[Dict]:
         """

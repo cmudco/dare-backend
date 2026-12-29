@@ -12,12 +12,18 @@ from assistant.domain.tool_schemas import (
     get_account_overview_schema,
     get_conversation_schema,
     get_project_schema,
+    get_usage_breakdown_schema,
+    list_my_connections_schema,
     list_my_conversations_schema,
     list_my_files_schema,
+    list_my_graphs_schema,
     list_my_models_schema,
     list_my_projects_schema,
-    search_my_prompts_schema,
+    list_my_research_schema,
+    list_my_workflows_schema,
+    list_suggestions_schema,
     propose_changes_schema,
+    search_my_prompts_schema,
     search_platform_docs_schema,
     start_page_tour_schema,
 )
@@ -777,6 +783,43 @@ def get_search_documents_tool_claude() -> Dict:
     }
 
 
+def search_tool_results_schema() -> Dict:
+    """search_tool_results tool definition in OpenAI format."""
+    return {
+        "type": "function",
+        "function": {
+            "name": "search_tool_results",
+            "description": (
+                "Search the full text of results that tools returned earlier in "
+                "this chat. Long results are dropped from the history, so look "
+                "here before you run a tool again, and before you say that "
+                "something is missing from what you read."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Words likely to appear in the result.",
+                    },
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Look only in this result.",
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "description": (
+                            "Read 8,000 characters in order from here, instead of "
+                            "searching. Needs tool_call_id and no query. Use it "
+                            "for the end of a list or a whole section."
+                        ),
+                    },
+                },
+            },
+        },
+    }
+
+
 def get_search_sessions_tool_openai() -> Dict:
     """Get search_sessions tool definition in OpenAI format."""
     return {
@@ -860,8 +903,8 @@ def _claude_schema(openai_schema: Callable[[], Dict]) -> Callable[[], Dict]:
 
 
 def _assistant_tool(slug: str, name: str, openai_schema: Callable[[], Dict]) -> Dict:
-    # Assistant-only: no DareTool row, so it never appears in the chat tool
-    # drawer; routed by ToolExecutionService (needs the requesting user).
+    # No DareTool row, so it never appears in the chat tool drawer; routed by
+    # ToolExecutionService (needs the requesting user).
     return {
         "name": name,
         "slug": slug,
@@ -973,6 +1016,9 @@ class DareToolRegistry:
             "get_claude_schema": get_search_sessions_tool_claude,
             "executor": None,  # Routed via ToolExecutionService (needs user scope + async ORM)
         },
+        "search_tool_results": _assistant_tool(
+            "search_tool_results", "Search Tool Results", search_tool_results_schema
+        ),
         "search_platform_docs": _assistant_tool(
             "search_platform_docs", "Search Platform Docs", search_platform_docs_schema
         ),
@@ -1001,6 +1047,24 @@ class DareToolRegistry:
         ),
         "search_my_prompts": _assistant_tool(
             "search_my_prompts", "Search My Prompts", search_my_prompts_schema
+        ),
+        "list_my_graphs": _assistant_tool(
+            "list_my_graphs", "List My Graphs", list_my_graphs_schema
+        ),
+        "list_my_workflows": _assistant_tool(
+            "list_my_workflows", "List My Workflows", list_my_workflows_schema
+        ),
+        "list_my_research": _assistant_tool(
+            "list_my_research", "List My Research", list_my_research_schema
+        ),
+        "list_my_connections": _assistant_tool(
+            "list_my_connections", "List My Connections", list_my_connections_schema
+        ),
+        "get_usage_breakdown": _assistant_tool(
+            "get_usage_breakdown", "Usage Breakdown", get_usage_breakdown_schema
+        ),
+        "list_suggestions": _assistant_tool(
+            "list_suggestions", "List Suggestions", list_suggestions_schema
         ),
         "propose_changes": _assistant_tool(
             "propose_changes", "Propose Changes", propose_changes_schema

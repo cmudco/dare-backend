@@ -62,6 +62,7 @@ async def add_video_transcriptions_to_messages(
 
 async def execute_audio_transcription(
     media_ids: List[int],
+    owner_ids: List[int],
     llm_identifier: str,
     audio_transcription_settings: Optional[Dict] = None,
 ) -> AsyncGenerator[Tuple[str, Optional[Dict]], None]:
@@ -73,6 +74,7 @@ async def execute_audio_transcription(
 
     Args:
         media_ids: List of media file IDs to transcribe
+        owner_ids: Users whose files may be read
         llm_identifier: Model identifier (e.g., 'whisper-1')
         audio_transcription_settings: Optional settings dict with 'language', 'stream_chunks'
 
@@ -81,7 +83,7 @@ async def execute_audio_transcription(
         - For intermediate chunks: None
         - For final chunk: {"transcription_result": {...}}
     """
-    media_files = await get_audio_or_video_files(media_ids)
+    media_files = await get_audio_or_video_files(media_ids, owner_ids)
 
     if not media_files:
         yield "Error: No audio or video files found. Please upload an audio/video file to transcribe.", None

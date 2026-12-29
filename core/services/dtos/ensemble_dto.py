@@ -1,13 +1,29 @@
 """The panel/council request a chat turn carries, validated once at the boundary."""
 
 from dataclasses import dataclass, field
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 ENSEMBLE_DEPTHS = ("panel", "council")
 MIN_RESPONDERS = 2
 MAX_BRIEF_CHARS = 4000
 MAX_ANGLE_CHARS = 300
 BRIEF_ROLES = ("responder", "evaluator", "chairman")
+
+
+def ensemble_signature(depth: str, responder_ids: List[int], chairman_id: int) -> str:
+    """Names one line-up; the hidden workflow built for it is reused by it."""
+    return f"{depth}:{','.join(str(i) for i in responder_ids)}>{chairman_id}"
+
+
+def lineup_from_signature(signature: str) -> Dict[str, Any]:
+    """The picker line-up an ensemble signature was built from, as picker ids."""
+    depth, _, seats = signature.partition(":")
+    responders, _, chairman = seats.partition(">")
+    return {
+        "depth": depth,
+        "responder_ids": responders.split(","),
+        "chairman_id": chairman,
+    }
 
 
 def _clean_text(value: Any, limit: int) -> Optional[str]:

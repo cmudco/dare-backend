@@ -9,6 +9,7 @@ from billing.models import LiteLLMKey
 from conversations.constants import DEFAULT_MAX_INPUT_TOKENS
 from conversations.models import LLM, Conversation
 from core.services.token_counting import count_tokens
+from files.constants import FileStatus
 from files.models import File, Folder
 from libraries.models import SharedLibrary, UserLibraryAccess
 from memory.models import MemoryRecord
@@ -542,6 +543,19 @@ class ProjectSourceModeTests(ProjectTestCase):
 
         self.assertEqual(conversation.selected_embedding_ids, [file.id])
         self.assertEqual(conversation.selected_file_ids, [])
+
+    def test_search_project_reads_unindexed_files_in_full(self):
+        indexed = self.make_file(self.user, "memo.pdf", text="short memo")
+        dropped = self.make_file(self.user, "notes.txt", text="dropped notes")
+        dropped.status = FileStatus.STORED
+        dropped.save(update_fields=["status"])
+        project = self.make_project()
+        project.files.add(indexed, dropped)
+
+        conversation = self.start_chat(project)
+
+        self.assertEqual(conversation.selected_embedding_ids, [indexed.id])
+        self.assertEqual(conversation.selected_file_ids, [dropped.id])
 
     def test_full_files_falls_back_to_search_once_folders_grow_too_large(self):
         folder = Folder.objects.create(user=self.user, name="Archive")

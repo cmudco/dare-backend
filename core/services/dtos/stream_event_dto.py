@@ -55,10 +55,19 @@ class LLMStreamEvent:
     provider_thinking_block: Optional[Dict[str, Any]] = None
     provider_content_block: Optional[Dict[str, Any]] = None
     provider_block_index: Optional[int] = None
+    # Set when ``text`` reports that the provider failed, in place of an answer.
+    failure: Optional[str] = None
 
     @classmethod
     def text_delta(cls, text: str) -> "LLMStreamEvent":
         return cls(kind=StreamEventKind.TEXT_DELTA, text=text)
+
+    @classmethod
+    def provider_failure(cls, message: str) -> "LLMStreamEvent":
+        """The provider refused or broke off: shown as text, and marked as such."""
+        return cls(
+            kind=StreamEventKind.TEXT_DELTA, text=f"Error: {message}", failure=message
+        )
 
     @classmethod
     def thinking_delta(cls, summary: str) -> "LLMStreamEvent":

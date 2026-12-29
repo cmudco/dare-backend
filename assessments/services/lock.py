@@ -10,12 +10,6 @@ from assessments.domain.turn import restrict_turn, turn_refusal
 from assessments.services.participation import running_assessment_for
 
 
-def write_refusal(user, conversation) -> Optional[TurnRefusal]:
-    """Why ``user`` may not write in ``conversation`` right now, if they may not."""
-    running = _running_assessment(user)
-    return turn_refusal(conversation.assessment_id, running.pk if running else None)
-
-
 def gate_turn(
     user, conversation, message_data: Dict[str, Any]
 ) -> Optional[TurnRefusal]:
@@ -47,6 +41,12 @@ def catalog_group(user):
     """The access code group whose model group decides the user's catalog."""
     running = running_assessment_for(user)
     return running.group if running else user.access_code_group
+
+
+def assessment_group_id(user) -> Optional[int]:
+    """The group whose assessment the user is sitting right now, if any."""
+    running = running_assessment_for(user)
+    return running.group_id if running else None
 
 
 def gateway_key_allowed(user, key) -> bool:

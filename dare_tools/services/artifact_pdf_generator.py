@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 from html import escape
-from io import BytesIO
 from typing import Any, Dict, Iterable, List
 
-import weasyprint
-
+from core.services.pdf_renderer import render_pdf
 from dare_tools.services.pptx_generator import DEFAULT_THEME
 
 
@@ -50,7 +48,7 @@ def generate_docx_pdf_bytes(config: Dict[str, Any]) -> bytes:
       </body>
     </html>
     """
-    return _html_to_pdf(html)
+    return render_pdf(html)
 
 
 def generate_pptx_pdf_bytes(config: Dict[str, Any]) -> bytes:
@@ -107,13 +105,7 @@ def generate_pptx_pdf_bytes(config: Dict[str, Any]) -> bytes:
       <body>{slide_html}</body>
     </html>
     """
-    return _html_to_pdf(html)
-
-
-def _html_to_pdf(html: str) -> bytes:
-    stream = BytesIO()
-    weasyprint.HTML(string=html).write_pdf(stream)
-    return stream.getvalue()
+    return render_pdf(html)
 
 
 def _docx_block_to_html(block: Dict[str, Any]) -> str:

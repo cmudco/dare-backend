@@ -1,4 +1,4 @@
-"""Count existing documents once per provider, as uploads are counted now."""
+"""Count existing documents with o200k, as uploads are counted now."""
 
 import logging
 
@@ -11,8 +11,8 @@ PROCESSED = 1
 
 
 def backfill(apps, schema_editor):
-    # Live service code: the counts come from provider APIs, not the schema.
-    from core.services.token_counting import store_provider_counts
+    # Live service code: the count comes from the tokenizer, not the schema.
+    from core.services.token_counting import store_local_count
     from files.models import File as LiveFile
 
     File = apps.get_model("files", "File")
@@ -25,7 +25,7 @@ def backfill(apps, schema_editor):
     )
     for start in range(0, len(ids), BATCH_SIZE):
         batch = ids[start : start + BATCH_SIZE]
-        store_provider_counts(LiveFile._base_manager.filter(pk__in=batch))
+        store_local_count(LiveFile._base_manager.filter(pk__in=batch))
         logger.info("Token counts: %s of %s files", start + len(batch), len(ids))
 
 

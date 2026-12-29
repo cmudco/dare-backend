@@ -23,7 +23,7 @@ app_paths = [
     path("", include("common.urls")),
     path("users/", include("users.urls"), name="users"),
     path("account/oidc/", include("users.oidc_urls")),
-    path("account/", include("allauth.account.urls")),
+    path("account/", include("users.account_urls")),
     path("", include("files.urls", namespace="files")),
     path("", include("conversations.urls", namespace="conversations")),
     path("", include("prompts.urls", namespace="prompts")),

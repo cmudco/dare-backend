@@ -11,6 +11,7 @@ from django.utils.translation import gettext_lazy as _
 
 from api_keys.constants import BillingModeChoice
 from api_keys.models import UserProviderAPIKey
+from assessments.services.lock import assessment_group_id
 from billing.constants import (
     DEFAULT_REFILL_AMOUNT,
     DEFAULT_REFILL_PERIOD_DAYS,
@@ -831,11 +832,15 @@ class LiteLLMKey(TimeStampMixin):
         their own self-served keys, admin-assigned individual keys, and
         ADMIN_GROUP keys of the group they belong to (``access_code_group``)
         or own (``group_owner``). An owner runs the course on the same key as
-        its members without having to join it.
+        its members without having to join it, and a student sitting another
+        group's assessment runs it on that group's key.
         """
         now = timezone.now()
         not_expired = Q(expires_at__isnull=True) | Q(expires_at__gt=now)
-        user_group_id = getattr(user, "access_code_group_id", None)
+        group_ids = {
+            getattr(user, "access_code_group_id", None),
+            assessment_group_id(user),
+        } - {None}
 
         owned_or_assigned = (
             Q(source=LiteLLMKeySourceChoice.USER, owner_user=user)
@@ -845,10 +850,10 @@ class LiteLLMKey(TimeStampMixin):
                 source_group__group_owner=user,
             )
         )
-        if user_group_id:
+        if group_ids:
             owned_or_assigned = owned_or_assigned | Q(
                 source=LiteLLMKeySourceChoice.ADMIN_GROUP,
-                source_group_id=user_group_id,
+                source_group_id__in=group_ids,
             )
 
         return (

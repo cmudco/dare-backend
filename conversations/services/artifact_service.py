@@ -5,10 +5,21 @@ from typing import Any, Dict, Optional, Tuple
 
 from asgiref.sync import sync_to_async
 from django.db import transaction
+from django.db.models import QuerySet
 
 from conversations.constants import SNIPPET_ARTIFACT_SOURCE_TOOL, ArtifactStatus
 from conversations.domain.snippet_artifacts import snippet_artifact_shape
 from conversations.models import Artifact, ArtifactGroup, Conversation, Message
+from core.services.tool_loop.binding import ArtifactHost
+
+
+def host_artifacts(host: ArtifactHost) -> QuerySet[Artifact]:
+    """The artifacts a turn may reach: those of its own chat or workflow run."""
+    if host.conversation is not None:
+        return Artifact.active_objects.filter(conversation=host.conversation)
+    return Artifact.active_objects.filter(
+        workflow_run_step__workflow_run=host.workflow_run_step.workflow_run_id
+    )
 
 
 def create_artifact_sync(

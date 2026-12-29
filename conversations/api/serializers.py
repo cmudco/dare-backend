@@ -5,7 +5,7 @@ from rest_framework import serializers
 
 from agents.models import Agent
 from agents.services.agent_service import agent_model_ref
-from conversations.constants import ToolCallOrigin
+from conversations.constants import ProviderTool, ToolCallOrigin
 from conversations.models import (
     LLM,
     Artifact,
@@ -22,16 +22,20 @@ from conversations.models import (
     Snippet,
     WebSearchSource,
 )
-from core.services.dtos.ensemble_dto import MAX_ANGLE_CHARS, MAX_BRIEF_CHARS
+from core.services.dtos.ensemble_dto import (
+    MAX_ANGLE_CHARS,
+    MAX_BRIEF_CHARS,
+    lineup_from_signature,
+)
 from core.services.dtos.llm_descriptor_dto import litellm_picker_id
 from core.services.energy_service import compute_relatable_stats
 from dare_tools.models import DareTool
-from files.api.serializers import AttachedFileSerializer, TagSerializer
-from mcp.models import MCPServer
+from files.api.serializers import AttachedFileSerializer, FileSerializer, TagSerializer
+from mcp.api.serializers import MCPServerSelectionField
 from projects.models import PersonalProject
 from projects.services.project_service import project_model_ref
 from prompts.api.serializers import PromptSerializer
-from prompts.models import Prompt
+from prompts.services import PromptService
 from users.constants import VectorDBChoice
 
 
@@ -73,6 +77,10 @@ class LLMDeletionOptionsSerializer(serializers.Serializer):
     )
 
 
+class IdListField(serializers.ListField):
+    child = serializers.IntegerField(min_value=1)
+
+
 class OwnedProjectField(serializers.PrimaryKeyRelatedField):
     """A project id the requesting user owns; anything else is "does not exist"."""
 
@@ -81,6 +89,20 @@ class OwnedProjectField(serializers.PrimaryKeyRelatedField):
         if not user.is_authenticated:
             return PersonalProject.objects.none()
         return PersonalProject.active_objects.filter(user=user)
+
+
+class SelectablePromptField(serializers.PrimaryKeyRelatedField):
+    """A prompt id the requesting user may use; anything else is "does not exist"."""
+
+    def get_queryset(self):
+        return PromptService.selectable_by(self.context["request"].user)
+
+
+class ConversationPromptSerializer(PromptSerializer):
+    """A chat's prompt, without its author's address: a published chat is public."""
+
+    class Meta(PromptSerializer.Meta):
+        fields = [name for name in PromptSerializer.Meta.fields if name != "user"]
 
 
 class ApplyAgentSerializer(serializers.Serializer):
@@ -101,9 +123,8 @@ class ApplyAgentSerializer(serializers.Serializer):
 
 class ConversationSerializer(serializers.ModelSerializer):
     user = serializers.SerializerMethodField()
-    prompt = PromptSerializer(read_only=True)
-    prompt_id = serializers.PrimaryKeyRelatedField(
-        queryset=Prompt.active_objects.all(),
+    prompt = ConversationPromptSerializer(read_only=True)
+    prompt_id = SelectablePromptField(
         source="prompt",
         required=False,
         allow_null=True,
@@ -114,6 +135,12 @@ class ConversationSerializer(serializers.ModelSerializer):
             "Picker id to preselect: a stringified LLM PK, or "
             "'litellm:<key>:<model>' when the last answer came through a "
             "LiteLLM key."
+        )
+    )
+    ensemble = serializers.SerializerMethodField(
+        help_text=(
+            "Panel or council line-up of the last answer (depth, responder "
+            "and chairman picker ids), or null when one model answered it."
         )
     )
     selected_model = serializers.PrimaryKeyRelatedField(
@@ -149,8 +176,14 @@ class ConversationSerializer(serializers.ModelSerializer):
             "(GROUP_WALLET) bots without round-tripping back to Socratic Bots."
         ),
     )
-    selected_mcp_server_ids = serializers.PrimaryKeyRelatedField(
-        queryset=MCPServer.active_objects.all(),
+    selected_media_ids = IdListField(required=False)
+    selected_embedding_ids = IdListField(required=False)
+    selected_file_ids = IdListField(required=False)
+    selected_folder_ids = IdListField(required=False)
+    selected_read_folder_ids = IdListField(required=False)
+    selected_library_ids = IdListField(required=False)
+    selected_graph_ids = IdListField(required=False)
+    selected_mcp_server_ids = MCPServerSelectionField(
         source="selected_mcp_servers",
         many=True,
         required=False,
@@ -163,12 +196,6 @@ class ConversationSerializer(serializers.ModelSerializer):
         many=True,
         required=False,
         help_text="DARE tools enabled for this conversation.",
-    )
-    selected_agent = serializers.PrimaryKeyRelatedField(
-        queryset=Agent.active_objects.all(),
-        required=False,
-        allow_null=True,
-        help_text="Selected agent template for this conversation.",
     )
     selected_agent_name = serializers.CharField(
         source="selected_agent.name",
@@ -185,6 +212,16 @@ class ConversationSerializer(serializers.ModelSerializer):
     can_share = serializers.SerializerMethodField()
     owner_email = serializers.SerializerMethodField()
     owner_user_id = serializers.SerializerMethodField()
+    approved_tools = serializers.ListField(
+        child=serializers.CharField(max_length=255),
+        required=False,
+        help_text="Tools the owner approved for the rest of this chat.",
+    )
+    manual_tools = serializers.ListField(
+        child=serializers.ChoiceField(choices=ProviderTool.choices),
+        required=False,
+        help_text="Provider tools the owner turned on for Manual mode in this chat.",
+    )
 
     def get_user(self, obj):
         """Return user email or None for anonymous conversations."""
@@ -261,14 +298,20 @@ class ConversationSerializer(serializers.ModelSerializer):
             "audio_transcription_enabled",
             "artifacts_enabled",
             "memory_enabled",
+            "interaction_mode",
+            "approved_tools",
+            "manual_tools",
             "selected_model",
             "selected_model_ref",
+            "ensemble",
             "selected_media_ids",
             "prompt",
             "prompt_id",
             "sort_order",
             "selected_embedding_ids",
             "selected_file_ids",
+            "selected_folder_ids",
+            "selected_read_folder_ids",
             "selected_library_ids",
             "selected_graph_ids",
             "feedback_auto_prompt_count",
@@ -294,6 +337,7 @@ class ConversationSerializer(serializers.ModelSerializer):
             "created_at",
             "user",
             "prompt",
+            "selected_agent",
             "selected_agent_name",
             "is_favorite",
             "assessment",
@@ -303,6 +347,8 @@ class ConversationSerializer(serializers.ModelSerializer):
             "owner_email",
             "owner_user_id",
             "file_owner_id",
+            "is_published",
+            "published_at",
         ]
 
     def to_representation(self, instance):
@@ -316,6 +362,10 @@ class ConversationSerializer(serializers.ModelSerializer):
         fallback_llm_id = getattr(instance, "_fallback_llm_id", None)
         if fallback_llm_id:
             data["selected_model"] = fallback_llm_id
+        # What the owner lets the AI do is not for a shared chat's readers.
+        if not data.get("is_owner"):
+            for field in ("interaction_mode", "approved_tools", "manual_tools"):
+                data.pop(field, None)
         return data
 
     def get_selected_model_ref(self, obj):
@@ -336,6 +386,10 @@ class ConversationSerializer(serializers.ModelSerializer):
                 return agent_ref
         # A chat that has not answered yet starts on its project's default.
         return project_model_ref(obj.project) if obj.project_id else None
+
+    def get_ensemble(self, obj):
+        signature = getattr(obj, "_last_ensemble_signature", None)
+        return lineup_from_signature(signature) if signature else None
 
 
 class ConversationSummarySerializer(serializers.ModelSerializer):
@@ -491,13 +545,13 @@ class MessageToolCallSerializer(serializers.ModelSerializer):
             return result
 
 
+MESSAGE_REACTION_FIELDS = ("feedback_type", "feedback_text", "feedback_source")
+
+
 class MessageSerializer(serializers.ModelSerializer):
     sender_name = serializers.ReadOnlyField(read_only=True)
     files = AttachedFileSerializer(many=True, read_only=True)
     tags = TagSerializer(many=True, read_only=True)
-    file_ids = serializers.ListField(
-        child=serializers.IntegerField(), write_only=True, required=False
-    )
     snippets = SnippetSerializer(many=True, read_only=True)
     web_search_sources = WebSearchSourceSerializer(many=True, read_only=True)
     llm = serializers.PrimaryKeyRelatedField(read_only=True, allow_null=True)
@@ -522,7 +576,6 @@ class MessageSerializer(serializers.ModelSerializer):
             "message",
             "sender_name",
             "files",
-            "file_ids",
             "tags",
             "snippets",
             "web_search_sources",
@@ -553,35 +606,12 @@ class MessageSerializer(serializers.ModelSerializer):
             "retrieval_trace",
             "context_trace",
             "deliberation",
+            "next_action",
             "workflow_run_id",
         ]
+        # Only the chat writes messages; a request may change its reaction.
         read_only_fields = [
-            "id",
-            "created_at",
-            "sender_name",
-            "files",
-            "tags",
-            "snippets",
-            "web_search_sources",
-            "input_tokens",
-            "output_tokens",
-            "usage_details",
-            "cost",
-            "energy_wh",
-            "carbon_g",
-            "water_ml",
-            "energy_stats",
-            "artifactId",
-            "artifactIds",
-            "tool_calls",
-            "content_type",
-            "content_metadata",
-            "memory_context_data",
-            "memory_write_data",
-            "retrieval_trace",
-            "context_trace",
-            "deliberation",
-            "workflow_run_id",
+            name for name in fields if name not in MESSAGE_REACTION_FIELDS
         ]
 
     def get_artifactId(self, obj):
@@ -725,6 +755,18 @@ class SnippetArtifactRequestSerializer(serializers.Serializer):
     message_id = serializers.IntegerField()
     language = serializers.CharField(max_length=40, allow_blank=True)
     content = serializers.CharField(max_length=200_000, trim_whitespace=False)
+
+
+class ChatAttachmentRequestSerializer(serializers.Serializer):
+    """Documents dropped into a chat."""
+
+    files = serializers.ListField(child=serializers.FileField(), allow_empty=False)
+
+
+class ChatAttachmentResponseSerializer(serializers.Serializer):
+    files = FileSerializer(many=True)
+    # The client hydrates its selection from this list, so it gets the saved one.
+    selected_file_ids = serializers.ListField(child=serializers.IntegerField())
 
 
 class ArtifactListSerializer(serializers.ModelSerializer):

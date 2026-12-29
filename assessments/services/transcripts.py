@@ -4,6 +4,8 @@ import csv
 from typing import IO, Optional
 
 from django.db.models import Count, Max, Q, QuerySet
+from django.utils import timezone
+from django.utils.text import slugify
 
 from assessments.models import Assessment
 from assessments.services.participation import participants
@@ -11,6 +13,7 @@ from conversations.constants import SenderType
 from conversations.models import Message
 
 EXPORT_COLUMNS = (
+    "student_name",
     "student_email",
     "conversation_id",
     "conversation_title",
@@ -70,6 +73,7 @@ def transcript_messages(
 def transcript_row(message: Message) -> dict:
     conversation = message.conversation
     return {
+        "student_name": student_label(conversation.user),
         "student_email": conversation.user.email,
         "conversation_id": conversation.conversation_id,
         "conversation_title": conversation.title,
@@ -87,10 +91,30 @@ def transcript_row(message: Message) -> dict:
     }
 
 
-def write_csv(assessment: Assessment, target: IO[str]) -> None:
+def student_label(user) -> str:
+    """The student's full name, or the part of their email before the @."""
+    return user.get_full_name() or user.email.split("@")[0]
+
+
+def export_filename(assessment: Assessment, student=None) -> str:
+    """Names the CSV after the exam, the student and the exam date.
+
+    ``transcript-hist-101-midterm-priya-raman-2026-12-08.csv``, or
+    ``...-all-students-...`` when every student is in the file.
+    """
+    who = slugify(student_label(student)) if student else "all-students"
+    exam = slugify(assessment.title) or "assessment"
+    started = timezone.localdate(assessment.starts_at).isoformat()
+    return f"transcript-{exam}-{who}-{started}.csv"
+
+
+def write_csv(
+    assessment: Assessment, target: IO[str], *, student_id: Optional[int] = None
+) -> None:
     writer = csv.writer(target)
     writer.writerow(EXPORT_COLUMNS)
-    for message in transcript_messages(assessment).iterator():
+    messages = transcript_messages(assessment, student_id=student_id)
+    for message in messages.iterator():
         row = transcript_row(message)
         row["sent_at"] = row["sent_at"].isoformat()
         writer.writerow(_plain_cell(row[column]) for column in EXPORT_COLUMNS)

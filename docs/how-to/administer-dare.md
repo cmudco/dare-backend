@@ -438,8 +438,16 @@ When rotating any secret in `.env`:
 
 1. Update the value in `.env`.
 2. Restart `dare-api` and `dare-worker`.
-3. For `DJANGO_SECRET_KEY`: rotating invalidates existing sessions and password reset tokens, so tell users first.
+3. For `DJANGO_SECRET_KEY`: rotating invalidates existing sessions and password reset tokens, so tell users first. It also
+   opens saved API keys and connection credentials unless you moved them to `ENCRYPTION_KEYS` first (below).
 4. For `DARE_INTERNAL_KEY`: update the value on partner backends at the same time.
+
+To give saved secrets their own key, or to replace that key:
+
+1. Generate a key: `python -c 'import secrets; print(secrets.token_urlsafe(48))'`.
+2. Put it first in `ENCRYPTION_KEYS`, before any key already there, and restart the API and workers.
+3. Run `python manage.py reencrypt_secrets`. It lists any value that no key opens.
+4. Remove the old key from `ENCRYPTION_KEYS`. From here on `DJANGO_SECRET_KEY` can change safely too.
 
 ### Common shell commands
 
@@ -472,7 +480,6 @@ python manage.py shell
 
 For deeper issues, see [Deploy § Troubleshooting](deploy.md#troubleshooting).
 
-The new code-free approval gate applies to DARE registration. Socratic Bots retains
-its existing registration and response behavior; it is not enrolled into the DARE
-approval policy. Supplied invitation codes still receive validation and atomic
-consumption on either platform.
+The approval gate applies to every registration without an access code, whichever
+platform the request says it comes from. Socratic Bots signups always carry a code, so
+they are not reviewed. Codes are validated and consumed atomically on either platform.

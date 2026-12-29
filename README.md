@@ -115,7 +115,7 @@ lives in GitHub Releases and the in-app What's New dialog.
 
 ## Tech stack
 
-- **Python 3.13**, Django 5.1, Django REST Framework
+- **Python 3.13**, Django 5.2, Django REST Framework
 - **Django Channels** + python-socketio for real-time streaming
 - **Django RQ** + Redis for background jobs
 - **PostgreSQL** (production) / SQLite (local dev)

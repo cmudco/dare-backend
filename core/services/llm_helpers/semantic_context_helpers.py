@@ -6,7 +6,7 @@ to LLM message arrays via vector similarity search.
 """
 
 import logging
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Dict, List, Optional, Sequence
 
 from asgiref.sync import sync_to_async
 
@@ -20,7 +20,11 @@ from core.services.rag import (
 )
 from libraries.services.library_search import search_libraries
 
-from .db_helpers import get_files_from_folders, get_files_from_tags, get_live_file_ids
+from .db_helpers import (
+    get_files_from_folders,
+    get_files_from_tags,
+    get_live_file_ids_by_owner,
+)
 from .retrieval_targets import (
     ChatRetrievalTarget,
     TransientRetrievalTarget,
@@ -35,7 +39,8 @@ async def collect_embedding_file_ids(
     tag_ids: Optional[List[int]],
     folder_ids: Optional[List[int]],
     user_id: Optional[int],
-) -> Set[int]:
+    file_owner_id: Optional[int],
+) -> Dict[int, List[int]]:
     """
     Collect all file IDs for embedding search from various sources.
 
@@ -49,12 +54,12 @@ async def collect_embedding_file_ids(
         tag_ids: Tag IDs to fetch files from
         folder_ids: Folder IDs to fetch files from
         user_id: User ID for filtering
+        file_owner_id: Another user whose files the turn may search
 
     Returns:
-        Set of file IDs to search for embeddings
+        File IDs to search, by owner: each owner's files are in their own index
     """
-    # Chats keep the ids they were given; a file deleted since must not answer.
-    all_file_ids = set(await get_live_file_ids(embedding_ids))
+    all_file_ids = set(embedding_ids or ())
 
     if tag_ids:
         tagged_file_ids = await get_files_from_tags(tag_ids, user_id)
@@ -64,7 +69,8 @@ async def collect_embedding_file_ids(
         folder_file_ids = await get_files_from_folders(folder_ids, user_id)
         all_file_ids.update(folder_file_ids)
 
-    return all_file_ids
+    # Chats keep the ids they were given; a file deleted since must not answer.
+    return await get_live_file_ids_by_owner(all_file_ids, (user_id, file_owner_id))
 
 
 async def add_semantic_context_to_messages(
@@ -108,7 +114,7 @@ async def add_semantic_context_to_messages(
         folder_ids: Folder IDs for file lookup
         graph_ids: Knowledge graphs whose relationships retrieval may use
         user_id: Current user ID
-        file_owner_id: File owner ID for shared boards
+        file_owner_id: Another user whose files the turn may search
         is_socratic_mode: Whether Socratic mode is enabled
         similarity_threshold: Base similarity threshold
         max_context_snippets: Max number of snippets to retrieve
@@ -140,14 +146,12 @@ async def add_semantic_context_to_messages(
 
     effective_threshold = 0.05 if is_socratic_mode else similarity_threshold
 
-    # --- The user's own documents (embeddings / tags / folders) ---
-    all_embedding_file_ids = await collect_embedding_file_ids(
-        embedding_ids, tag_ids, folder_ids, user_id
+    # --- Documents (embeddings / tags / folders) ---
+    files_by_owner = await collect_embedding_file_ids(
+        embedding_ids, tag_ids, folder_ids, user_id, file_owner_id
     )
-    if all_embedding_file_ids:
-        # Use file_owner_id for shared boards/conversations, fallback to current user
-        vector_user_id = file_owner_id or user_id
-
+    contexts: List[str] = []
+    for owner_id, owner_file_ids in files_by_owner.items():
         # Each retrieval path owns client initialization and failure reporting.
         # Eager initialization here can fail before those guards and leave the
         # processor's owner changed even though its client was never created.
@@ -157,46 +161,50 @@ async def add_semantic_context_to_messages(
         # treatment shared libraries get, for chat turns and workflow steps
         # alike. Naive mode keeps the plain hybrid search.
         if rag_mode in (RagMode.ADVANCED, RagMode.GRAPH):
-            blocks = await _search_documents_for_query(
-                document_processor,
-                query,
-                sorted(all_embedding_file_ids),
-                vector_user_id,
-                user_id,
-                payer_bot_id,
-                max_context_snippets,
-                effective_threshold,
-                target,
-                failures,
-                recent_turns,
-                force_graph=rag_mode == RagMode.GRAPH,
-                graph_ids=graph_ids,
+            contexts.extend(
+                await _search_documents_for_query(
+                    document_processor,
+                    query,
+                    owner_file_ids,
+                    owner_id,
+                    user_id,
+                    payer_bot_id,
+                    max_context_snippets,
+                    effective_threshold,
+                    target,
+                    failures,
+                    recent_turns,
+                    force_graph=rag_mode == RagMode.GRAPH,
+                    graph_ids=graph_ids,
+                )
             )
-            context = "\n\n".join(blocks)
         else:
-            context = await document_processor.search_similar_documents(
-                query_text=query,
-                file_ids=list(all_embedding_file_ids),
-                user_id=vector_user_id,
-                top_k=max_context_snippets,
-                similarity_threshold=effective_threshold,
-                message_obj=message_obj,
-                workflow_run_step_obj=workflow_run_step_obj,
-                failures=failures,
-                citations=target.citations,
+            contexts.append(
+                await document_processor.search_similar_documents(
+                    query_text=query,
+                    file_ids=owner_file_ids,
+                    user_id=owner_id,
+                    top_k=max_context_snippets,
+                    similarity_threshold=effective_threshold,
+                    message_obj=message_obj,
+                    workflow_run_step_obj=workflow_run_step_obj,
+                    failures=failures,
+                    citations=target.citations,
+                )
             )
 
-        if context and context.strip():
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "Relevant context from documents. When you use a passage, "
-                        "cite it inline with its [S#] tag:\n"
-                        f"{context}"
-                    ),
-                }
-            )
+    context = "\n\n".join(contexts).strip()
+    if context:
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    "Relevant context from documents. When you use a passage, "
+                    "cite it inline with its [S#] tag:\n"
+                    f"{context}"
+                ),
+            }
+        )
 
     # --- Shared libraries (dedicated, un-scoped corpora; no user filter) ---
     if library_ids:

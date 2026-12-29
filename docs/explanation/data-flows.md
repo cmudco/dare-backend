@@ -257,15 +257,6 @@ sequenceDiagram
         end
     end
 
-    Note over FE: User can pause/continue
-    User->>FE: Click Pause
-    FE->>SIO: pause_artifact(artifactId)
-    SIO-->>FE: emit({type: 'artifact_pause'})
-
-    User->>FE: Click Continue
-    FE->>SIO: continue_artifact(artifactId)
-    ATE-->>SIO: Resume streaming remaining sections
-
     ATE-->>SIO: emit({type: 'artifact_complete'})
     SIO-->>FE: Show completed artifact
 ```

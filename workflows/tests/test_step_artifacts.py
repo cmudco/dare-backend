@@ -17,9 +17,11 @@ from core.services.dtos.builder import (ARTIFACT_MIN_MAX_TOKENS,
                                         ARTIFACT_TOOL_SLUGS,
                                         LLMQueryRequestBuilder)
 from core.services.tool_loop.binding import ArtifactHost
+from mcp.models import MCPServer
 from mcp.services.artifact_bridge import (BridgeStatus,
                                           maybe_create_pdf_artifact)
 from users.models import User
+from core.services.tool_loop.policy import RunFreely
 from workflows.constants import WorkflowRunStepStatus
 from workflows.models import (StepNodeData, Workflow, WorkflowNode,
                               WorkflowRun, WorkflowRunStep)
@@ -175,8 +177,10 @@ class WorkflowArtifactBridgeTests(TestCase):
         }
         with (
             patch(
-                "mcp.services.artifact_bridge._get_server_url",
-                new=AsyncMock(return_value="http://127.0.0.1:8090/mcp"),
+                "mcp.services.artifact_bridge._get_server",
+                new=AsyncMock(
+                    return_value=MCPServer(remote_url="http://127.0.0.1:8090/mcp")
+                ),
             ),
             patch(
                 "mcp.services.artifact_bridge._fetch_pdf",
@@ -267,6 +271,7 @@ class WorkflowArtifactToolGateTests(SimpleTestCase):
             send_callback=AsyncMock(),
             emitter=None,
             store=SimpleNamespace(),
+            policy=RunFreely(),
             artifact_host=_workflow_host(run_step),
         )
         with patch(
@@ -291,6 +296,7 @@ class WorkflowArtifactToolGateTests(SimpleTestCase):
             send_callback=AsyncMock(),
             emitter=None,
             store=SimpleNamespace(),
+            policy=RunFreely(),
         )
         raw, content, is_error = await ToolExecutionService()._execute_dare(
             "create_chart", {"title": "x"}, ctx

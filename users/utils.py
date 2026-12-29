@@ -11,6 +11,7 @@ from config.env import (
     DARE_BACKEND_URL,
     SOCRATIC_BOTS_BACKEND_URL
 )
+from common.permissions import has_internal_key
 from users.constants import AuthSourceChoice
 
 
@@ -50,6 +51,17 @@ def detect_platform_from_request(request):
                 continue
 
     # Default to DARE if no match found
+    return AuthSourceChoice.DARE
+
+
+def sign_in_platform(request) -> str:
+    """The product an account signs up or signs in to.
+
+    This decides which roles may enter, so it rests on the key only the Socratic
+    Bots backend holds. Request headers such as Origin can say anything.
+    """
+    if has_internal_key(request):
+        return AuthSourceChoice.SOCRATIC_BOTS
     return AuthSourceChoice.DARE
 
 

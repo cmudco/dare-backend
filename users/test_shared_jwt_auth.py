@@ -1,17 +1,19 @@
 """
-Shared JWT authentication between DARE and Research Tools.
+JWT sessions, and the key this project shares with Research Tools.
 
 Both products sign with the same key and name the user by email rather than
-primary key, so a token issued by either server is accepted by both. The
-primary key cannot carry the identity across: this project's user 42 and
-Research Tools' user 42 are different people.
+primary key: Research Tools' sign-in page swaps a token from here for one of its
+own, and builds the account from its claims. The audience stamp keeps the two
+apart everywhere else, so a token issued for Research Tools is not a session
+here, and one leaked from either product opens only that product.
 
-What differs between the two sides is provisioning. Research Tools creates an
-account for an email it has not seen, because arriving there from here should
-just work. This project does not: an account here is granted wallet credit
-through an access-code group, so it stays behind the normal signup.
+This project never creates an account from a token: an account here is granted
+wallet credit through an access-code group, so it stays behind the normal signup.
 """
 
+import os
+import subprocess
+import sys
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -19,8 +21,9 @@ from uuid import uuid4
 import jwt
 import socketio
 from asgiref.sync import async_to_sync
+from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.test import APIRequestFactory
@@ -42,8 +45,11 @@ User = get_user_model()
 SSO_KEY = "shared-sso-key-for-tests-only"
 OTHER_KEY = "a-key-neither-product-uses"
 
+DARE = settings.SIMPLE_JWT["AUDIENCE"]
+
 SIMPLE_JWT = {
     "SIGNING_KEY": SSO_KEY,
+    "AUDIENCE": DARE,
     "ALGORITHM": "HS256",
     "USER_ID_FIELD": "email",
     "USER_ID_CLAIM": "email",
@@ -54,23 +60,28 @@ SIMPLE_JWT = {
 }
 
 
-def research_tools_token(
-    email, *, name="Ada Lovelace", lifetime=timedelta(minutes=5), key=SSO_KEY
+def signed_token(
+    email,
+    *,
+    audience=DARE,
+    name="Ada Lovelace",
+    lifetime=timedelta(minutes=5),
+    key=SSO_KEY,
 ):
-    """A token shaped like one Research Tools would issue."""
+    """An access token signed with the shared key; ``audience=None`` leaves it
+    unstamped, as Research Tools' tokens are today."""
     now = timezone.now()
-    return jwt.encode(
-        {
-            "token_type": "access",
-            "email": email,
-            "name": name,
-            "iat": int(now.timestamp()),
-            "exp": int((now + lifetime).timestamp()),
-            "jti": uuid4().hex,
-        },
-        key,
-        algorithm="HS256",
-    )
+    claims = {
+        "token_type": "access",
+        "email": email,
+        "name": name,
+        "iat": int(now.timestamp()),
+        "exp": int((now + lifetime).timestamp()),
+        "jti": uuid4().hex,
+    }
+    if audience:
+        claims["aud"] = audience
+    return jwt.encode(claims, key, algorithm="HS256")
 
 
 class SharedKeyTestCase(TestCase):
@@ -106,13 +117,19 @@ def authenticate(token):
 
 
 @override_settings(SIMPLE_JWT=SIMPLE_JWT)
-class ForeignTokenTests(SharedKeyTestCase):
-    """A token this project never issued still identifies its user."""
+class SessionTokenTests(SharedKeyTestCase):
+    """Only a token stamped for this project is a session here."""
 
-    def test_a_research_tools_token_authenticates_an_existing_user(self):
+    def test_a_token_stamped_for_dare_authenticates_its_user(self):
         User.objects.create(email="ada@example.com")
-        user, _ = authenticate(research_tools_token("ada@example.com"))
+        user, _ = authenticate(signed_token("ada@example.com"))
         self.assertEqual(user.email, "ada@example.com")
+
+    def test_a_research_tools_token_is_refused(self):
+        User.objects.create(email="ada@example.com")
+        for audience in (None, "research-tools"):
+            with self.subTest(audience=audience), self.assertRaises(InvalidToken):
+                authenticate(signed_token("ada@example.com", audience=audience))
 
     def test_an_unknown_email_is_rejected(self):
         """
@@ -120,39 +137,40 @@ class ForeignTokenTests(SharedKeyTestCase):
         through the access-code group, so a token alone must not be able to.
         """
         with self.assertRaises(AuthenticationFailed):
-            authenticate(research_tools_token("stranger@example.com"))
+            authenticate(signed_token("stranger@example.com"))
 
     def test_an_unknown_email_creates_no_account(self):
         with self.assertRaises(AuthenticationFailed):
-            authenticate(research_tools_token("stranger@example.com"))
+            authenticate(signed_token("stranger@example.com"))
         self.assertFalse(User.objects.filter(email="stranger@example.com").exists())
 
     def test_a_token_signed_with_another_key_is_rejected(self):
         User.objects.create(email="ada@example.com")
         with self.assertRaises(InvalidToken):
-            authenticate(research_tools_token("ada@example.com", key=OTHER_KEY))
+            authenticate(signed_token("ada@example.com", key=OTHER_KEY))
 
     def test_an_expired_token_is_rejected(self):
         User.objects.create(email="ada@example.com")
         with self.assertRaises(InvalidToken):
             authenticate(
-                research_tools_token("ada@example.com", lifetime=timedelta(minutes=-5))
+                signed_token("ada@example.com", lifetime=timedelta(minutes=-5))
             )
 
     def test_a_disabled_account_is_rejected(self):
         User.objects.create(email="ada@example.com", is_active=False)
         with self.assertRaises(AuthenticationFailed):
-            authenticate(research_tools_token("ada@example.com"))
+            authenticate(signed_token("ada@example.com"))
 
 
 @override_settings(SIMPLE_JWT=SIMPLE_JWT)
 class IssuedTokenClaimTests(SharedKeyTestCase):
     """
-    What this project puts in a token, so Research Tools can act on it.
+    What this project puts in a token, so Research Tools' sign-in page can act on it.
 
     The email identifies the person. The name is there because a user arriving
     at Research Tools for the first time has no account, and it is built from
-    these claims -- without a name they land with a blank one.
+    these claims -- without a name they land with a blank one. The audience says
+    the token is a DARE session.
     """
 
     def setUp(self):
@@ -162,13 +180,21 @@ class IssuedTokenClaimTests(SharedKeyTestCase):
         )
 
     def _claims(self, token):
-        return jwt.decode(str(token), SSO_KEY, algorithms=["HS256"])
+        return jwt.decode(str(token), SSO_KEY, algorithms=["HS256"], audience=DARE)
 
     def test_the_identity_claim_is_the_email(self):
         from users.sso import tokens_for
 
         refresh, access = tokens_for(self.user)
         self.assertEqual(self._claims(access)["email"], "ada@example.com")
+
+    def test_every_issued_token_is_stamped_for_dare(self):
+        from dj_rest_auth.utils import jwt_encode
+
+        refresh, access = tokens_for(self.user)
+        login_access, _ = jwt_encode(self.user)
+        for token in (access, refresh, refresh.access_token, login_access):
+            self.assertEqual(self._claims(token)["aud"], DARE)
 
     def test_the_name_travels_with_the_token(self):
         from users.sso import tokens_for
@@ -230,6 +256,43 @@ class SocketTokenTests(SharedKeyTestCase):
             self.assertTrue(self._connect(namespace, self.access), namespace_class)
 
     def test_a_token_signed_with_another_key_is_refused(self):
-        forged = research_tools_token(self.user.email, key=OTHER_KEY)
+        forged = signed_token(self.user.email, key=OTHER_KEY)
         with self.assertRaises(socketio.exceptions.ConnectionRefusedError):
             self._connect(ChatNamespace(), forged)
+
+    def test_a_research_tools_token_is_refused(self):
+        foreign = signed_token(self.user.email, audience=None)
+        with self.assertRaises(socketio.exceptions.ConnectionRefusedError):
+            self._connect(ChatNamespace(), foreign)
+
+
+class SigningKeyTests(SimpleTestCase):
+    """With an empty or short key anyone could sign a token for any email."""
+
+    def _load_config(self, key, **overrides):
+        env = {**os.environ, "SSO_JWT_KEY": key, **overrides}
+        return subprocess.run(
+            [sys.executable, "-c", "import config.env"],
+            cwd=settings.BASE_DIR,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_an_empty_or_short_key_stops_the_app(self):
+        for key in ("", "x" * 31):
+            with self.subTest(length=len(key)):
+                result = self._load_config(key)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("SSO_JWT_KEY must be at least 32", result.stderr)
+
+    def test_a_long_enough_key_loads(self):
+        self.assertEqual(self._load_config("k" * 32).returncode, 0)
+
+    def test_a_lifetime_below_one_stops_the_app_and_names_the_setting(self):
+        for name in ("JWT_ACCESS_TOKEN_MINUTES", "JWT_REFRESH_TOKEN_DAYS"):
+            for value in ("0", "-5"):
+                with self.subTest(name=name, value=value):
+                    result = self._load_config("k" * 32, **{name: value})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"{name} must be at least 1", result.stderr)
