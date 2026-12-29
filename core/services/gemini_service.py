@@ -504,12 +504,9 @@ class GeminiService:
         response = await self._generate_with_schema(
             messages, max_tokens, temperature, response_mime_type, response_schema
         )
-        logger.info(f"[Gemini] Native API response received: {str(response)[:200]}...")
+        logger.info("[Gemini] Native API response received")
 
-        # Extract and return field value
-        extracted_value = self._extract_field_value(response, structured_spec)
-        logger.info(f"[Gemini] Extracted field value: {extracted_value}")
-        return extracted_value
+        return self._extract_field_value(response, structured_spec)
 
     async def _generate_with_schema(
         self,

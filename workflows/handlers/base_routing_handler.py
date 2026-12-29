@@ -152,7 +152,7 @@ class BaseRoutingHandler(BaseExecutionHandler):
                     return selected_route, analysis_text
 
         except (json.JSONDecodeError, ValueError) as e:
-            logger.warning(f"[{correlation_id}] JSON parse failed: {e}, response: {response[:200]}")
+            logger.warning(f"[{correlation_id}] JSON parse failed: {e}")
 
         # Fallback: fuzzy matching on raw response
         normalized_route, _ = RouteNormalizer.normalize_route_response(

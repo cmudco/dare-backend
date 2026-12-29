@@ -263,11 +263,11 @@ def _log_socratic_components(
 
     logger.info(
         f"[LLMService] chat_prompt being attached to system message: "
-        f"{chat_prompt[:150] if chat_prompt else 'N/A'}..."
+        f"{len(chat_prompt or '')} chars"
     )
     logger.info(
         f"[LLMService] learning_goals being attached: "
-        f"{learning_goals[:100] if learning_goals else 'N/A'}..."
+        f"{len(learning_goals or '')} chars"
     )
 
 

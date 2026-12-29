@@ -415,6 +415,8 @@ EOF
 
 With `SENTRY_DSN` set, errors and performance traces go to your Sentry project. Use Sentry for error rates, slow endpoints and release tracking.
 
+Reports leave out URL query strings, and log lines are attached to them, so never log prompts, replies or other user text.
+
 ## 7. Operational tasks
 
 ### Backups

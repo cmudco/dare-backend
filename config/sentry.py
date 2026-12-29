@@ -2,8 +2,22 @@
 
 import sentry_sdk
 from django.core.exceptions import DisallowedHost
+from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.django import DjangoIntegration
+from sentry_sdk.integrations.logging import ignore_logger
 from sentry_sdk.integrations.rq import RqIntegration
+from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
+
+
+class QueryStringScrubber(EventScrubber):
+    """Drops URL query strings, which carry search text and sign-in codes."""
+
+    def __init__(self):
+        super().__init__(denylist=[*DEFAULT_DENYLIST, SPANDATA.HTTP_QUERY])
+
+    def scrub_request(self, event):
+        super().scrub_request(event)
+        event.get("request", {}).pop("query_string", None)
 
 
 def init_sentry(*, dsn, environment="development", traces_sample_rate=0.1):
@@ -17,6 +31,9 @@ def init_sentry(*, dsn, environment="development", traces_sample_rate=0.1):
             "production" and the environment filter is useless.
         traces_sample_rate (float): fraction of requests traced for performance.
     """
+    # httpx logs every outgoing URL with its query string. Sentry's own httpx
+    # integration already records the call without it.
+    ignore_logger("httpx")
     sentry_sdk.init(
         dsn=dsn,
         integrations=[
@@ -29,4 +46,5 @@ def init_sentry(*, dsn, environment="development", traces_sample_rate=0.1):
         # configured hostname. Django is rejecting the request correctly, so
         # the event carries no signal.
         ignore_errors=[DisallowedHost],
+        event_scrubber=QueryStringScrubber(),
     )

@@ -122,7 +122,7 @@ class ArtifactToolExecutor:
             host=host,
         )
         
-        logger.info(f"Created chart artifact {artifact.id}: {title}")
+        logger.info(f"Created chart artifact {artifact.id}")
         
         # Return full result with chart_config so LLM has context for modifications
         return {
@@ -181,7 +181,7 @@ class ArtifactToolExecutor:
             host=host,
         )
         
-        logger.info(f"Created diagram artifact {artifact.id}: {title} (type: {diagram_type})")
+        logger.info(f"Created diagram artifact {artifact.id} (type: {diagram_type})")
 
         # Return full result with mermaid_code so LLM has context for modifications
         return {
@@ -236,7 +236,7 @@ class ArtifactToolExecutor:
             host=host,
         )
 
-        logger.info(f"Created docx artifact {artifact.id}: {title}")
+        logger.info(f"Created docx artifact {artifact.id}")
 
         return {
             'success': True,
@@ -290,7 +290,7 @@ class ArtifactToolExecutor:
             host=host,
         )
 
-        logger.info(f"Created PPTX artifact {artifact.id}: {title}")
+        logger.info(f"Created PPTX artifact {artifact.id}")
 
         return {
             'success': True,
@@ -367,7 +367,7 @@ class ArtifactToolExecutor:
             host=host,
         )
 
-        logger.info(f"Created React component artifact {artifact.id}: {title}")
+        logger.info(f"Created React component artifact {artifact.id}")
 
         return {
             'success': True,
@@ -642,8 +642,7 @@ class ArtifactToolExecutor:
 
             logger.info(
                 f"Inline updated artifact {artifact.id} -> new version {new_artifact.id} "
-                f"(v{new_artifact.version}), replaced {len(old_str)} chars with {len(new_str)} chars. "
-                f"old_str preview: {repr(old_str[:50])}..., new_str preview: {repr(new_str[:50])}..."
+                f"(v{new_artifact.version}), replaced {len(old_str)} chars with {len(new_str)} chars"
             )
 
             return {

@@ -213,7 +213,7 @@ class RouteNormalizer:
         # Strategy 3: Fallback to default (first route)
         default_route = allowed_routes[0]
         logger.warning(
-            f"Node {node_id} returned non-matching response '{cleaned}'; "
+            f"Node {node_id} returned a non-matching response; "
             f"available routes: {allowed_routes}; defaulting to '{default_route}'"
         )
 
