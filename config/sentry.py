@@ -25,8 +25,9 @@ def init_sentry(*, dsn, environment="development", traces_sample_rate=0.1):
         ],
         environment=environment,
         traces_sample_rate=traces_sample_rate,
-        # Local variables in a stack trace can hold prompts and replies.
+        # Local variables and request bodies can hold prompts and replies.
         include_local_variables=False,
+        max_request_body_size="never",
         # Raised when a scanner requests the server by raw IP instead of a
         # configured hostname. Django is rejecting the request correctly, so
         # the event carries no signal.
