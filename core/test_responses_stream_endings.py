@@ -6,7 +6,6 @@ from google.genai.types import FinishReason
 
 from core.services.dtos.stream_event_dto import StreamEventKind
 from core.services.llm_utils.stream_processors import (
-    OUT_OF_TOKENS_NOTE,
     ClaudeStreamProcessor,
     GeminiStreamProcessor,
     OpenAIStreamProcessor,
@@ -42,49 +41,47 @@ def _run(*chunks):
         ]
 
     events = async_to_sync(collect)()
-    text = "".join(e.text for e in events if e.kind == StreamEventKind.TEXT_DELTA)
     usage = [e.usage for e in events if e.kind == StreamEventKind.USAGE]
-    return text, usage
+    return _told(events), usage
+
+
+def _told(events):
+    """The text, and whether the model had to stop at its token limit."""
+    text = "".join(e.text for e in events if e.kind == StreamEventKind.TEXT_DELTA)
+    return text, StreamEventKind.OUT_OF_TOKENS in [e.kind for e in events]
 
 
 class ResponsesStreamEndingTests(SimpleTestCase):
-    def test_out_of_tokens_with_no_answer_tells_user_and_bills(self):
-        text, usage = _run(_ending("response.incomplete", reason="max_output_tokens"))
-
-        self.assertTrue(text.startswith("_The response stopped"))
-        self.assertIn("Raise Max Tokens", text)
-        self.assertEqual(usage[0]["output_tokens"], 2048)
-
-    def test_out_of_tokens_mid_answer_keeps_the_partial_answer(self):
-        text, _ = _run(
+    def test_out_of_tokens_is_told_apart_from_the_text_and_billed(self):
+        told, usage = _run(
             SimpleNamespace(type="response.output_text.delta", delta="Partial"),
             _ending("response.incomplete", reason="max_output_tokens"),
         )
 
-        self.assertTrue(text.startswith("Partial\n\n_The response stopped"))
+        self.assertEqual(told, ("Partial", True))
+        self.assertEqual(usage[0]["output_tokens"], 2048)
 
     def test_failed_response_surfaces_the_provider_error(self):
-        text, _ = _run(_ending("response.failed", error="server overloaded"))
+        told, _ = _run(_ending("response.failed", error="server overloaded"))
 
-        self.assertEqual(text, "Error: server overloaded")
+        self.assertEqual(told, ("Error: server overloaded", False))
 
     def test_reasoning_summary_stays_out_of_the_answer(self):
-        text, _ = _run(
+        told, _ = _run(
             SimpleNamespace(
                 type="response.reasoning_summary_text.delta", delta="Weighing it"
             ),
             SimpleNamespace(type="response.output_text.delta", delta="Done"),
         )
 
-        self.assertEqual(text, "Done")
+        self.assertEqual(told, ("Done", False))
 
 
 def _collect(processor, *chunks):
     async def collect():
         return [event async for event in processor(_stream(*chunks))]
 
-    events = async_to_sync(collect)()
-    return "".join(e.text for e in events if e.kind == StreamEventKind.TEXT_DELTA)
+    return async_to_sync(collect)()
 
 
 def _chat_chunk(content=None, finish_reason=None):
@@ -99,39 +96,56 @@ def _chat_chunk(content=None, finish_reason=None):
     )
 
 
+_CLAUDE_CUT = SimpleNamespace(
+    type="message_delta",
+    delta=SimpleNamespace(stop_reason="max_tokens"),
+    usage=SimpleNamespace(output_tokens=256),
+)
+
+
 class OutOfTokensAcrossProvidersTests(SimpleTestCase):
     def test_chat_completions_length_stop(self):
-        text = _collect(
+        events = _collect(
             OpenAIStreamProcessor.process_chat_completion_stream,
             _chat_chunk("Partial"),
             _chat_chunk(finish_reason="length"),
         )
 
-        self.assertEqual(text, "Partial\n\n" + OUT_OF_TOKENS_NOTE)
+        self.assertEqual(_told(events), ("Partial", True))
 
     def test_chat_completions_normal_stop_adds_nothing(self):
-        text = _collect(
+        events = _collect(
             OpenAIStreamProcessor.process_chat_completion_stream,
             _chat_chunk("Done"),
             _chat_chunk(finish_reason="stop"),
         )
 
-        self.assertEqual(text, "Done")
+        self.assertEqual(_told(events), ("Done", False))
 
     def test_claude_max_tokens_stop(self):
-        text = _collect(
+        events = _collect(ClaudeStreamProcessor.process_stream, _CLAUDE_CUT)
+
+        self.assertEqual(_told(events), ("", True))
+
+    def test_a_call_that_claude_leaves_open_is_still_heard_of(self):
+        block = {"type": "tool_use", "id": "toolu_1", "name": "make", "input": {}}
+        events = _collect(
             ClaudeStreamProcessor.process_stream,
             SimpleNamespace(
-                type="message_delta",
-                delta=SimpleNamespace(stop_reason="max_tokens"),
-                usage=SimpleNamespace(output_tokens=256),
+                type="content_block_start",
+                index=0,
+                content_block=SimpleNamespace(**block, model_dump=lambda **_: block),
             ),
+            _CLAUDE_CUT,
         )
 
-        self.assertEqual(text, OUT_OF_TOKENS_NOTE)
+        [call] = [event.tool_call for event in events if event.tool_call]
+        self.assertEqual((call.id, call.name, call.arguments), ("toolu_1", "make", ""))
+        # Its result needs the call that it belongs to.
+        self.assertIn(block, [event.provider_content_block for event in events])
 
     def test_gemini_max_tokens_with_no_text_parts(self):
-        text = _collect(
+        events = _collect(
             GeminiStreamProcessor.process_stream,
             SimpleNamespace(
                 candidates=[
@@ -144,10 +158,10 @@ class OutOfTokensAcrossProvidersTests(SimpleTestCase):
             ),
         )
 
-        self.assertEqual(text, OUT_OF_TOKENS_NOTE)
+        self.assertEqual(_told(events), ("", True))
 
     def test_gemini_thinking_stays_out_of_the_answer(self):
-        text = _collect(
+        events = _collect(
             GeminiStreamProcessor.process_stream,
             SimpleNamespace(
                 candidates=[
@@ -165,4 +179,4 @@ class OutOfTokensAcrossProvidersTests(SimpleTestCase):
             ),
         )
 
-        self.assertEqual(text, "Done")
+        self.assertEqual(_told(events), ("Done", False))

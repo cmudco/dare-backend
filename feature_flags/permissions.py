@@ -7,14 +7,16 @@ from feature_flags.services import is_flag_enabled_for_user
 
 
 class IsRagEnabled(BasePermission):
+    flag = ENABLE_RAG
     message = "Document sources are turned off on this server."
 
     def has_permission(self, request, view):
-        return is_flag_enabled_for_user(request.user, ENABLE_RAG)
+        return is_flag_enabled_for_user(request.user, self.flag)
 
 
 class IsOcrEnabled(BasePermission):
+    flag = ENABLE_OCR
     message = "Scanned-page transcription is turned off on this server."
 
     def has_permission(self, request, view):
-        return is_flag_enabled_for_user(request.user, ENABLE_OCR)
+        return is_flag_enabled_for_user(request.user, self.flag)

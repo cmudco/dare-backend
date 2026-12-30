@@ -25,9 +25,11 @@ from files.constants import (
     MAX_UPLOAD_SIZE,
     MAX_UPLOAD_SIZE_MB,
     DocumentProcessingMode,
+    FileProcessingStage,
     FileStatus,
 )
 from files.models import File, Folder, Tag
+from files.services.file_news import announce_file_results
 from files.tasks import process_file_embeddings
 
 logger = logging.getLogger(__name__)
@@ -155,6 +157,7 @@ class FileUploadService:
         media_type: str | None,
         error_message: str | None = None,
         index: bool = True,
+        tell_owner: bool = False,
     ) -> File:
         """Create a File row from computed metadata/status flags."""
         if not is_valid:
@@ -170,10 +173,17 @@ class FileUploadService:
             file_type=file_type,
             storage_backend=storage_backend,
             status=file_status,
+            processing_stage=(
+                FileProcessingStage.QUEUED
+                if file_status == FileStatus.PROCESSING
+                else FileProcessingStage.COMPLETE
+            ),
             vector_db_source=user.vector_db if (is_valid and not is_media) else None,
             is_media=is_media,
             media_type=media_type,
             error_message=error_message,
+            owner_awaits_result=tell_owner
+            and file_status in (FileStatus.PROCESSING, FileStatus.FAILED),
         )
 
     @staticmethod
@@ -187,6 +197,7 @@ class FileUploadService:
         overlap_size: int | None = None,
         processing_mode: str = DocumentProcessingMode.ADVANCED,
         index: bool = True,
+        tell_owner: bool = False,
     ) -> File:
         """
         Create a file instance in the database.
@@ -229,6 +240,7 @@ class FileUploadService:
             media_type=media_type,
             error_message=error_message,
             index=index,
+            tell_owner=tell_owner,
         )
 
         file_instance.processing_mode = processing_mode
@@ -282,6 +294,7 @@ class FileUploadService:
             file_instance.error_message = f"Could not queue processing: {e}"
             file_instance.save(update_fields=["status", "error_message"])
             logger.error(f"Error queueing file '{file_instance.name}': {str(e)}")
+            announce_file_results(file_instance.user_id)
             return
         file_instance.job_id = job.id
         file_instance.save(update_fields=["job_id"])
@@ -299,6 +312,7 @@ class FileUploadService:
         processing_mode: str = DocumentProcessingMode.ADVANCED,
         index: bool = True,
         folder: Folder | None = None,
+        tell_owner: bool = False,
     ) -> List[File]:
         """
         Upload multiple files and create file instances.
@@ -309,6 +323,7 @@ class FileUploadService:
             user: User instance
             tag_ids: List of tag IDs to associate with files
             folder: The user's folder to add the files to, in the same transaction
+            tell_owner: The user added these in DARE and will hear how they turn out
 
         Returns:
             List of File instances
@@ -331,6 +346,7 @@ class FileUploadService:
                         overlap_size=overlap_size,
                         processing_mode=processing_mode,
                         index=index,
+                        tell_owner=tell_owner,
                     )
                     file_instances.append(file_instance)
                 except Exception as e:
@@ -338,6 +354,8 @@ class FileUploadService:
                     raise
             if folder is not None:
                 folder.files.add(*file_instances)
+            # No job will report files that were refused.
+            transaction.on_commit(lambda: announce_file_results(user.pk))
 
         return file_instances
 
@@ -352,6 +370,7 @@ class FileUploadService:
         chunk_size: int | None = None,
         overlap_size: int | None = None,
         processing_mode: str = DocumentProcessingMode.ADVANCED,
+        tell_owner: bool = False,
     ) -> tuple[Folder, List[File]]:
         """
         Create a folder and upload files to it.
@@ -377,6 +396,7 @@ class FileUploadService:
                 overlap_size=overlap_size,
                 processing_mode=processing_mode,
                 folder=folder,
+                tell_owner=tell_owner,
             )
 
         return folder, file_instances

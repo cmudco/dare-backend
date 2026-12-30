@@ -1087,10 +1087,10 @@ class ResearchThesisSource(BaseModel):
 
 class ResearchArtifact(BaseModel):
     """
-    A renderable artifact produced for a project (diagram, HTML, SVG, Excalidraw,
-    …). Mirrors DARE's Artifact contract: `artifact_type` drives the frontend
-    renderer; `content` is the raw payload (Mermaid/SVG/HTML text or scene JSON).
-    Detected from agent replies today; DARE's own tools can write them too.
+    A renderable artifact the Presenter made for a project (diagram, HTML, SVG,
+    Excalidraw, …). `artifact_type` decides how the frontend shows it; `content` is
+    the raw payload (Mermaid/SVG/HTML text or scene JSON). What is made in a chat is
+    an `artifacts.Artifact` instead.
     """
 
     project = models.ForeignKey(

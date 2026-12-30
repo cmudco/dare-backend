@@ -3,10 +3,11 @@
 import csv
 from typing import IO, Optional
 
-from django.db.models import Count, Max, Q, QuerySet
+from django.db.models import Count, Max, Prefetch, Q, QuerySet
 from django.utils import timezone
 from django.utils.text import slugify
 
+from artifacts.services.artifact_service import standing_versions
 from assessments.models import Assessment
 from assessments.services.participation import participants
 from conversations.constants import SenderType
@@ -21,11 +22,14 @@ EXPORT_COLUMNS = (
     "role",
     "model",
     "text",
+    "made",
     "original_text",
     "is_edited",
     "is_regenerated",
     "is_deleted",
 )
+
+ROWS_AT_ONCE = 1000
 
 # A cell starting with one of these runs as a formula when a spreadsheet opens the file.
 _FORMULA_LEADS = ("=", "+", "-", "@", "\t", "\r")
@@ -65,8 +69,11 @@ def transcript_messages(
     messages = Message._base_manager.filter(conversation__assessment=assessment)
     if student_id is not None:
         messages = messages.filter(conversation__user_id=student_id)
-    return messages.select_related("conversation__user", "llm").order_by(
-        "conversation__user__email", "conversation_id", "created_at", "id"
+    versions = standing_versions().defer("content").order_by("version")
+    return (
+        messages.select_related("conversation__user", "llm")
+        .prefetch_related(Prefetch("artifacts", queryset=versions))
+        .order_by("conversation__user__email", "conversation_id", "created_at", "id")
     )
 
 
@@ -83,6 +90,7 @@ def transcript_row(message: Message) -> dict:
         ),
         "model": _model_label(message),
         "text": message.message,
+        "made": _made_label(message),
         # What an edited or regenerated message said the first time.
         "original_text": message.original_message or "",
         "is_edited": message.is_edited,
@@ -114,10 +122,18 @@ def write_csv(
     writer = csv.writer(target)
     writer.writerow(EXPORT_COLUMNS)
     messages = transcript_messages(assessment, student_id=student_id)
-    for message in messages.iterator():
+    for message in messages.iterator(chunk_size=ROWS_AT_ONCE):
         row = transcript_row(message)
         row["sent_at"] = row["sent_at"].isoformat()
         writer.writerow(_plain_cell(row[column]) for column in EXPORT_COLUMNS)
+
+
+def _made_label(message: Message) -> str:
+    """What a reply made, each thing once: "Visual: Park visits; Page: Trail map"."""
+    things = {version.group_id: version for version in message.artifacts.all()}
+    return "; ".join(
+        f"{thing.get_kind_display()}: {thing.title}" for thing in things.values()
+    )
 
 
 def _model_label(message: Message) -> str:

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import anthropic
+from asgiref.sync import async_to_sync
 from django.core.exceptions import ImproperlyConfigured
 from django.test import SimpleTestCase, TestCase
 
@@ -103,11 +104,12 @@ class VertexClientTests(SimpleTestCase):
 
 class VertexSandboxTests(SimpleTestCase):
     def test_claude_on_vertex_gets_no_code_sandbox(self):
-        request = SimpleNamespace(requires_code_sandbox=lambda: True)
         with patch.multiple(env, **VERTEX):
             service = ClaudeService(llm("claude", "claude-sonnet-5-5"), None)
 
-        self.assertIsNone(LLMService._code_sandbox_scope(request, service))
+        self.assertIsNone(
+            async_to_sync(LLMService._sandbox_scope)(SimpleNamespace(), service)
+        )
 
 
 class VertexClaudeModelTests(SimpleTestCase):

@@ -14,7 +14,8 @@ import base64
 import json
 import logging
 from copy import deepcopy
-from typing import AsyncGenerator, Dict, List, Optional
+from types import SimpleNamespace
+from typing import AsyncGenerator, Dict, List, Optional, Sequence
 
 from core.services.code_sandbox import (
     ANTHROPIC_CODE_EXECUTION_SUBTOOLS,
@@ -38,18 +39,7 @@ from .web_search_extractors import (
 )
 
 WEB_FETCH_PREVIEW_CHARS = 4000
-OUT_OF_TOKENS_NOTE = (
-    "_The response stopped because the model ran out of output tokens. "
-    "Raise Max Tokens in this chat's settings and try again._"
-)
 logger = logging.getLogger(__name__)
-
-
-def _out_of_tokens_event(wrote_text: bool) -> LLMStreamEvent:
-    """The note shown when a provider stops at the output-token limit."""
-    return LLMStreamEvent.text_delta(
-        ("\n\n" if wrote_text else "") + OUT_OF_TOKENS_NOTE
-    )
 
 
 def _safe_get(obj, attr: str, default=None):
@@ -277,13 +267,10 @@ class OpenAIStreamProcessor:
                     )
                 )
 
-        wrote_text = False
-
         async for chunk in response:
             choice = chunk.choices[0] if chunk.choices else None
 
             if choice and choice.delta.content:
-                wrote_text = True
                 yield LLMStreamEvent.text_delta(choice.delta.content)
 
             if choice and choice.delta.tool_calls:
@@ -319,7 +306,7 @@ class OpenAIStreamProcessor:
 
             grounding_extractor.process_gateway_chunk(chunk)
             if choice and choice.finish_reason == "length":
-                yield _out_of_tokens_event(wrote_text)
+                yield LLMStreamEvent.out_of_tokens()
 
             usage = OpenAIUsageExtractor.extract_from_chat_completion(chunk)
             if usage:
@@ -359,7 +346,7 @@ class OpenAIStreamProcessor:
         web_search_extractor = OpenAIWebSearchExtractor()
         sandbox_calls: List[Dict] = []
         sandbox_containers = set()
-        wrote_text = False
+        hosted_tool_ran = False
         thinking_gap = ""
 
         async for chunk in response:
@@ -370,7 +357,6 @@ class OpenAIStreamProcessor:
             web_search_extractor.process_chunk(chunk)
 
             if kind == "response.output_text.delta" and chunk.delta:
-                wrote_text = True
                 yield LLMStreamEvent.text_delta(chunk.delta)
 
             elif kind == "response.reasoning_summary_text.delta" and chunk.delta:
@@ -386,6 +372,8 @@ class OpenAIStreamProcessor:
             # mid-turn), which never send that event.
             elif kind == "response.output_item.done":
                 item = chunk.item
+                if item.type in ("web_search_call", "code_interpreter_call"):
+                    hosted_tool_ran = True
                 if item.type == "function_call":
                     for event in _function_call_events(item):
                         yield event
@@ -397,19 +385,20 @@ class OpenAIStreamProcessor:
                 # A failed response carries the error; a bare error event is one.
                 error = chunk.response.error if kind == "response.failed" else chunk
                 message = getattr(error, "message", None) or "the provider failed"
-                yield LLMStreamEvent.text_delta(f"Error: {message}")
+                yield LLMStreamEvent.provider_failure(message)
 
             elif kind in ("response.completed", "response.incomplete"):
-                # Reasoning models can spend the whole output budget thinking
-                # and searching, ending incomplete with no answer at all.
                 details = getattr(chunk.response, "incomplete_details", None)
                 if getattr(details, "reason", None) == "max_output_tokens":
-                    yield _out_of_tokens_event(wrote_text)
+                    yield LLMStreamEvent.out_of_tokens()
 
                 usage = OpenAIUsageExtractor.extract_from_responses_api(chunk) or {}
                 sources = web_search_extractor.get_sources()
                 if sources:
                     usage["web_search_sources"] = sources
+                if hosted_tool_ran:
+                    # A search the answer never cites leaves no sources behind.
+                    usage["hosted_tool_ran"] = True
                 if sandbox_calls:
                     usage["provider_tool_calls"] = sandbox_calls
                     usage["sandbox_fee"] = float(
@@ -486,16 +475,15 @@ def _sandbox_file_citations(response) -> List[Dict]:
     return citations
 
 
-_CLAUDE_SANDBOX_RESULT_TYPES = (
-    "bash_code_execution_tool_result",
-    "text_editor_code_execution_tool_result",
+_CLAUDE_SANDBOX_RESULT_TYPES = tuple(
+    f"{name}_tool_result" for name in ANTHROPIC_CODE_EXECUTION_SUBTOOLS
 )
 
 
 def _claude_sandbox_call(call: Dict, result: Optional[Dict]) -> Dict:
     """A Claude code execution step as a provider-executed sandbox call.
 
-    Bash steps show the command and what it printed; file steps show the
+    Python and Bash steps show what ran and what it printed; file steps show the
     file Claude wrote (usually the script it then runs).
     """
     try:
@@ -503,8 +491,8 @@ def _claude_sandbox_call(call: Dict, result: Optional[Dict]) -> Dict:
     except (TypeError, ValueError):
         arguments = {}
     result = result or {}
-    if call["name"] == "bash_code_execution":
-        code = arguments.get("command") or ""
+    if call["name"] in ("code_execution", "bash_code_execution"):
+        code = arguments.get("code") or arguments.get("command") or ""
         logs = "\n".join(
             part for part in (result.get("stdout"), result.get("stderr")) if part
         )
@@ -535,16 +523,33 @@ def _claude_sandbox_output_file_ids(sandbox_results: Dict[str, Dict]) -> List[st
         for result in sandbox_results.values()
         for output in result.get("content") or []
         if isinstance(output, dict)
-        and output.get("type") == "bash_code_execution_output"
+        and output.get("type")
+        in ("code_execution_output", "bash_code_execution_output")
         and output.get("file_id")
     ]
+
+
+async def _with_every_call_closed(response):
+    """Claude's events. A tool call that was cut off can stay open; it ends here too, so
+    that a call which had begun is always heard of."""
+    is_open = False
+    async for event in response:
+        if event.type == "message_delta" and is_open:
+            yield SimpleNamespace(type="content_block_stop")
+        if event.type == "content_block_start":
+            is_open = event.content_block.type == "tool_use"
+        elif event.type in ("content_block_stop", "message_delta"):
+            is_open = False
+        yield event
 
 
 class ClaudeStreamProcessor:
     """Claude-specific stream processing."""
 
     @staticmethod
-    async def process_stream(response) -> AsyncGenerator[LLMStreamEvent, None]:
+    async def process_stream(
+        response, waiting_calls: Sequence[Dict] = ()
+    ) -> AsyncGenerator[LLMStreamEvent, None]:
         """
         Process Claude message stream.
 
@@ -556,13 +561,15 @@ class ClaudeStreamProcessor:
 
         Args:
             response: Claude message stream
+            waiting_calls: Claude's own calls from the last response, whose
+                results open this one.
 
         Yields:
             LLMStreamEvent
         """
         usage_extractor = ClaudeUsageExtractor()
         web_search_extractor = ClaudeWebSearchExtractor()
-        provider_tool_calls = []
+        provider_tool_calls = list(waiting_calls)
         provider_tool_results = []
         current_tool_call = None
         current_provider_tool_call = None
@@ -571,7 +578,6 @@ class ClaudeStreamProcessor:
         current_replay_block_index = None
         current_replay_input_json = ""
         provider_tool_calls_yielded = False
-        wrote_text = False
         sandbox_results: Dict[str, Dict] = {}
 
         def merged_provider_tool_calls() -> List[Dict]:
@@ -586,7 +592,7 @@ class ClaudeStreamProcessor:
                 )
             ]
 
-        async for event in response:
+        async for event in _with_every_call_closed(response):
             # Handle content block start (for tool use and web search results)
             if event.type == "content_block_start":
                 if hasattr(event, "content_block"):
@@ -668,7 +674,6 @@ class ClaudeStreamProcessor:
                         current_replay_block["text"] = (
                             current_replay_block.get("text", "") + event.delta.text
                         )
-                    wrote_text = True
                     yield LLMStreamEvent.text_delta(event.delta.text)
                 # Handle tool input JSON delta
                 elif hasattr(event.delta, "partial_json"):
@@ -755,8 +760,24 @@ class ClaudeStreamProcessor:
                         usage.get("output_tokens"),
                     )
                 if stop_reason == "max_tokens":
-                    yield _out_of_tokens_event(wrote_text)
+                    yield LLMStreamEvent.out_of_tokens()
 
+                if stop_reason == "tool_use":
+                    # Claude called its own tool together with one of ours. It runs
+                    # once our results are back, if nothing else is sent with them.
+                    answered = {
+                        *sandbox_results,
+                        *(result["tool_call_id"] for result in provider_tool_results),
+                    }
+                    if waiting := [
+                        call
+                        for call in provider_tool_calls
+                        if call["id"] not in answered
+                    ]:
+                        usage["waiting_server_calls"] = waiting
+                        provider_tool_calls = [
+                            call for call in provider_tool_calls if call not in waiting
+                        ]
                 if provider_tool_calls:
                     usage["provider_tool_calls"] = merged_provider_tool_calls()
                     provider_tool_calls_yielded = True
@@ -809,7 +830,7 @@ class GeminiStreamProcessor:
         usage_extractor = GeminiUsageExtractor()
         web_search_extractor = GeminiWebSearchExtractor()
         url_context_results = {}
-        wrote_text = False
+        hosted_tool_ran = False
         hit_token_limit = False
 
         # Use async for to properly iterate over async stream
@@ -822,12 +843,13 @@ class GeminiStreamProcessor:
                         hit_token_limit = True
                     if hasattr(candidate, "content") and candidate.content:
                         for part in candidate.content.parts or []:
+                            if getattr(part, "tool_call", None):
+                                hosted_tool_ran = True
                             # Handle text parts
                             if hasattr(part, "text") and part.text:
                                 if getattr(part, "thought", False):
                                     yield LLMStreamEvent.thinking_delta(part.text)
                                 else:
-                                    wrote_text = True
                                     yield LLMStreamEvent.text_delta(part.text)
 
                             # Handle function calls (Gemini's tool calling).
@@ -871,7 +893,7 @@ class GeminiStreamProcessor:
                 yield LLMStreamEvent.usage_frame(provisional)
 
         if hit_token_limit:
-            yield _out_of_tokens_event(wrote_text)
+            yield LLMStreamEvent.out_of_tokens()
 
         # Yield final usage frame with provider tool calls and web search sources
         usage = usage_extractor.get_final_usage() or {}
@@ -879,6 +901,9 @@ class GeminiStreamProcessor:
             usage["provider_tool_calls"] = _build_gemini_url_context_tool_calls(
                 list(url_context_results.values())
             )
+
+        if hosted_tool_ran:
+            usage["hosted_tool_ran"] = True
 
         # Include web search sources in usage data
         sources = web_search_extractor.get_sources()

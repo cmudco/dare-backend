@@ -5,15 +5,23 @@ are separate user requests; each action can go back and forth any number of
 times because undo reverts exactly what the last apply journaled.
 """
 
+from dataclasses import asdict
 from typing import Any, Dict, Iterable, List, Optional
 
 from django.db import transaction
 from django.utils import timezone
+from django.utils.translation import gettext as _
 
-from assistant.constants import ProposalActionStatus
+from assistant.constants import SUMMARY_MAX_LENGTH, ProposalActionStatus
 from assistant.constants import ProposalActionType as Type
 from assistant.constants import ProposalStatus
-from assistant.domain.change_plan import PlannedAction, parse_change_plan
+from assistant.domain.change_plan import (
+    GRAPH,
+    PROJECT,
+    TAG,
+    PlannedAction,
+    parse_change_plan,
+)
 from assistant.models import AssistantProposal
 from assistant.services.agent_builder import (
     ModelChoiceInvalid,
@@ -22,15 +30,13 @@ from assistant.services.agent_builder import (
     model_roster,
     stored_agent,
 )
-from assistant.services.proposal_actions import (
-    HANDLERS,
-    find_folder,
-    find_project,
-    find_tag,
-    live_chats,
-    live_files,
-)
+from assistant.services.proposal_actions import HANDLERS, live_chats, live_files, named
+from feature_flags.constants import ENABLE_RAG
+from feature_flags.services import is_flag_enabled_for_user
 from files.models import Tag
+from mcp.services.dare_actions import ActionInvalid, Prepared, prepare, run
+from mcp.services.dare_api import ApiRefused
+from sharing.services.sharing_service import SharingService
 
 
 class ProposalNotFound(Exception):
@@ -39,20 +45,6 @@ class ProposalNotFound(Exception):
 
 class ProposalConflict(Exception):
     """The request does not fit the proposal's current state."""
-
-
-_EXISTING_TARGET = {
-    Type.REMOVE_FROM_FOLDER: ("folder", find_folder),
-    Type.REMOVE_TAG: ("tag", find_tag),
-    Type.REMOVE_FROM_PROJECT: ("project", find_project),
-    Type.DELETE_PROJECT: ("project", find_project),
-}
-_NEW_TARGET = {
-    Type.ADD_TO_FOLDER: find_folder,
-    Type.ADD_TAG: find_tag,
-    Type.ADD_TO_PROJECT: find_project,
-    Type.CREATE_PROJECT: find_project,
-}
 
 
 def propose_changes(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -66,12 +58,24 @@ def propose_changes(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     )
     # The model catalogue may probe a LiteLLM gateway, so it is read only when needed.
     roster = model_roster(user) if any(action.agent for action in plan.actions) else {}
-    errors = _reference_errors(user, plan.actions, file_names, chat_titles, roster)
+    # What each change is about, by its name.
+    found = [named(user, action.shape.noun, action.name) for action in plan.actions]
+    errors = _reference_errors(
+        user, plan.actions, found, file_names, chat_titles, roster
+    )
     if errors:
         return {"success": False, "error": " ".join(errors)}
     actions = [
-        _stored(index, action, user, file_names, chat_titles, roster)
-        for index, action in enumerate(plan.actions, start=1)
+        _planned_as_stored(
+            str(index),
+            action,
+            next(iter(targets), None),
+            user,
+            file_names,
+            chat_titles,
+            roster,
+        )
+        for index, (action, targets) in enumerate(zip(plan.actions, found), start=1)
     ]
     proposal = AssistantProposal.active_objects.create(
         user=user,
@@ -82,11 +86,84 @@ def propose_changes(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
         "success": True,
         "proposal_id": proposal.id,
         "actions": len(actions),
-        "deletes": sum(action["type"].startswith("delete") for action in actions),
     }
 
 
-def _reference_errors(user, actions, file_names, chat_titles, roster) -> List[str]:
+def run_action(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """Run an action of the DARE MCP: one that reads answers at once, any other
+    becomes a card that waits for the user."""
+    try:
+        prepared = prepare(user, arguments["name"], arguments.get("inputs", {}))
+        if prepared.action.reads:
+            answer = run(user, prepared.action.name, prepared.arguments).result
+            return {"success": True, "answer": answer}
+    except (ActionInvalid, ApiRefused) as problem:
+        return {"success": False, "error": str(problem)}
+    proposal = AssistantProposal.active_objects.create(
+        user=user,
+        summary=prepared.title[:SUMMARY_MAX_LENGTH],
+        plan={"actions": [_run_as_stored(prepared)]},
+    )
+    return {
+        "success": True,
+        "proposal_id": proposal.id,
+        "card": prepared.title,
+        "waits_for_button": prepared.action.button,
+        "price_usd": prepared.price_usd,
+    }
+
+
+def _run_as_stored(prepared: Prepared) -> Dict[str, Any]:
+    action = prepared.action
+    return _stored(
+        "1",
+        Type.RUN_ACTION,
+        name=prepared.title,
+        notice=action.notice,
+        can_undo=prepared.can_undo,
+        run={
+            "action": action.name,
+            "inputs": prepared.arguments,
+            "area": action.area,
+            "effect": prepared.effect.value,
+            "button": action.button,
+            "details": [asdict(detail) for detail in prepared.details],
+            "price_usd": prepared.price_usd,
+            "seen_by_others": prepared.seen_by_others,
+            "question": prepared.arguments.get("question", ""),
+            "goes_there": action.goes_there,
+            "page": "",
+            "result": None,
+        },
+    )
+
+
+def _stored(action_id: str, kind: str, **known) -> Dict[str, Any]:
+    """One change of a proposal, as its card shows it and applying it reads it."""
+    return {
+        "id": action_id,
+        "type": kind,
+        "name": "",
+        # What the name stood for when the card was made; None for something new.
+        "target_id": None,
+        "is_new": False,
+        "description": "",
+        "notice": "",
+        "agent": None,
+        "run": None,
+        "can_undo": True,
+        "files": [],
+        "conversations": [],
+        "status": ProposalActionStatus.PENDING,
+        "notes": [],
+        "journal": None,
+        **known,
+    }
+
+
+def _reference_errors(
+    user, actions, found, file_names, chat_titles, roster
+) -> List[str]:
     errors = []
     unknown_files = sorted({i for a in actions for i in a.file_ids} - file_names.keys())
     if unknown_files:
@@ -101,47 +178,74 @@ def _reference_errors(user, actions, file_names, chat_titles, roster) -> List[st
             f"Unknown conversation ids {unknown_chats}. "
             "Use only ids from list_my_conversations."
         )
-    for action in actions:
-        if action.type in _EXISTING_TARGET:
-            noun, find = _EXISTING_TARGET[action.type]
-            if find(user, action.name) is None:
-                errors.append(f'There is no {noun} named "{action.name}".')
-        if action.type == Type.CREATE_PROJECT and find_project(user, action.name):
+    for action, targets in zip(actions, found):
+        errors.extend(_name_errors(action, targets))
+        needs_documents = (
+            action.shape.noun == GRAPH or action.type == Type.REPROCESS_FILES
+        )
+        if needs_documents and not is_flag_enabled_for_user(user, ENABLE_RAG):
             errors.append(
-                f'A project named "{action.name}" already exists; '
-                "use add_to_project instead."
+                "Documents and knowledge graphs are turned off for this user."
             )
-        if (
-            action.type == Type.ADD_TAG
-            and find_tag(user, action.name) is None
-            and Tag.objects.filter(label__iexact=action.name).exists()
-        ):
-            errors.append(f'The tag name "{action.name}" is taken; pick another.')
         if action.agent is not None:
             errors.extend(draft_errors(action.agent, roster, user))
     return errors
 
 
-def _stored(
-    index, action: PlannedAction, user, file_names, chat_titles, roster
-) -> Dict:
-    find_new = _NEW_TARGET.get(action.type)
-    return {
-        "id": str(index),
-        "type": action.type,
-        "name": action.name,
-        "is_new": action.type == Type.CREATE_AGENT
-        or (bool(find_new) and find_new(user, action.name) is None),
-        "description": action.description,
-        "agent": stored_agent(action.agent, roster, user) if action.agent else None,
-        "files": [{"id": i, "name": file_names[i]} for i in action.file_ids],
-        "conversations": [
+def _name_errors(action: PlannedAction, found: List[Any]) -> List[str]:
+    """Why the name does not say which thing is meant, or cannot be used."""
+    noun, name, exists = action.shape.noun, action.name, action.shape.exists
+    if len(found) > 1:
+        return [
+            f'More than one {noun} is named "{name}". Ask the user to rename one first.'
+        ]
+    if exists and not found:
+        return [f'There is no {noun} named "{name}".']
+    if exists is False and found:
+        return [f'A {noun} named "{name}" already exists; use add_to_{noun} instead.']
+    taken = Tag.objects.filter(label__iexact=name)
+    if noun == TAG and not found and taken.exists():
+        return [f'The tag name "{name}" is taken; pick another.']
+    return []
+
+
+def _planned_as_stored(
+    action_id: str,
+    action: PlannedAction,
+    target: Any,
+    user,
+    file_names,
+    chat_titles,
+    roster,
+) -> Dict[str, Any]:
+    return _stored(
+        action_id,
+        action.type,
+        name=action.name,
+        target_id=target and target.pk,
+        is_new=bool(action.shape.noun) and target is None,
+        description=action.description,
+        notice=_notice(user, action, target),
+        agent=stored_agent(action.agent, roster, user) if action.agent else None,
+        can_undo=HANDLERS[action.type][1] is not None,
+        files=[{"id": i, "name": file_names[i]} for i in action.file_ids],
+        conversations=[
             {"id": i, "title": chat_titles[i]} for i in action.conversation_ids
         ],
-        "status": ProposalActionStatus.PENDING,
-        "notes": [],
-        "journal": None,
-    }
+    )
+
+
+def _notice(user, action: PlannedAction, target) -> str:
+    """What the change leads to that its name does not say."""
+    if action.type == Type.REPROCESS_FILES:
+        return _("Describing the pictures in them again can cost money.")
+    adds_to_project = action.type == Type.ADD_TO_PROJECT and action.file_ids and target
+    if adds_to_project and (
+        target.is_published
+        or SharingService.get_recipients("project", str(target.pk), user).exists()
+    ):
+        return _("Other people can copy this project, and these files with it.")
+    return ""
 
 
 def _locked(user, proposal_id: int) -> AssistantProposal:
@@ -183,11 +287,13 @@ def apply_actions(
     proposal_id: int,
     action_ids: Optional[List[str]] = None,
     model_choices: Optional[Dict[str, str]] = None,
+    price_usd: Optional[float] = None,
 ) -> AssistantProposal:
     """Apply the chosen pending actions (all of them by default), in plan order.
 
     ``model_choices`` maps a create_agent action id to the offered model the
-    user picked; an action without a choice gets its first option.
+    user picked; an action without a choice gets its first option. ``price_usd`` is
+    the price their card showed: another tab may have been told a later one.
     """
     proposal = _locked(user, proposal_id)
     if proposal.status == ProposalStatus.DISCARDED:
@@ -198,8 +304,14 @@ def apply_actions(
                 choose_model(action["agent"], (model_choices or {}).get(action["id"]))
             except ModelChoiceInvalid as exc:
                 raise ProposalConflict(str(exc))
-        apply, _ = HANDLERS[action["type"]]
-        journal, notes = apply(user, action)
+        if price_usd is not None and action.get("run"):
+            action["run"]["price_usd"] = price_usd
+        apply = HANDLERS[action["type"]][0]
+        try:
+            journal, notes = apply(user, action)
+        except ApiRefused as refusal:
+            action["notes"] = [str(refusal)]
+            continue
         action.update(status=ProposalActionStatus.APPLIED, journal=journal, notes=notes)
     return _save(proposal)
 
@@ -213,9 +325,15 @@ def undo_actions(
     for action in reversed(
         _selected(proposal, action_ids, ProposalActionStatus.APPLIED)
     ):
-        _, undo = HANDLERS[action["type"]]
+        if not action.get("can_undo", True):
+            continue
+        undo = HANDLERS[action["type"]][1]
         journal = action["journal"]
-        notes = undo(user, journal) if journal else ["Nothing to undo."]
+        try:
+            notes = undo(user, journal) if journal else ["Nothing to undo."]
+        except ApiRefused as refusal:
+            action["notes"] = [str(refusal)]
+            continue
         action.update(status=ProposalActionStatus.PENDING, journal=None, notes=notes)
         if action["type"] == Type.CREATE_AGENT:
             action["agent"]["selected_model_ref"] = None

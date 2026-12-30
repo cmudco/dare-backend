@@ -3,9 +3,9 @@ from decimal import Decimal
 from typing import Dict, Optional
 
 from channels.db import database_sync_to_async
-from djangorestframework_camel_case.util import camelize
 
 from assessments.services.lock import scope_to_running_assessment
+from common.casing import camelize_payload
 from conversations.api.serializers import MessageSerializer
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
@@ -50,7 +50,7 @@ class ConversationService:
         serialized_messages = await database_sync_to_async(
             lambda: MessageSerializer(reversed(messages), many=True).data
         )()
-        return camelize(serialized_messages)
+        return camelize_payload(serialized_messages)
 
     async def create_message(
         self,
@@ -62,6 +62,7 @@ class ConversationService:
         tag_ids: list = None,
         embedding_ids: list = None,
         descriptor: Optional[LLMDescriptor] = None,
+        skill: Optional[str] = None,
     ) -> Message:
         """Create a new message with file attachments and tags."""
         message = await database_sync_to_async(
@@ -70,6 +71,7 @@ class ConversationService:
                 sender_type=sender_type,
                 message=message_content,
                 sender=sender,
+                skill=skill,
                 cost=Decimal("0.000000") if sender_type == SenderType.PLAYER else None,
                 **(descriptor.message_fields if descriptor else {}),
             )

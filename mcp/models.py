@@ -126,6 +126,24 @@ class MCPServer(BaseModel):
         """,
     )
 
+    read_only = models.BooleanField(
+        default=False,
+        help_text=(
+            "No tool on this server changes anything outside the chat, so a panel or "
+            "council may use it. Leave off unless that is certain."
+        ),
+    )
+
+    setup_tools = models.JSONField(
+        default=list,
+        blank=True,
+        help_text=(
+            "Names of the tools that only find or describe this server's other tools, "
+            'as a JSON array, such as ["monid_discover", "monid_inspect"]. In Manual '
+            "mode they do not use up the reply's one action."
+        ),
+    )
+
     # In-app setup guide (markdown)
     setup_guide = models.TextField(
         blank=True,

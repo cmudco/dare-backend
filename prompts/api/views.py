@@ -1,9 +1,11 @@
+from drf_spectacular.utils import extend_schema
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from common.permissions import IsOwner
+from prompts.api.ask_dare import LIBRARY, PROMPTS
 from prompts.models import Prompt, PublishedPrompt
 from prompts.services import (
     PromptCloningService,
@@ -21,6 +23,7 @@ class PromptViewSet(viewsets.ModelViewSet):
     """Endpoint for listing, retrieving, creating, updating and deleting prompts."""
     serializer_class = PromptSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = PROMPTS
 
     @staticmethod
     def _service_error_response(error: PromptServiceError) -> Response:
@@ -28,6 +31,13 @@ class PromptViewSet(viewsets.ModelViewSet):
         return Response(
             {"detail": str(error)},
             status=error.status_code,
+        )
+
+    @staticmethod
+    def _stays_default(request, prompt: Prompt) -> bool:
+        """An edit that says nothing about the default leaves it as it is."""
+        return request.data.get(
+            'is_default', prompt.pk == request.user.default_prompt_id
         )
 
     def get_queryset(self):
@@ -62,7 +72,7 @@ class PromptViewSet(viewsets.ModelViewSet):
                 prompt=instance,
                 validated_data=serializer.validated_data,
                 user=request.user,
-                is_default=request.data.get('is_default', False),
+                is_default=self._stays_default(request, instance),
             )
         except PromptServiceError as error:
             return self._service_error_response(error)
@@ -81,6 +91,7 @@ class PromptViewSet(viewsets.ModelViewSet):
         response_serializer = self.get_serializer(cloned_prompt)
         return Response(response_serializer.data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(request=PromptSerializer)
     def simple_update(self, request, pk=None):
         """Custom action to perform a simple update without creating a new version."""
         instance = self.get_object()
@@ -90,7 +101,7 @@ class PromptViewSet(viewsets.ModelViewSet):
         PromptService.set_default_prompt(
             user=request.user,
             prompt=instance,
-            is_default=request.data.get('is_default', False),
+            is_default=self._stays_default(request, instance),
         )
         return Response(serializer.data)
 
@@ -133,6 +144,7 @@ class PublishedPromptViewSet(viewsets.ReadOnlyModelViewSet):
     """
     serializer_class = PublishedPromptSerializer
     permission_classes = [IsAuthenticated]
+    ask_dare = LIBRARY
 
     def get_queryset(self):
         return PublishedPrompt.active_objects.select_related('prompt', 'prompt__user').all()

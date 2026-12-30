@@ -12,14 +12,23 @@ them translated at the provider edge by
 import json
 import logging
 from copy import deepcopy
-from typing import Any, Dict, List, Sequence
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from artifacts.constants import USE_SKILL
+from conversations.constants import (
+    OPEN_TOOL_CALLS,
+    SEARCH_TOOL_RESULTS,
+    TOOL_RESULT_HISTORY_MAX_CHARS,
+    UNSEARCHED_TOOLS,
+    ToolCallStatus,
+)
 from core.services.dtos.tool_dto import ToolCallRequest, ToolCallResult
+from skills.services.library import get_skill, has_skill
+
+from .things_made import saved_version
 
 logger = logging.getLogger(__name__)
-
-# Cap on how much of a persisted tool result is replayed into history.
-TOOL_RESULT_HISTORY_MAX_CHARS = 2000
 
 # Only titles/URLs are persisted for hosted search; without saying so, a
 # later turn reads the bare list as "the search returned no content" and
@@ -32,10 +41,13 @@ WEB_SEARCH_HISTORY_NOTE = (
 # Sent when a turn runs out of tool calls, and replayed with that turn in
 # history: a model stopped mid-task otherwise ends its turn silently, and a
 # later turn that cannot see the limit disowns the answer that mentioned it.
+# It says when the limit ends, or a later turn takes it as still in force.
 TOOL_BUDGET_SPENT_NOTE = (
-    "[Automatic note, not from the user] The tool limit for this turn has been "
-    "reached, so no further tool calls will run. Answer the user now from the "
-    "results above, and say plainly if any part of the request is not done."
+    "[Automatic note, not from the user] The tool limit for this reply has been "
+    "reached, so no more tool calls will run before the user's next message. "
+    "Answer the user now from the results above, and say plainly if any part of "
+    "the request is not done. Their next message starts a fresh limit: if they "
+    "ask you to carry on, call the tools you still need."
 )
 
 
@@ -65,7 +77,9 @@ def build_assistant_tool_call_turn(
             "type": "function",
             "function": {
                 "name": call.name,
-                "arguments": call.arguments or "{}",
+                # Providers take back an object only. For a call that broke off, its
+                # result says that this is not what the model wrote.
+                "arguments": call.arguments if call.parsed_arguments else "{}",
             },
         }
         if getattr(call, "thought_signature", None):
@@ -109,7 +123,10 @@ def build_tool_budget_spent_turn() -> Dict[str, Any]:
 
 
 def build_history_tool_turns(
-    message_id: Any, tool_call_rows: List[Any], web_quotes: str = ""
+    message_id: Any,
+    tool_call_rows: List[Any],
+    web_quotes: str = "",
+    sources: Mapping[Optional[int], str] = MappingProxyType({}),
 ) -> List[Dict[str, Any]]:
     """Reconstruct structured tool turns from persisted ``MessageToolCall`` rows.
 
@@ -123,6 +140,7 @@ def build_history_tool_turns(
         message_id: Id of the owning message (used to synthesize missing
             call ids deterministically).
         tool_call_rows: MessageToolCall rows in created order.
+        sources: What the calls that made something wrote, by the version they saved.
 
     Returns:
         Flat list of message dicts in internal (OpenAI) format.
@@ -140,10 +158,14 @@ def build_history_tool_turns(
             call_id = row.tool_call_id or synthesize_tool_call_id(
                 message_id, round_index, position
             )
+            arguments = row.arguments
+            source = sources.get(saved_version(row))
+            if source is not None:
+                arguments = {**arguments, "source": source}
             arguments = (
-                json.dumps(row.arguments)
-                if isinstance(row.arguments, (dict, list))
-                else str(row.arguments or "{}")
+                json.dumps(arguments, ensure_ascii=False)
+                if isinstance(arguments, (dict, list))
+                else str(arguments or "{}")
             )
             requests.append(
                 ToolCallRequest(id=call_id, name=row.tool_name, arguments=arguments)
@@ -154,7 +176,7 @@ def build_history_tool_turns(
                     tool_name=row.tool_name,
                     origin=row.origin,
                     server_slug=row.server_slug,
-                    content=_history_result_text(row, web_quotes),
+                    content=_history_result_text(row, call_id, web_quotes),
                 )
             )
         turns.append(build_assistant_tool_call_turn("", requests))
@@ -164,10 +186,15 @@ def build_history_tool_turns(
 
 
 def summarize_tool_usage(tool_call_rows: List[Any]) -> str:
-    """One-line usage note for messages outside the full-replay window."""
+    """One-line usage note for messages outside the full-replay window; empty
+    when no call ran."""
     counts: Dict[str, int] = {}
     for row in tool_call_rows:
+        if row.status == ToolCallStatus.CANCELLED:
+            continue
         counts[row.tool_name] = counts.get(row.tool_name, 0) + 1
+    if not counts:
+        return ""
     parts = [
         name if count == 1 else f"{name} x{count}"
         for name, count in sorted(counts.items())
@@ -192,7 +219,7 @@ def _is_unstored_web_search(row: Any) -> bool:
     )
 
 
-def _history_result_text(row: Any, web_quotes: str = "") -> str:
+def _history_result_text(row: Any, call_id: str, web_quotes: str = "") -> str:
     """Model-facing result text for a persisted tool call, truncated.
 
     Never returns an empty string: an empty ``role:"tool"`` turn risks being
@@ -200,6 +227,10 @@ def _history_result_text(row: Any, web_quotes: str = "") -> str:
     assistant ``tool_calls`` turn and makes providers reject the whole
     request (tool_use without a matching tool_result).
     """
+    if row.status == ToolCallStatus.CANCELLED:
+        return f"Not run. DARE told the user: {row.error}"
+    if row.status in OPEN_TOOL_CALLS:
+        return "(No result yet: this call has not finished.)"
     if row.status == "failed" or (not row.result and row.error):
         return f"Error: {row.error or 'tool execution failed'}"
     if _is_unstored_web_search(row):
@@ -207,7 +238,26 @@ def _history_result_text(row: Any, web_quotes: str = "") -> str:
             "(Search results for this call were not stored. This does not "
             "mean the search returned nothing.)"
         )
-    text = row.result or ""
+    if row.tool_name == USE_SKILL and has_skill(row.arguments["name"]):
+        # What is made later in the chat follows the same instructions.
+        return get_skill(row.arguments["name"]).text
+    if (row.model_text_chars or 0) > TOOL_RESULT_HISTORY_MAX_CHARS:
+        # Never a cut-off excerpt: seeing one, models retract the sound answer
+        # they gave when they had the full text.
+        how_to_see_it = (
+            "Call the tool again if you need it"
+            if row.tool_name in UNSEARCHED_TOOLS
+            else f"{SEARCH_TOOL_RESULTS}, when offered, finds any part of it; "
+            f"tool_call_id: {call_id}"
+        )
+        return (
+            f"[Full text, {row.model_text_chars} characters, was in the prompt for "
+            "this turn. Tool results this long are dropped from history after "
+            "their turn, so later turns see only this note; your answer on this "
+            "turn was grounded in that text. "
+            f"{how_to_see_it}]"
+        )
+    text = row.model_text_start or row.result or ""
     if row.tool_name == "web_search":
         # Quotes go first so truncation of the result list never drops them.
         text = f"{WEB_SEARCH_HISTORY_NOTE}\n{web_quotes}{text}"

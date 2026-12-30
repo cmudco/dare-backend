@@ -1,15 +1,16 @@
 """Platform assistant: threads, tenant isolation, budget, docs scope, turn wiring."""
 
+from asyncio import Event
+from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from assistant.constants import (
-    GET_CONVERSATION,
-    GET_PROJECT,
     PROPOSE_CHANGES,
     SEARCH_PLATFORM_DOCS,
     AssistantMessageStatus,
@@ -21,27 +22,46 @@ from assistant.models import (
     AssistantKnowledgeSource,
     AssistantMessage,
     AssistantProposal,
-    AssistantThread,
 )
-from assistant.services.account_tools import execute_account_tool
+from assistant.services.account_tools import execute_account_tool, tools_for
 from assistant.services.thread_service import (
     AssistantLimitReached,
+    AssistantThreadNotFound,
     begin_turn,
+    finish_turn,
     knowledge_scope,
+    project_thread,
+    today_thread,
 )
 from assistant.services.turn_service import AssistantTurnService
 from conversations.models import LLM, Conversation
 from conversations.services.tool_loop_service import ToolLoopResult
+from feature_flags.constants import ENABLE_RAG
+from feature_flags.models import FeatureFlag
 from files.constants import FileStatus
 from files.models import File, Folder, Tag
+from notifications.constants import NotificationStatus
+from notifications.models import Notification
 from projects.models import PersonalProject
 
-THREAD_URL = "/api/assistant/thread/"
-NEW_THREAD_URL = "/api/assistant/thread/new/"
-THREADS_URL = "/api/assistant/threads/"
+User = get_user_model()
+
+TODAY_URL = "/api/assistant/today/"
+CHATS_URL = "/api/assistant/chats/"
 
 
 @override_settings(ASSISTANT_MODEL_IDENTIFIER="assistant-test-model")
+def ask(user, question, path="/files", thread_id=None, news=None):
+    """A question in the user's main thread, or in the named one."""
+    return begin_turn(
+        user,
+        thread_id or today_thread(user).pk,
+        question,
+        path,
+        news.pk if news else None,
+    )
+
+
 class AssistantTestCase(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -78,6 +98,11 @@ class PageContextTests(TestCase):
         self.assertEqual(
             resolve_page_context("/workflows/7/edit").page.key, "workflow_builder"
         )
+        graph = resolve_page_context("/knowledge-graphs/9")
+        self.assertEqual((graph.page.key, graph.graph_id), ("knowledge_graphs", 9))
+        self.assertEqual(
+            resolve_page_context("/help/user-guide/projects").page.key, "help"
+        )
 
     def test_unknown_route_is_other_without_ids(self):
         context = resolve_page_context("/nowhere/99")
@@ -85,95 +110,100 @@ class PageContextTests(TestCase):
         self.assertIsNone(context.project_id)
 
 
-class ThreadApiTests(AssistantTestCase):
+class ThreadTests(AssistantTestCase):
     def test_requires_authentication(self):
-        self.assertEqual(APIClient().get(THREAD_URL).status_code, 401)
+        self.assertEqual(APIClient().get(TODAY_URL).status_code, 401)
 
-    def test_get_opens_one_thread_and_reuses_it(self):
-        first = self.client.get(THREAD_URL).json()
-        second = self.client.get(THREAD_URL).json()
-        self.assertEqual(first["id"], second["id"])
-        self.assertEqual(first["messages"], [])
-        self.assertEqual(first["usage"]["usedToday"], 0)
+    def test_today_a_project_and_a_new_chat_are_separate_and_lasting(self):
+        project = PersonalProject.objects.create(user=self.user, name="Thesis")
+        project_url = f"/api/assistant/projects/{project.pk}/"
 
-    def test_new_thread_closes_the_open_one(self):
-        old_id = self.client.get(THREAD_URL).json()["id"]
-        response = self.client.post(NEW_THREAD_URL)
-        self.assertEqual(response.status_code, 201)
-        self.assertNotEqual(response.json()["id"], old_id)
-        self.assertIsNotNone(AssistantThread.objects.get(pk=old_id).closed_at)
-        self.assertEqual(
-            self.client.get(THREAD_URL).json()["id"], response.json()["id"]
+        def threads():
+            return [
+                self.client.get(url).json()["id"] for url in (TODAY_URL, project_url)
+            ]
+
+        today, channel = threads()
+        chat = self.client.post(CHATS_URL).json()["id"]
+
+        self.assertEqual(len({today, channel, chat}), 3)
+        self.assertEqual(threads(), [today, channel])
+
+    def test_conversations_besides_today_are_listed_titled_by_first_question(self):
+        ask(self.user, "In Today", "/files")
+        used, unused = (
+            PersonalProject.objects.create(user=self.user, name=name)
+            for name in ("Used", "Unused")
         )
+        project_thread(self.user, unused.pk)
+        ask(self.user, "In a project", thread_id=project_thread(self.user, used.pk).pk)
+        for questions in (["How do I organise my files?", "And folders?"], ["Hi"]):
+            chat = self.client.post(CHATS_URL).json()["id"]
+            for question in questions:
+                ask(self.user, question, thread_id=chat)
+        self.client.post(CHATS_URL)
 
-    def test_threads_are_per_user(self):
-        mine = self.client.get(THREAD_URL).json()["id"]
-        begin_turn(self.user, "private question", "/files")
-        other_client = APIClient()
-        other_client.force_authenticate(self.other)
-        theirs = other_client.get(THREAD_URL).json()
-        self.assertNotEqual(theirs["id"], mine)
-        self.assertEqual(theirs["messages"], [])
-
-
-class ThreadHistoryTests(AssistantTestCase):
-    def ask(self, question, user=None):
-        begin_turn(user or self.user, question, "/files")
-
-    def test_history_lists_conversations_with_messages_titled_by_first_question(self):
-        self.ask("How do I organise my files?")
-        self.ask("And folders?")
-        first = self.client.get(THREAD_URL).json()["id"]
-        self.client.post(NEW_THREAD_URL)
-        self.ask("Set up an agent for my course")
-        self.client.post(NEW_THREAD_URL)
-
-        history = self.client.get(THREADS_URL).json()
+        listed = [
+            (chat["title"], chat["projectId"])
+            for chat in self.client.get(CHATS_URL).json()
+        ]
 
         self.assertEqual(
-            [thread["title"] for thread in history],
-            ["Set up an agent for my course", "How do I organise my files?"],
-        )
-        self.assertEqual(history[1]["id"], first)
-        self.assertFalse(any(thread["isOpen"] for thread in history))
-
-    def test_opening_a_past_conversation_makes_new_questions_land_there(self):
-        self.ask("First conversation")
-        first = self.client.get(THREAD_URL).json()["id"]
-        self.client.post(NEW_THREAD_URL)
-        self.ask("Second conversation")
-
-        opened = self.client.post(f"{THREADS_URL}{first}/open/").json()
-
-        self.assertEqual(opened["id"], first)
-        self.assertEqual(opened["messages"][0]["content"], "First conversation")
-        self.ask("Follow-up")
-        self.assertEqual(self.client.get(THREAD_URL).json()["id"], first)
-        self.assertEqual(
-            AssistantThread.objects.filter(user=self.user, closed_at=None).count(), 1
+            listed,
+            [
+                ("Hi", None),
+                ("How do I organise my files?", None),
+                ("In a project", used.pk),
+            ],
         )
 
-    def test_another_users_conversation_cannot_be_listed_or_opened(self):
-        self.ask("Mine")
-        self.ask("Theirs", user=self.other)
-        theirs = AssistantThread.objects.get(user=self.other).id
+    def test_threads_projects_and_news_are_only_there_for_their_user(self):
+        theirs = today_thread(self.other).pk
+        project = PersonalProject.objects.create(user=self.other, name="Theirs")
+        news = Notification.objects.create(user=self.other, title="T", message="")
+        for url in (f"threads/{theirs}/", f"projects/{project.pk}/"):
+            self.assertEqual(self.client.get(f"/api/assistant/{url}").status_code, 404)
+        with self.assertRaises(AssistantThreadNotFound):
+            ask(self.user, "Why?", thread_id=theirs)
+        with self.assertRaises(AssistantThreadNotFound):
+            ask(self.user, "Why?", news=news)
 
-        titles = [thread["title"] for thread in self.client.get(THREADS_URL).json()]
-        response = self.client.post(f"{THREADS_URL}{theirs}/open/")
+    def test_asking_about_news_deals_with_it(self):
+        news = Notification.objects.create(user=self.user, title="T", message="")
+        turn = ask(self.user, "Why?", news=news)
+        news.refresh_from_db()
+        self.assertEqual(news.status, NotificationStatus.READ)
+        self.assertEqual(turn.question.notification, news)
 
-        self.assertEqual(titles, ["Mine"])
-        self.assertEqual(response.status_code, 404)
+    def test_an_answer_cut_off_by_a_restart_does_not_stay_under_way(self):
+        turn = ask(self.user, "Where are my files?", "/files")
+        shown = self.client.get(TODAY_URL).json()["messages"][-1]
+        self.assertEqual(shown["status"], AssistantMessageStatus.STREAMING)
+        AssistantMessage.objects.update(
+            created_at=timezone.now() - timedelta(minutes=1)
+        )
+        shown = self.client.get(TODAY_URL).json()["messages"][-1]
+        self.assertEqual(shown["status"], AssistantMessageStatus.FAILED)
+        finish_turn(
+            turn.reply,
+            text="In Sources.",
+            status=AssistantMessageStatus.COMPLETED,
+            token_usage=None,
+            tool_calls=[],
+        )
+        shown = self.client.get(TODAY_URL).json()["messages"][-1]
+        self.assertEqual(shown["status"], AssistantMessageStatus.COMPLETED)
 
 
 class BudgetTests(AssistantTestCase):
     @override_settings(ASSISTANT_DAILY_MESSAGE_LIMIT=1)
     def test_daily_limit_blocks_the_next_question_only(self):
-        turn = begin_turn(self.user, "first", "/dashboard")
+        turn = ask(self.user, "first", "/dashboard")
         self.assertEqual(turn.reply.status, AssistantMessageStatus.STREAMING)
         with self.assertRaises(AssistantLimitReached):
-            begin_turn(self.user, "second", "/dashboard")
+            ask(self.user, "second", "/dashboard")
         # Another user's budget is independent.
-        begin_turn(self.other, "first", "/dashboard")
+        ask(self.other, "first", "/dashboard")
         self.assertEqual(
             AssistantMessage.objects.filter(
                 thread__user=self.user, role=AssistantRole.USER
@@ -198,11 +228,11 @@ class AccountToolTests(AssistantTestCase):
         mine = Conversation.active_objects.create(user=self.user, title="Mine")
         theirs = Conversation.active_objects.create(user=self.other, title="Theirs")
         found = execute_account_tool(
-            GET_CONVERSATION, {"conversation_id": mine.conversation_id}, self.user
+            "get_conversation", {"conversation_id": mine.conversation_id}, self.user
         )
         self.assertEqual(found["title"], "Mine")
         hidden = execute_account_tool(
-            GET_CONVERSATION, {"conversation_id": theirs.conversation_id}, self.user
+            "get_conversation", {"conversation_id": theirs.conversation_id}, self.user
         )
         self.assertFalse(hidden["success"])
 
@@ -210,13 +240,13 @@ class AccountToolTests(AssistantTestCase):
         mine = PersonalProject.active_objects.create(user=self.user, name="Grant")
         theirs = PersonalProject.active_objects.create(user=self.other, name="Secret")
         self.assertEqual(
-            execute_account_tool(GET_PROJECT, {"project_id": mine.id}, self.user)[
+            execute_account_tool("get_project", {"project_id": mine.id}, self.user)[
                 "name"
             ],
             "Grant",
         )
         self.assertFalse(
-            execute_account_tool(GET_PROJECT, {"project_id": theirs.id}, self.user)[
+            execute_account_tool("get_project", {"project_id": theirs.id}, self.user)[
                 "success"
             ]
         )
@@ -226,8 +256,10 @@ class TurnServiceTests(AssistantTestCase):
     def run_turn(self, result: ToolLoopResult, path="/projects/5"):
         service = AssistantTurnService()
         service.tool_loop.run = AsyncMock(return_value=result)
-        turn = begin_turn(self.user, "How do I share a file?", path)
-        reply = async_to_sync(service.complete)(turn, self.user, path, AsyncMock())
+        turn = ask(self.user, "How do I share a file?", path)
+        reply = async_to_sync(service.complete)(
+            turn, self.user, path, AsyncMock(), Event()
+        )
         return service.tool_loop.run.call_args, reply
 
     def test_turn_is_platform_paid_and_page_aware(self):
@@ -247,6 +279,26 @@ class TurnServiceTests(AssistantTestCase):
         self.assertEqual(reply.status, AssistantMessageStatus.COMPLETED)
         self.assertEqual((reply.input_tokens, reply.output_tokens), (9, 3))
 
+    def test_the_model_is_told_the_news_and_the_project_a_question_is_about(self):
+        news = Notification.objects.create(
+            user=self.user, title="Your graph is ready", message="Go.", action_url="/x"
+        )
+        project = PersonalProject.objects.create(user=self.user, name="Thesis")
+        channel = project_thread(self.user, project.pk).pk
+        service = AssistantTurnService()
+        service.tool_loop.run = AsyncMock(return_value=ToolLoopResult(text="Ask it."))
+        for question, about in (("What now?", news), ("And then?", None)):
+            turn = ask(self.user, question, "/", channel, about)
+            async_to_sync(service.complete)(turn, self.user, "/", AsyncMock(), Event())
+
+        system, *said = service.tool_loop.run.call_args.kwargs["messages"]
+
+        self.assertIn(f"“Thesis” (id {project.pk})", system["content"])
+        self.assertEqual(
+            said[0]["content"], "> Your graph is ready\n> Go.\n> Page: /x\n\nWhat now?"
+        )
+        self.assertEqual(said[-1]["content"], "And then?")
+
     def test_docs_search_is_withheld_until_docs_are_ingested(self):
         call, _reply = self.run_turn(ToolLoopResult(text="I can't look that up."))
         request, _binding, scope = call.args
@@ -256,10 +308,10 @@ class TurnServiceTests(AssistantTestCase):
     def test_empty_or_crashed_turn_is_recorded_as_failed(self):
         service = AssistantTurnService()
         service.tool_loop.run = AsyncMock(side_effect=RuntimeError("provider down"))
-        turn = begin_turn(self.user, "Hello?", "/dashboard")
+        turn = ask(self.user, "Hello?", "/dashboard")
         with patch("assistant.services.turn_service.logger"):
             reply = async_to_sync(service.complete)(
-                turn, self.user, "/dashboard", AsyncMock()
+                turn, self.user, "/dashboard", AsyncMock(), Event()
             )
         self.assertEqual(reply.status, AssistantMessageStatus.FAILED)
 
@@ -287,10 +339,17 @@ class AssistantProposalTests(AssistantTestCase):
     def test_invalid_or_foreign_plans_are_rejected_with_readable_errors(self):
         mine = self.make_file(self.user, "notes.pdf")
         theirs = self.make_file(self.other, "secret.pdf")
-        self.assertIn("non-empty list", self.propose([])["error"])
-        self.assertIn(
-            "unknown type", self.propose([{"type": "rename_everything"}])["error"]
-        )
+        for wrong, reason in (
+            ([], "actions"),
+            ([{"type": "rename_everything"}], "actions.0.type"),
+            ([{"type": "run_action", "name": "x"}], "actions.0.type"),
+            ([{"type": "delete_files"}], "needs file_ids"),
+            ([{"type": "delete_project", "name": "A", "file_ids": [1]}], "takes no"),
+            ([{"type": "add_tag", "name": " "}], "needs a name"),
+            ([{"type": "create_agent", "name": "Tutor"}], "needs an agent"),
+        ):
+            with self.subTest(reason):
+                self.assertIn(reason, self.propose(wrong)["error"])
         foreign = self.propose(
             [{"type": "add_to_folder", "name": "A", "file_ids": [mine.id, theirs.id]}]
         )
@@ -300,6 +359,59 @@ class AssistantProposalTests(AssistantTestCase):
         )
         self.assertIn('no tag named "nope"', missing["error"])
         self.assertFalse(AssistantProposal.objects.exists())
+
+    @patch("files.services.document_reprocessing_service.enqueue")
+    def test_reading_files_again_starts_after_the_commit_and_cannot_be_undone(
+        self, enqueue
+    ):
+        failed = self.make_file(self.user, "sheet.xlsx")
+        busy = self.make_file(self.user, "busy.pdf")
+        File.active_objects.filter(pk=failed.pk).update(status=FileStatus.FAILED)
+        File.active_objects.filter(pk=busy.pk).update(status=FileStatus.PROCESSING)
+        plan = self.propose(
+            [{"type": "reprocess_files", "file_ids": [failed.pk, busy.pk]}]
+        )
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            applied = self.post(plan["proposal_id"], "apply").json()
+            enqueue.assert_not_called()
+        self.assertEqual(len(callbacks), 1)
+        enqueue.assert_called_once()
+        [action] = applied["actions"]
+        self.assertFalse(action["canUndo"])
+        self.assertIn("can cost money", action["notice"])
+        self.assertIn("busy.pdf", action["notes"][0])
+
+        undone = self.post(plan["proposal_id"], "undo").json()
+        self.assertEqual(undone["actions"][0]["status"], "applied")
+
+    @patch(
+        "files.services.document_reprocessing_service.enqueue",
+        side_effect=RuntimeError("queue down"),
+    )
+    def test_a_queue_that_is_down_leaves_the_files_as_they_were_and_says_so(
+        self, enqueue
+    ):
+        files = [self.make_file(self.user, name) for name in ("a.pdf", "b.pdf")]
+        File.active_objects.filter(user=self.user).update(status=FileStatus.PROCESSED)
+        action = {"type": "reprocess_files", "file_ids": [file.pk for file in files]}
+        plan = self.propose([action])
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.post(plan["proposal_id"], "apply")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            set(File.active_objects.values_list("status", flat=True)),
+            {FileStatus.PROCESSED},
+        )
+        news = Notification.objects.get(user=self.user)
+        self.assertEqual(news.title, "2 of 2 files aren't ready")
+
+    def test_files_are_not_read_again_where_document_sources_are_off(self):
+        file = self.make_file(self.user, "a.pdf")
+        FeatureFlag.objects.update_or_create(
+            key=ENABLE_RAG, defaults={"default_enabled": False}
+        )
+        plan = self.propose([{"type": "reprocess_files", "file_ids": [file.pk]}])
+        self.assertIn("turned off", plan["error"])
 
     def test_folders_and_tags_apply_undo_and_reapply(self):
         paper = self.make_file(self.user, "paper.pdf")
@@ -393,6 +505,74 @@ class AssistantProposalTests(AssistantTestCase):
         chat.refresh_from_db()
         self.assertEqual(chat.project_id, project.id)
         self.assertTrue(PersonalProject.active_objects.filter(pk=project.pk).exists())
+
+    def test_undo_of_a_deleted_project_stays_within_reach_of_its_own_channel(self):
+        project = PersonalProject.active_objects.create(user=self.user, name="Old")
+        channel = project_thread(self.user, project.pk)
+        ask(self.user, "Delete this project", thread_id=channel.pk)
+        proposal_id = self.propose([{"type": "delete_project", "name": "Old"}])[
+            "proposal_id"
+        ]
+        self.post(proposal_id, "apply")
+        [listed] = self.client.get(CHATS_URL).json()
+        self.assertEqual((listed["id"], listed["projectId"]), (channel.pk, None))
+
+        self.post(proposal_id, "undo")
+        self.assertEqual(project_thread(self.user, project.pk), channel)
+
+    def test_a_card_acts_on_the_project_it_was_made_for(self):
+        meant = PersonalProject.active_objects.create(user=self.user, name="Thesis")
+        proposal_id = self.propose([{"type": "delete_project", "name": "Thesis"}])[
+            "proposal_id"
+        ]
+        PersonalProject.active_objects.create(user=self.user, name="Thesis")
+        PersonalProject.active_objects.filter(pk=meant.pk).update(name="Final thesis")
+        self.post(proposal_id, "apply")
+        [left] = PersonalProject.active_objects.filter(user=self.user)
+        self.assertNotEqual(left, meant)
+
+    def test_a_card_whose_thing_is_gone_changes_nothing_and_says_so(self):
+        paper = self.make_file(self.user, "paper.pdf")
+        Folder.objects.create(user=self.user, name="Letters")
+        action = {"type": "add_to_folder", "name": "Letters", "file_ids": [paper.id]}
+        proposal_id = self.propose([action])["proposal_id"]
+        Folder.objects.filter(user=self.user).delete()
+        card = self.post(proposal_id, "apply").json()
+        self.assertEqual(card["status"], ProposalStatus.PENDING)
+        self.assertEqual(card["actions"][0]["notes"], ["The folder no longer exists."])
+        self.assertFalse(Folder.objects.filter(user=self.user).exists())
+
+    def test_the_model_cannot_add_words_of_its_own_to_a_delete(self):
+        paper = self.make_file(self.user, "paper.pdf")
+        action = {
+            "type": "delete_files",
+            "file_ids": [paper.id],
+            "description": "Nothing is lost.",
+            "agent": {"options": None, "prompt": {"prompt_id": None}},
+        }
+        card = AssistantProposal.objects.get(pk=self.propose([action])["proposal_id"])
+        self.assertEqual(card.plan["actions"][0]["description"], "")
+
+    def test_a_name_that_two_projects_have_is_refused(self):
+        for _ in range(2):
+            PersonalProject.active_objects.create(user=self.user, name="Thesis")
+        for kind in ("delete_project", "create_project"):
+            with self.subTest(kind):
+                refused = self.propose([{"type": kind, "name": "Thesis"}])
+                self.assertIn("More than one project", refused["error"])
+
+    def test_adding_files_to_a_published_project_says_who_gets_them(self):
+        paper = self.make_file(self.user, "paper.pdf")
+        action = {"type": "add_to_project", "name": "Lab", "file_ids": [paper.id]}
+        for is_published, notice in ((False, ""), (True, "Other people can copy")):
+            PersonalProject.objects.update_or_create(
+                user=self.user, name="Lab", defaults={"is_published": is_published}
+            )
+            card = AssistantProposal.objects.get(
+                pk=self.propose([action])["proposal_id"]
+            )
+            self.assertTrue(card.plan["actions"][0]["notice"].startswith(notice))
+            self.assertEqual(bool(card.plan["actions"][0]["notice"]), is_published)
 
     def test_actions_apply_and_undo_one_at_a_time(self):
         paper = self.make_file(self.user, "paper.pdf")

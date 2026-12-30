@@ -1,41 +1,58 @@
-"""Validation of a model-written change plan.
+"""What a plan of changes may hold.
 
-The model's arguments are untrusted: this turns them into a bounded list of
-typed actions or a list of errors the model can read and correct.
+The tool's schema has checked the form of what the model wrote; this adds what each
+type of change needs, as typed actions or as errors the model can correct.
 """
 
 from dataclasses import dataclass
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
-from assistant.constants import PLAN_MAX_ACTIONS, PLAN_MAX_ITEMS, PLAN_NAME_MAX_LENGTH
+from assistant.constants import PLAN_NAME_MAX_LENGTH, SUMMARY_MAX_LENGTH
 from assistant.constants import ProposalActionType as Type
 from assistant.domain.agent_draft import AgentDraft, parse_agent_draft
-from projects.constants import PROJECT_DESCRIPTION_MAX_LENGTH, PROJECT_NAME_MAX_LENGTH
+from projects.constants import PROJECT_NAME_MAX_LENGTH
 
-NAMED = {
-    Type.ADD_TO_FOLDER,
-    Type.REMOVE_FROM_FOLDER,
-    Type.ADD_TAG,
-    Type.REMOVE_TAG,
-    Type.CREATE_PROJECT,
-    Type.ADD_TO_PROJECT,
-    Type.REMOVE_FROM_PROJECT,
-    Type.DELETE_PROJECT,
-    Type.CREATE_AGENT,
-}
-FILES_ONLY = {
-    Type.ADD_TO_FOLDER,
-    Type.REMOVE_FROM_FOLDER,
-    Type.ADD_TAG,
-    Type.REMOVE_TAG,
-    Type.DELETE_FILES,
-}
-PROJECT_MEMBERSHIP = {Type.ADD_TO_PROJECT, Type.REMOVE_FROM_PROJECT}
-PROJECT_NAMED = {
-    Type.CREATE_PROJECT,
-    Type.ADD_TO_PROJECT,
-    Type.REMOVE_FROM_PROJECT,
-    Type.DELETE_PROJECT,
+FOLDER, TAG, PROJECT, GRAPH, AGENT = (
+    "folder",
+    "tag",
+    "project",
+    "knowledge graph",
+    "agent",
+)
+
+
+@dataclass(frozen=True)
+class Shape:
+    """What a type of change is about, and which ids it takes."""
+
+    # What its name is the name of; none when it takes no name.
+    noun: str = ""
+    # Whether that is there already: True, False for only a new one, None for either.
+    exists: Optional[bool] = None
+    files: bool = False
+    chats: bool = False
+    # Without files these make the folder or tag alone.
+    may_be_empty: bool = False
+    # Whether the card shows a description, which is the model's own text.
+    is_described: bool = False
+
+
+SHAPES: Mapping[str, Shape] = {
+    Type.ADD_TO_FOLDER: Shape(FOLDER, files=True, may_be_empty=True),
+    Type.REMOVE_FROM_FOLDER: Shape(FOLDER, exists=True, files=True),
+    Type.ADD_TAG: Shape(TAG, files=True, may_be_empty=True),
+    Type.REMOVE_TAG: Shape(TAG, exists=True, files=True),
+    Type.DELETE_FILES: Shape(files=True),
+    Type.REPROCESS_FILES: Shape(files=True),
+    Type.CREATE_PROJECT: Shape(PROJECT, exists=False, is_described=True),
+    Type.ADD_TO_PROJECT: Shape(PROJECT, files=True, chats=True),
+    Type.REMOVE_FROM_PROJECT: Shape(PROJECT, exists=True, files=True, chats=True),
+    Type.DELETE_PROJECT: Shape(PROJECT, exists=True),
+    Type.DELETE_CONVERSATIONS: Shape(chats=True),
+    Type.SEARCH_FILES_IN_CHATS: Shape(chats=True),
+    Type.ADD_GRAPH_TO_CHATS: Shape(GRAPH, exists=True, chats=True),
+    Type.REMOVE_GRAPH_FROM_CHATS: Shape(GRAPH, exists=True, chats=True),
+    Type.CREATE_AGENT: Shape(AGENT, exists=False, is_described=True),
 }
 
 
@@ -47,6 +64,10 @@ class PlannedAction:
     file_ids: Tuple[int, ...]
     conversation_ids: Tuple[str, ...]
     agent: Optional[AgentDraft] = None
+
+    @property
+    def shape(self) -> Shape:
+        return SHAPES[self.type]
 
 
 @dataclass(frozen=True)
@@ -63,97 +84,40 @@ class ChangePlan:
         return frozenset(i for action in self.actions for i in action.conversation_ids)
 
 
-def parse_change_plan(arguments: dict) -> Tuple[ChangePlan, List[str]]:
-    errors: List[str] = []
-    raw = arguments.get("actions")
-    actions: List[PlannedAction] = []
-    if not isinstance(raw, list) or not raw:
-        errors.append("`actions` must be a non-empty list.")
-    elif len(raw) > PLAN_MAX_ACTIONS:
-        errors.append(f"At most {PLAN_MAX_ACTIONS} actions per plan.")
-    else:
-        for index, entry in enumerate(raw, start=1):
-            action = _action(entry, f"Action {index}", errors)
-            if action is not None:
-                actions.append(action)
-    summary = str(arguments.get("summary") or "").strip()[:500]
+def parse_change_plan(arguments: Dict[str, Any]) -> Tuple[ChangePlan, List[str]]:
+    actions, errors = [], []
+    for index, entry in enumerate(arguments["actions"], start=1):
+        label = f"Action {index} ({entry['type']})"
+        shape = SHAPES[entry["type"]]
+        sets_up_agent = shape.noun == AGENT and "agent" in entry
+        agent = parse_agent_draft(entry["agent"]) if sets_up_agent else None
+        described = agent.description if agent else entry.get("description", "").strip()
+        action = PlannedAction(
+            type=entry["type"],
+            name=entry.get("name", "").strip(),
+            description=described if shape.is_described else "",
+            file_ids=tuple(dict.fromkeys(entry.get("file_ids", ()))),
+            conversation_ids=tuple(dict.fromkeys(entry.get("conversation_ids", ()))),
+            agent=agent,
+        )
+        errors.extend(f"{label} {problem}." for problem in _problems(action))
+        actions.append(action)
+    summary = arguments.get("summary", "").strip()[:SUMMARY_MAX_LENGTH]
     return ChangePlan(summary=summary, actions=tuple(actions)), errors
 
 
-def _action(entry: Any, label: str, errors: List[str]) -> Optional[PlannedAction]:
-    if not isinstance(entry, dict):
-        errors.append(f"{label} must be an object.")
-        return None
-    kind = entry.get("type")
-    if kind not in Type.values:
-        errors.append(f"{label} has unknown type {kind!r}.")
-        return None
-    label = f"{label} ({kind})"
-    name = str(entry.get("name") or "").strip()
-    max_name = (
-        PROJECT_NAME_MAX_LENGTH if kind in PROJECT_NAMED else PLAN_NAME_MAX_LENGTH
-    )
-    if kind in NAMED and not 0 < len(name) <= max_name:
-        errors.append(f"{label} needs a name of 1-{max_name} characters.")
-        return None
-    file_ids = _ids(entry.get("file_ids"), int, f"{label} file_ids", errors)
-    conversation_ids = _ids(
-        entry.get("conversation_ids"), str, f"{label} conversation_ids", errors
-    )
-    if file_ids is None or conversation_ids is None:
-        return None
-    if kind in FILES_ONLY and (not file_ids or conversation_ids):
-        errors.append(f"{label} needs file_ids and no conversation_ids.")
-        return None
-    if kind in PROJECT_MEMBERSHIP and not (file_ids or conversation_ids):
-        errors.append(f"{label} needs file_ids or conversation_ids.")
-        return None
-    if kind == Type.DELETE_CONVERSATIONS and (not conversation_ids or file_ids):
-        errors.append(f"{label} needs conversation_ids and no file_ids.")
-        return None
-    if kind in (Type.CREATE_PROJECT, Type.DELETE_PROJECT) and (
-        file_ids or conversation_ids
-    ):
-        errors.append(f"{label} takes only a name.")
-        return None
-    if kind == Type.CREATE_AGENT:
-        if file_ids or conversation_ids:
-            errors.append(f"{label} takes a name and an agent, no ids.")
-            return None
-        agent = parse_agent_draft(entry.get("agent"), label, errors)
-        if agent is None:
-            return None
-        return PlannedAction(
-            type=kind,
-            name=name,
-            description=agent.description,
-            file_ids=(),
-            conversation_ids=(),
-            agent=agent,
-        )
-    description = ""
-    if kind == Type.CREATE_PROJECT:
-        description = str(entry.get("description") or "").strip()
-        description = description[:PROJECT_DESCRIPTION_MAX_LENGTH]
-    return PlannedAction(
-        type=kind,
-        name=name if kind in NAMED else "",
-        description=description,
-        file_ids=file_ids,
-        conversation_ids=conversation_ids,
-    )
-
-
-def _ids(raw: Any, kind: type, label: str, errors: List[str]):
-    if raw is None:
-        return ()
-    if not isinstance(raw, list):
-        errors.append(f"{label} must be a list.")
-        return None
-    if len(raw) > PLAN_MAX_ITEMS:
-        errors.append(f"{label} has more than {PLAN_MAX_ITEMS} ids.")
-        return None
-    if not all(type(item) is kind and item != "" for item in raw):
-        errors.append(f"{label} must contain only {kind.__name__} ids.")
-        return None
-    return tuple(dict.fromkeys(raw))
+def _problems(action: PlannedAction) -> Iterator[str]:
+    shape = action.shape
+    longest = PROJECT_NAME_MAX_LENGTH if shape.noun == PROJECT else PLAN_NAME_MAX_LENGTH
+    if shape.noun and not 0 < len(action.name) <= longest:
+        yield f"needs a name of 1-{longest} characters"
+    if action.file_ids and not shape.files:
+        yield "takes no file_ids"
+    if action.conversation_ids and not shape.chats:
+        yield "takes no conversation_ids"
+    wanted = ["file_ids"] * shape.files + ["conversation_ids"] * shape.chats
+    has_ids = action.file_ids or action.conversation_ids
+    if wanted and not has_ids and not shape.may_be_empty:
+        yield f"needs {' or '.join(wanted)}"
+    if shape.noun == AGENT and action.agent is None:
+        yield "needs an agent"

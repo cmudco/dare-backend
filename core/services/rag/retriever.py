@@ -157,6 +157,6 @@ _RETRIEVERS = {"library": LibraryRetriever, "document": DocumentRetriever}
 def get_retriever(
     source_type: str = "library", openai_client: Optional[EmbeddingClient] = None
 ) -> BaseRetriever:
-    """Factory: pick the retriever for a source type (rules.md §2)."""
+    """Factory: pick the retriever for a source type (rules.md)."""
     retriever_cls = _RETRIEVERS.get(source_type, LibraryRetriever)
     return retriever_cls(openai_client=openai_client)

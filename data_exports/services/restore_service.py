@@ -27,6 +27,8 @@ from data_exports.services.archive import ArchiveError, read_archive
 from data_exports.services.node_data import create_node_data
 from memory.services import portability
 from prompts.models import Prompt
+from skills.services.library import has_skill
+from users.constants import InteractionMode, ProactiveHelp
 from workflows.models import Workflow, WorkflowEdge, WorkflowNode
 
 logger = logging.getLogger(__name__)
@@ -198,6 +200,8 @@ def _apply_conversation_settings(conversation: Conversation, row: Dict) -> None:
     ):
         if name in row and row[name] is not None:
             setattr(conversation, name, row[name])
+    if row.get("interaction_mode") in InteractionMode.values:
+        conversation.interaction_mode = row["interaction_mode"]
 
 
 def _restore_messages(
@@ -229,6 +233,7 @@ def _restore_messages(
                 else _text(row.get("sender"), 255)
             ),
             message=_text(row.get("message")),
+            skill=row["skill"] if has_skill(row.get("skill")) else None,
             input_tokens=_positive_int(row.get("input_tokens")),
             output_tokens=_positive_int(row.get("output_tokens")),
             is_edited=bool(row.get("is_edited")),
@@ -374,6 +379,14 @@ def _restore_profile(user, profile: Any, prompt_map: Dict[Any, Prompt]) -> None:
         if isinstance(value, int) and value > 0:
             setattr(user, name, value)
             changed.append(name)
+
+    if profile.get("interaction_mode") in InteractionMode.values:
+        user.interaction_mode = profile["interaction_mode"]
+        changed.append("interaction_mode")
+
+    if profile.get("proactive_help") in ProactiveHelp.values:
+        user.proactive_help = profile["proactive_help"]
+        changed.append("proactive_help")
 
     default_prompt = prompt_map.get(profile.get("default_prompt_ref"))
     if default_prompt is not None:

@@ -14,12 +14,19 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from channels.db import database_sync_to_async
 from django.utils import timezone
 
-from conversations.constants import DEFAULT_AI_SENDER_NAME, SenderType, ToolCallOrigin
+from conversations.constants import (
+    DEFAULT_AI_SENDER_NAME,
+    SenderType,
+    ToolCallOrigin,
+    ToolCallStatus,
+)
 from conversations.models import MessageToolCall
+from conversations.services.next_step import shown_while_streaming
 from conversations.services.websocket_response_service import WebSocketResponseService
 from core.services.llm_helpers.retrieval_targets import ChatRetrievalTarget
 from core.services.tool_loop.binding import ArtifactHost
 from core.services.tool_loop.persistence import serialize_persisted_result
+from core.services.tool_loop.policy import ToolLoopPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -58,32 +65,41 @@ class ChatToolLoopStore:
         call: Any,
         server_slug: str,
         origin: str,
-        arguments: Dict[str, Any],
+        arguments: Optional[Dict[str, Any]],
         raw_result: Dict[str, Any],
-        is_error: bool,
+        model_text: str,
+        status: str,
         error: str,
         round_index: int,
         execution_time_ms: int,
     ) -> None:
         """Persist the MessageToolCall row rendered in conversation history."""
         try:
+            completed = status == ToolCallStatus.COMPLETED
             result_text = None
-            if raw_result and not is_error:
+            # A tool of DARE's may have saved something and failed after that.
+            if raw_result and (completed or origin == ToolCallOrigin.DARE):
                 result_text = serialize_persisted_result(raw_result)
-            MessageToolCall.objects.create(
+            # A call the user approved already has its row.
+            MessageToolCall.objects.update_or_create(
                 message=self._message,
                 tool_call_id=call.id,
-                server_slug=server_slug,
-                origin=(
-                    origin if origin in ToolCallOrigin.values else ToolCallOrigin.MCP
-                ),
-                tool_name=call.name,
-                arguments=arguments,
-                status="failed" if is_error else "completed",
-                result=result_text,
-                error=error or None,
-                executed_at=timezone.now(),
                 round_index=round_index,
+                defaults={
+                    "server_slug": server_slug,
+                    "origin": (
+                        origin
+                        if origin in ToolCallOrigin.values
+                        else ToolCallOrigin.MCP
+                    ),
+                    "tool_name": call.name,
+                    "arguments": arguments,
+                    "status": status,
+                    "result": result_text,
+                    "model_text": model_text if result_text and completed else None,
+                    "error": error or None,
+                    "executed_at": timezone.now(),
+                },
             )
         except Exception:
             logger.exception(
@@ -104,7 +120,7 @@ class ChatStreamSink:
         await self._send(
             WebSocketResponseService.format_streaming_chunk(
                 message_id=self._message.id,
-                chunk=accumulated_text,
+                chunk=shown_while_streaming(accumulated_text),
                 is_complete=False,
                 metadata=self._metadata(),
             )
@@ -114,7 +130,7 @@ class ChatStreamSink:
         await self._send(
             WebSocketResponseService.format_streaming_chunk(
                 message_id=self._message.id,
-                chunk=accumulated_text,
+                chunk=shown_while_streaming(accumulated_text),
                 is_complete=False,
                 metadata={
                     **self._metadata(),
@@ -163,6 +179,7 @@ class ChatToolLoopBinding:
         llm,
         send_callback: Callable,
         billing_service,
+        policy: ToolLoopPolicy,
         regenerate: bool = False,
     ) -> None:
         self.message = message_obj
@@ -176,3 +193,4 @@ class ChatToolLoopBinding:
         self.store = ChatToolLoopStore(message_obj)
         self.sink = ChatStreamSink(message_obj, send_callback, regenerate)
         self.gate = ChatBillingGate(billing_service, user, llm)
+        self.policy = policy

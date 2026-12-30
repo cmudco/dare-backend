@@ -9,9 +9,20 @@ Import chain: serializers → handlers → services → (this file) → serializ
 import logging
 from typing import List, Dict, Any
 
+from notifications.services import announce, settle
 from workflows.models import Workflow
+from workflows.services.run_news import model_missing
 
 logger = logging.getLogger(__name__)
+
+
+def _models_of(workflow: Workflow) -> set:
+    """The models its steps use, with None for a step that has none."""
+    return {
+        node.data_object.llm_id
+        for node in workflow.nodes.prefetch_related("data_object")
+        if hasattr(node.data_object, "llm_id")
+    }
 
 
 class WorkflowGraphService:
@@ -28,6 +39,7 @@ class WorkflowGraphService:
         """
         from workflows.api.serializers import WorkflowNodeSerializer
 
+        models_before = _models_of(workflow)
         existing_nodes = {n.node_id: n for n in workflow.nodes.all()}
         seen_ids: set[str] = set()
 
@@ -54,6 +66,9 @@ class WorkflowGraphService:
         if nodes_to_delete.exists():
             for n in nodes_to_delete:
                 n.delete()
+
+        for llm_id in models_before - _models_of(workflow):
+            announce(settle, workflow.user_id, model_missing(workflow.pk, llm_id))
 
     @staticmethod
     def upsert_edges(workflow: Workflow, edges_payload: List[Dict[str, Any]]) -> None:

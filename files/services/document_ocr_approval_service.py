@@ -12,6 +12,8 @@ from core.services.vision_model_service import (
 )
 from files.constants import DocumentOcrStatus, FileProcessingStage, FileStatus
 from files.models import DocumentOcrRequest, File
+from files.services.file_news import files_move_on
+from notifications.services import announce
 
 
 class DocumentOcrApprovalError(Exception):
@@ -105,9 +107,17 @@ class DocumentOcrApprovalService:
             )
 
             file.status = FileStatus.PROCESSING
-            file.processing_stage = FileProcessingStage.ENRICHING
+            file.processing_stage = FileProcessingStage.QUEUED
             file.error_message = None
-            file.save(update_fields=["status", "processing_stage", "error_message"])
+            file.owner_awaits_result = True
+            file.save(
+                update_fields=[
+                    "status",
+                    "processing_stage",
+                    "error_message",
+                    "owner_awaits_result",
+                ]
+            )
 
         try:
             from files.tasks import process_file_embeddings
@@ -128,6 +138,7 @@ class DocumentOcrApprovalService:
 
         file.job_id = job.id
         file.save(update_fields=["job_id"])
+        announce(files_move_on, file.user_id)
         return file
 
     @staticmethod
@@ -150,4 +161,5 @@ class DocumentOcrApprovalService:
                 ),
                 processing_stage=FileProcessingStage.COMPLETE,
                 error_message=None,
+                owner_awaits_result=False,
             )

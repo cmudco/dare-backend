@@ -22,7 +22,9 @@ def strict_json_schema(model: Type[BaseModel]) -> dict[str, Any]:
         if not isinstance(node, dict):
             return node
         if "$ref" in node:
-            return walk(definitions[node["$ref"].rsplit("/", 1)[-1]])
+            named = definitions[node["$ref"].rsplit("/", 1)[-1]]
+            own = {key: value for key, value in node.items() if key != "$ref"}
+            return walk({**named, **own})
         result = {}
         for key, value in node.items():
             if key == "properties":

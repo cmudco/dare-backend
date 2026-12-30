@@ -1,9 +1,8 @@
 """A chat turn carries the knowledge graphs the user picked into retrieval."""
 
-from types import SimpleNamespace
-
 from django.test import SimpleTestCase
 
+from conversations.models import LLM
 from conversations.services.message_validation_service import MessageValidationService
 from core.services.dtos.builder import LLMQueryRequestBuilder
 
@@ -12,7 +11,7 @@ def context_for(payload):
     return LLMQueryRequestBuilder.from_message_data(
         message="Who shared an attorney?",
         user=None,
-        llm=SimpleNamespace(provider="openai"),
+        llm=LLM(),
         message_data=MessageValidationService.validate_and_parse(
             {"message": "Who shared an attorney?", **payload}
         ),

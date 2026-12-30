@@ -14,7 +14,6 @@ from rest_framework.test import APIClient
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
 from core.services.pdf_renderer import render_pdf
-from dare_tools.services.artifact_pdf_generator import generate_pptx_pdf_bytes
 from users.models import User
 from workflows.models import Workflow, WorkflowRun, WorkflowRunStep
 
@@ -116,10 +115,3 @@ class ExportTests(TestCase):
         WorkflowRunStep.objects.create(workflow_run=run, order=1, response=self.link)
 
         self._assert_safe(f"/api/workflow-runs/{run.pk}/export-pdf/")
-
-    def test_presentation(self):
-        theme = {"backgroundColor": f"red }}</style>{self.link}<style>"}
-
-        pdf = generate_pptx_pdf_bytes({"theme": theme, "slides": []})
-
-        self.assertNotIn(MARKER.encode(), pdf_text(pdf))

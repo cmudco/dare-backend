@@ -24,6 +24,7 @@ from assessments.services.lock import scope_to_running_assessment
 from common.permissions import HasInternalKey, IsOwner
 from conversations.models import Conversation
 from conversations.services.sharing_service import ConversationSharingService
+from conversations.services.source_groups import delete_folder
 from conversations.services.turn_files import files_from_others
 from core.models import DareConfig
 from core.services.document_crop_service import (
@@ -44,6 +45,8 @@ from core.services.vision_model_service import (
 )
 from core.storage.constants import StorageBackendChoice
 from feature_flags.permissions import IsOcrEnabled, IsRagEnabled
+from users.constants import AuthSourceChoice
+from users.utils import detect_platform_from_request
 
 from ..constants import FileStatus
 from ..models import DocumentChunk, File, FileShare, Folder, Tag
@@ -76,6 +79,7 @@ from ..services.trash_service import (
     purge_files,
     restore_files,
 )
+from .ask_dare import FILE_CONTENT, FILES, FOLDERS, TAGS
 from .serializers import (
     BulkTagSerializer,
     ContentMatchSerializer,
@@ -113,9 +117,15 @@ User = get_user_model()
 VIEWABLE_FILE_STATUSES = (FileStatus.PROCESSED, FileStatus.NEEDS_OCR)
 
 
+def _added_in_dare(request) -> bool:
+    """Socratic Bots uploads here too, and tells its users itself."""
+    return detect_platform_from_request(request) == AuthSourceChoice.DARE
+
+
 class FileViewSet(viewsets.ModelViewSet):
     serializer_class = FileSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = FILES
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     # Actions that start document processing. Reading, serving and deleting
@@ -176,14 +186,16 @@ class FileViewSet(viewsets.ModelViewSet):
                 overlap_size=overlap_size,
                 processing_mode=options.validated_data["processing_mode"],
                 folder=folder,
+                tell_owner=_added_in_dare(request),
             )
             serializer = self.get_serializer(file_instances, many=True)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception as e:
+        except Exception:
+            logger.exception("Upload failed for user %s", request.user.pk)
             return Response(
-                {"error": f"Error uploading files: {str(e)}"},
+                {"error": "The files could not be saved. Please try again."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
@@ -899,7 +911,7 @@ class FileViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"], url_path="processing-journey")
     def processing_journey(self, request, pk=None):
-        """Return persisted attempts, stage timings, and failure attribution."""
+        """How reading a file went: each attempt, its steps, and why one failed."""
         serializer = FileProcessingJourneySerializer(self.get_object())
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -1122,6 +1134,7 @@ def viewable_content_type(content_type: str) -> tuple[str, bool]:
 
 class FileViewAPIView(APIView):
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = FILE_CONTENT
 
     def get(self, request, file_id):
         """
@@ -1214,6 +1227,7 @@ class FileViewAPIView(APIView):
 class TagViewSet(viewsets.ModelViewSet):
     serializer_class = TagSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = TAGS
 
     def get_queryset(self):
         user = self.request.user
@@ -1237,6 +1251,7 @@ class TagViewSet(viewsets.ModelViewSet):
 class FolderViewSet(viewsets.ModelViewSet):
     serializer_class = FolderSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = FOLDERS
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     def get_queryset(self):
@@ -1309,7 +1324,12 @@ class FolderViewSet(viewsets.ModelViewSet):
 
         try:
             folder, file_instances = FileUploadService.upload_folder_with_files(
-                folder_name, uploaded_files, file_names, request.user, tag_ids
+                folder_name,
+                uploaded_files,
+                file_names,
+                request.user,
+                tag_ids,
+                tell_owner=_added_in_dare(request),
             )
             serializer = self.get_serializer(folder)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -1326,6 +1346,9 @@ class FolderViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         serializer.save(user=self.request.user)
+
+    def perform_destroy(self, folder):
+        delete_folder(folder)
 
     @action(detail=True, methods=["post"], url_path="add-files")
     def add_files(self, request, pk=None):

@@ -20,18 +20,27 @@ from asgiref.sync import sync_to_async
 from channels.db import database_sync_to_async
 from core.utils.db import db_reconnect_on_stale
 import socketio
+from django.utils.translation import gettext as _
 
+from artifacts.services.reports import deliver_report
 from conversations.socket_server import sio
-from conversations.models import Conversation, Artifact
+from conversations.models import Conversation
 from conversations.constants import (
     ErrorCode,
     ErrorMessage,
-    ArtifactStatus,
     ConversationSource,
     DEFAULT_ANONYMOUS_USER_NAME,
 )
 from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.message_validation_service import MessageValidationService
+from conversations.api.socket_serializers import (
+    ArtifactReportSerializer,
+    ToolApprovalSerializer,
+)
+from conversations.services.tool_approval_service import (
+    ToolApprovalClosed,
+    answer_tool_approvals,
+)
 from conversations.services.audio_transcription_service import AudioTranscriptionService
 from conversations.services.visitor_turn import visitor_turn
 from conversations.namespaces.utils import detect_platform_from_socketio_environ
@@ -206,7 +215,7 @@ class ChatNamespace(socketio.AsyncNamespace):
     
     async def on_disconnect(self, sid: str, reason: Optional[str] = None):
         """
-        Handle disconnection - cleanup session and pause artifacts.
+        Handle disconnection - cleanup session.
 
         Args:
             sid: Socket session ID
@@ -218,10 +227,7 @@ class ChatNamespace(socketio.AsyncNamespace):
                 return
 
             user = session.get('user')
-            # Subscription handlers can still hold this session dict while a
-            # disconnect is being processed. Snapshot before the first await
-            # so a concurrent unsubscribe cannot resize the set mid-iteration.
-            subscriptions = tuple(session.get('subscriptions', ()))
+            subscriptions = session.get('subscriptions', ())
             is_public = session.get('is_public', False)
 
             if is_public:
@@ -238,10 +244,6 @@ class ChatNamespace(socketio.AsyncNamespace):
             # Coordinator cleanup is local and must not depend on database I/O.
             for conv_id in subscriptions:
                 self.coordinators.pop(f"{sid}_{conv_id}", None)
-
-            # Pause any in-progress artifacts for subscribed conversations.
-            for conv_id in subscriptions:
-                await self._pause_conversation_artifacts(conv_id)
 
         except Exception as e:
             logger.exception(f"Socket.IO disconnect error: {str(e)}")
@@ -336,9 +338,6 @@ class ChatNamespace(socketio.AsyncNamespace):
             await sio.leave_room(sid, room_name, namespace='/chat')
             session['subscriptions'].discard(conv_id)
             
-            # Pause any in-progress artifacts
-            await self._pause_conversation_artifacts(conv_id)
-            
             # A running turn outlives its coordinator here: it keeps streaming
             # to the room and is found again through the generation registry.
             self.coordinators.pop(f"{sid}_{conv_id}", None)
@@ -353,14 +352,13 @@ class ChatNamespace(socketio.AsyncNamespace):
     # ==================== Message Events ====================
 
     @staticmethod
-    async def _parse_turn(
-        coordinator: MessageCoordinator, data: dict, default_message: Optional[str] = None
-    ) -> Dict[str, Any]:
-        if coordinator.user is None:
-            data = await database_sync_to_async(visitor_turn)(
-                data, coordinator.conversation.bot_id
-            )
-        return MessageValidationService.validate_and_parse(data, default_message)
+    async def _payload(coordinator: MessageCoordinator, data: dict) -> Dict[str, Any]:
+        """What the sender may decide about the turn: for a visitor, only the words."""
+        if coordinator.user is not None:
+            return data
+        return await database_sync_to_async(visitor_turn)(
+            data, coordinator.conversation.bot_id
+        )
 
     async def on_send_message(self, sid: str, data: dict) -> dict:
         """
@@ -387,7 +385,9 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
 
-            message_data = await self._parse_turn(coordinator, data)
+            message_data = MessageValidationService.parse_new_message(
+                await self._payload(coordinator, data)
+            )
 
             # Determine sender name based on auth type
             user = session.get('user')
@@ -517,7 +517,9 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
 
-            message_data = await self._parse_turn(coordinator, data)
+            message_data = MessageValidationService.validate_and_parse(
+                await self._payload(coordinator, data)
+            )
 
             await coordinator.handle_edit_message(message_data=message_data)
             return {'success': True}
@@ -551,7 +553,9 @@ class ChatNamespace(socketio.AsyncNamespace):
                 return {'error': 'Conversation not initialized'}
             
             # Validate message data
-            message_data = await self._parse_turn(coordinator, data, "")
+            message_data = MessageValidationService.validate_and_parse(
+                await self._payload(coordinator, data)
+            )
             
             await coordinator.handle_regenerate_response(message_data=message_data)
             return {'success': True}
@@ -605,6 +609,99 @@ class ChatNamespace(socketio.AsyncNamespace):
             logger.exception(f"Stop generation error: {str(e)}")
             return {'error': str(e)}
 
+    async def on_respond_tool_approval(self, sid: str, data: dict) -> dict:
+        """
+        Answer the tool calls that are waiting for the user.
+
+        The waiting turn may run on another worker, so each answer goes on its
+        call's row, which the turn is reading.
+
+        Args:
+            sid: Socket session ID
+            data: {'conversationId': 'uuid', 'messageId': int,
+                'answers': [{'toolCallId': str,
+                    'decision': ToolApprovalDecision value,
+                    'arguments': dict the user changed (optional)}]}
+
+        Returns:
+            {'success': True} or {'error': 'message'}
+        """
+        session = self.sessions.get(sid)
+        if not session or not session['user']:
+            return {'error': 'Not authenticated'}
+
+        serializer = ToolApprovalSerializer(data=data)
+        if not serializer.is_valid():
+            return {'error': 'Invalid tool approval'}
+        answer = serializer.validated_data
+
+        # Only the owner's own chat: a shared chat's readers cannot approve.
+        conversation = await self.conversation_service.get_conversation(
+            answer['conversationId'], session['user']
+        )
+        if conversation is None:
+            return {'error': 'Conversation not found'}
+
+        try:
+            calls = await sync_to_async(answer_tool_approvals)(
+                conversation,
+                answer['messageId'],
+                {each['toolCallId']: each for each in answer['answers']},
+            )
+        except ToolApprovalClosed:
+            return {'error': _('This step is no longer waiting for your answer.')}
+        await self._create_send_callback(sid, conversation.conversation_id)(
+            {
+                'type': 'tool_approvals_answered',
+                'messageId': answer['messageId'],
+                'calls': [
+                    {
+                        'id': call.tool_call_id,
+                        'status': call.status,
+                        'arguments': call.arguments,
+                    }
+                    for call in calls
+                ],
+                'approvedTools': conversation.approved_tools,
+                'manualTools': conversation.manual_tools,
+            }
+        )
+        return {'success': True}
+
+    async def on_artifact_report(self, sid: str, data: dict) -> dict:
+        """
+        Hear from the owner's browser whether a new version of an artifact ran.
+
+        Args:
+            sid: Socket session ID
+            data: {'conversationId': 'uuid', 'artifactId': int,
+                'error': str, or None when it ran}
+
+        Returns:
+            {'success': True} or {'error': 'message'}
+        """
+        session = self.sessions.get(sid)
+        if not session or not session['user']:
+            return {'error': 'Not authenticated'}
+
+        serializer = ArtifactReportSerializer(data=data)
+        if not serializer.is_valid():
+            return {'error': 'Invalid artifact report'}
+        report = serializer.validated_data
+
+        # The model reads the error, so nobody may write into someone else's turn.
+        conversation = await self.conversation_service.get_conversation(
+            report['conversationId'], session['user']
+        )
+        if (
+            conversation is None
+            or not await conversation.artifacts.filter(id=report['artifactId']).aexists()
+        ):
+            return {'error': 'Artifact not found'}
+
+        deliver_report(report['artifactId'], report['error'])
+        return {'success': True}
+
     # ==================== Helper Methods ====================
     
     def _create_send_callback(self, sid: str, conv_id: str):
@@ -632,22 +729,6 @@ class ChatNamespace(socketio.AsyncNamespace):
     def _get_user(self, token: str):
         """Reconnects once if the thread-local connection is stale."""
         return db_reconnect_on_stale(user_for_access_token, token)
-
-    async def _pause_conversation_artifacts(self, conv_id: str):
-        """Pause all in-progress artifacts for a conversation."""
-        @sync_to_async
-        def pause_artifacts():
-            return Artifact.active_objects.filter(
-                conversation__conversation_id=conv_id,
-                status__in=[ArtifactStatus.PLANNING, ArtifactStatus.GENERATING]
-            ).update(status=ArtifactStatus.PAUSED)
-        
-        try:
-            count = await pause_artifacts()
-            if count > 0:
-                logger.info(f"Paused {count} artifact(s) for conversation {conv_id}")
-        except Exception as e:
-            logger.exception(f"Error pausing artifacts: {str(e)}")
 
 
 # Register the namespace with the server

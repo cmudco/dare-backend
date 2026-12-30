@@ -68,6 +68,8 @@ LOCAL_APPS = [
     "files",
     "core",
     "conversations",
+    "artifacts",
+    "skills",
     "prompts",
     "agents",
     "workflows",
@@ -230,7 +232,8 @@ REST_FRAMEWORK = {
         # Preserve dict keys under these fields from camelCase conversion.
         # nodeStates is a dict keyed by user-generated node IDs (e.g. '-ybkjiGpAUdvp01WwZodV_9')
         # that contain underscores — camelize() would mangle them without this.
-        "ignore_fields": ("nodeStates",),
+        # A tool's argument names belong to the service it calls.
+        "ignore_fields": ("nodeStates", "arguments"),
     },
 }
 # Tests set their own rates: these would make each one need Redis, and share a count.
@@ -383,6 +386,11 @@ LOGGING = {
             "propagate": False,
         },
         "conversations": {
+            "handlers": ["console"],
+            "level": "DEBUG",
+            "propagate": False,
+        },
+        "artifacts": {
             "handlers": ["console"],
             "level": "DEBUG",
             "propagate": False,
