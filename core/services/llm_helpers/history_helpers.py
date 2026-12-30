@@ -31,7 +31,7 @@ from conversations.models import Conversation, Message, MessageToolCall
 from core.services.provider_tool_requests import REQUESTED_TOOLS
 
 from .db_helpers import convert_file_to_base64_dict
-from .things_made import ThingsMade
+from .things_made import NOTE_TAG, ThingsMade
 from .tool_turn_helpers import (
     build_history_tool_turns,
     build_tool_budget_spent_turn,
@@ -57,6 +57,7 @@ WEB_SOURCES_HISTORY_NOTE = (
 
 def _note(text: str) -> Dict[str, str]:
     """A user turn that DARE wrote, told apart from what the user said."""
+    text = NOTE_TAG.sub(" ", text)
     return {"role": "user", "content": f"{DARE_NOTE_START}\n{text}\n{DARE_NOTE_END}"}
 
 
