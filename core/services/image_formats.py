@@ -18,6 +18,15 @@ TIFF_EXTENSIONS = frozenset({"tif", "tiff"})
 PDF_MIME_TYPE = "application/pdf"
 # The image formats every supported provider's vision API accepts.
 PROVIDER_IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
+_WEB_IMAGE_FORMATS = ("JPEG", "PNG", "GIF", "WEBP")
+# Pillow reads a phone photo with extra frames as JPEG, then calls it MPO.
+_WEB_IMAGE_EXTENSIONS = {
+    "JPEG": ".jpg",
+    "MPO": ".jpg",
+    "PNG": ".png",
+    "GIF": ".gif",
+    "WEBP": ".webp",
+}
 _PDF_MODES = frozenset({"1", "L", "RGB", "CMYK"})
 _DEFAULT_DPI = 200.0
 
@@ -29,6 +38,15 @@ class UnreadableImage(Exception):
 def is_tiff(file_name: str, content_type: str | None) -> bool:
     extension = Path(file_name).suffix.lstrip(".").lower()
     return extension in TIFF_EXTENSIONS or content_type == TIFF_MIME_TYPE
+
+
+def web_image_extension(data: bytes) -> str:
+    """The extension that matches an image's bytes, whatever its name or type claims."""
+    try:
+        with Image.open(BytesIO(data), formats=_WEB_IMAGE_FORMATS) as image:
+            return _WEB_IMAGE_EXTENSIONS[image.format]
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as error:
+        raise UnreadableImage(str(error)) from error
 
 
 def tiff_to_pdf(data: bytes) -> bytes:
