@@ -54,6 +54,7 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     tools=None,
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
                     held_tools={},
                 )
 
@@ -98,6 +99,7 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     tools=None,
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
                     held_tools={},
                 )
 
@@ -132,6 +134,7 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     tools=None,
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
                     held_tools={},
                 )
 
@@ -177,6 +180,7 @@ class ToolLoopBudgetTests(SimpleTestCase):
                     tools=[SEARCH_TOOL],
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
                     held_tools={},
                 )
 
@@ -213,6 +217,7 @@ class ToolLoopBudgetTests(SimpleTestCase):
                     tools=[SEARCH_TOOL],
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
                     held_tools={},
                 )
 

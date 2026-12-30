@@ -54,11 +54,11 @@ def detect_platform_from_request(request):
     return AuthSourceChoice.DARE
 
 
-def sign_in_platform(request) -> str:
-    """The product an account signs up or signs in to.
+def calling_platform(request) -> str:
+    """The product that sent this request.
 
-    This decides which roles may enter, so it rests on the key only the Socratic
-    Bots backend holds. Request headers such as Origin can say anything.
+    This decides which roles may enter and what a chat is, so it rests on the key
+    only the Socratic Bots backend holds. Headers such as Origin can say anything.
     """
     if has_internal_key(request):
         return AuthSourceChoice.SOCRATIC_BOTS

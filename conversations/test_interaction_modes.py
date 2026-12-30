@@ -70,6 +70,7 @@ class _OneToolThenAnswer:
             tools=[{"name": TOOL}],
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
             held_tools={},
         )
 

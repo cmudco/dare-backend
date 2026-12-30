@@ -67,6 +67,7 @@ class _MakesThenAnswers:
             memory_context=[],
             context_trace=None,
             held_tools={},
+            ai_service=SimpleNamespace(billing_mode="wallet"),
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):

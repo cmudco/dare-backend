@@ -83,7 +83,7 @@ class OptionalLearningProgressTests(SimpleTestCase):
             yield LLMStreamEvent.text_delta("Making progress")
 
         self.service._get_ai_service.return_value = SimpleNamespace(
-            stream_chat_completion=chunks
+            stream_chat_completion=chunks, billing_mode="wallet"
         )
 
         async def collect():
@@ -108,7 +108,7 @@ class OptionalLearningProgressTests(SimpleTestCase):
             yield LLMStreamEvent.text_delta("Updated assessment")
 
         self.service._get_ai_service.return_value = SimpleNamespace(
-            stream_chat_completion=chunks
+            stream_chat_completion=chunks, billing_mode="wallet"
         )
         with patch(
             "conversations.services.message_helpers.learning_progress_helpers."

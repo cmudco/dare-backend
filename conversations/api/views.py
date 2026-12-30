@@ -75,7 +75,7 @@ from notifications.services import announce
 from projects.services.project_service import start_chat_in_project
 from sharing.services.sharing_service import SharingService
 from users.constants import AuthSourceChoice
-from users.utils import detect_platform_from_request
+from users.utils import calling_platform, detect_platform_from_request
 
 from .serializers import (
     ApplyAgentSerializer,
@@ -270,7 +270,7 @@ class ConversationViewSet(
 
     def perform_create(self, serializer):
         self._check_bot_link(serializer)
-        platform_source = detect_platform_from_request(self.request)
+        platform_source = calling_platform(self.request)
         # For public bots, user can be null
         user = None
         if (

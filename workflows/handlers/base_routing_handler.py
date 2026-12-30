@@ -279,25 +279,6 @@ class BaseRoutingHandler(BaseExecutionHandler):
 
         return default_llm
 
-    async def _process_routing_billing(
-        self,
-        node_data: BaseNodeData,
-        workflow_run: WorkflowRun,
-        node: ExecutionNode,
-        token_usage: Optional[Dict],
-    ) -> None:
-        """Process billing for the routing execution."""
-        llm = await self._get_llm_for_node(node_data)
-        user = await self._get_user_from_workflow_run(workflow_run)
-        node_db_id = await database_sync_to_async(lambda: node.db_node.id)()
-
-        await self._process_billing(
-            token_usage=token_usage,
-            llm=llm,
-            user=user,
-            step_node_id=node_db_id,
-        )
-
     async def _get_routes_from_node_data(self, node_data: BaseNodeData) -> List[Dict[str, str]]:
         """Get routes configuration from node data."""
         return await database_sync_to_async(lambda: node_data.get_routes())()

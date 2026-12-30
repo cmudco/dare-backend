@@ -86,6 +86,8 @@ class StructuredOutputNodeHandler(BaseRoutingHandler):
             # Query LLM
             structured_spec = self._build_structured_output_spec(route_names)
             llm = await self._get_llm_for_node(so_data)
+            user = await self._get_user_from_workflow_run(context.workflow_run)
+            await self._require_credit(user, llm)
 
             selected_route, analysis_text, token_usage = await self._query_llm_for_routing(
                 message=message,
@@ -101,7 +103,7 @@ class StructuredOutputNodeHandler(BaseRoutingHandler):
             )
 
             # Bill
-            await self._process_routing_billing(so_data, context.workflow_run, node, token_usage)
+            await self._process_billing(token_usage, llm, user, node)
 
             # Check human validation
             require_human_validation = await database_sync_to_async(

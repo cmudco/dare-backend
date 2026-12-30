@@ -154,6 +154,7 @@ class LastErrorTests(TransactionTestCase):
         class Refusing:
             async def prepare_chat(self, request, messages=None):
                 return SimpleNamespace(
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
                     held_tools={},
                     messages=[],
                     tools=None,
