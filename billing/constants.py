@@ -21,6 +21,7 @@ class TransactionSourceChoice(models.TextChoices):
     ADMIN_ADJUSTMENT = "ADMIN_ADJUSTMENT", _("Admin adjustment")
     REGISTRATION = "REGISTRATION", _("Registration credit")
     USAGE = "USAGE", _("LLM usage debit")
+    VOICE_USAGE = "VOICE_USAGE", _("Voice session usage")
     OTHER = "OTHER", _("Other")
 
 
