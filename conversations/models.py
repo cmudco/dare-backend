@@ -983,6 +983,7 @@ class Conversation(BaseModel):
                                 text=original_snippet.text,
                                 similarity_score=original_snippet.similarity_score,
                                 chunk_index=original_snippet.chunk_index,
+                                citation_tag=original_snippet.citation_tag,
                             )
                             cloned_snippet.save()
 
@@ -1388,6 +1389,11 @@ class Snippet(BaseModel):
     )
     chunk_index = models.PositiveIntegerField(
         help_text="The index of the chunk in the original file."
+    )
+    citation_tag = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="The [S#] number this passage keeps throughout its conversation.",
     )
 
     active_objects = ActiveObjectsManager()

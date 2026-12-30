@@ -186,6 +186,7 @@ class StepNodeHandler(BaseExecutionHandler):
                 message_obj=turn.message_obj if chairs else None,
                 workflow_run_step_obj=None if chairs else run_step,
                 platform=turn.platform,
+                citations=turn.citations,
             )
         else:
             request = LLMQueryRequestBuilder.from_workflow_data(
@@ -228,6 +229,7 @@ class StepNodeHandler(BaseExecutionHandler):
             emitter=emitter,
             send_callback=context.send_callback,
             policy=self._tool_policy(context),
+            citations=request.citations,
         )
         turn = context.turn
         if turn is not None and turn.message_obj is not None and turn.is_chairman(node_id):
@@ -237,7 +239,9 @@ class StepNodeHandler(BaseExecutionHandler):
             binding.artifact_host = ArtifactHost(
                 message=turn.message_obj, conversation=turn.conversation
             )
-            binding.store.retrieval_target = ChatRetrievalTarget(turn.message_obj)
+            binding.store.retrieval_target = ChatRetrievalTarget(
+                turn.message_obj, turn.citations
+            )
 
         # regenerate=True: a re-run reuses the same WorkflowRunStep, so its
         # previous tool-call rows must never survive into the new turn.

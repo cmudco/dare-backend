@@ -23,11 +23,12 @@ _HEADER = (
     "when a connection answers the question, state it and name its file, even if "
     "no passage repeats it. When the question chains, such as who did something "
     "and then a fact about them, follow the first connection to the next; names "
-    "the retrieved passages mention are listed for that. Cite a passage with its "
-    "[S#] tag when one states the same thing. The list is incomplete: a "
+    "the retrieved passages mention are listed for that. {cite}The list is "
+    "incomplete: a "
     "connection missing here may still be in the files, so never say something "
     "is false only because it is not listed."
 )
+_CITE = "Cite a passage with its [S#] tag when one states the same thing. "
 
 
 @dataclass(frozen=True)
@@ -81,7 +82,10 @@ def _line(key: Key, rows: List[StoredFact]) -> str:
 
 
 def facts_block(
-    facts: Sequence[StoredFact], question: str = "", budget: int = FACT_CHAR_BUDGET
+    facts: Sequence[StoredFact],
+    question: str = "",
+    budget: int = FACT_CHAR_BUDGET,
+    show_tags: bool = True,
 ) -> str:
     """One line per distinct connection, nearest names first.
 
@@ -153,7 +157,8 @@ def facts_block(
         further_lines[0] = "One connection further:\n" + further_lines[0]
 
     lines: List[str] = []
-    used = len(_HEADER)
+    header = _HEADER.format(cite=_CITE if show_tags else "")
+    used = len(header)
 
     def emit(candidates: List[str], limit: int) -> None:
         nonlocal used
@@ -169,4 +174,4 @@ def facts_block(
     )
     emit(passage_lines, budget)
     emit(further_lines, budget)
-    return "\n".join([_HEADER, *lines]) if lines else ""
+    return "\n".join([header, *lines]) if lines else ""

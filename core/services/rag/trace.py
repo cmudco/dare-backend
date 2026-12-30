@@ -6,7 +6,7 @@ including each reranked chunk's rank movement vs. the hybrid stage.
 """
 
 from dataclasses import replace
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from core.services.rag.dtos import (
     GraphWalkTrace,
@@ -72,7 +72,7 @@ def build_trace(
     expanded: Optional[List[RetrievedChunk]] = None,
     expand_applied: bool = False,
     final: Optional[List[RetrievedChunk]] = None,
-    citation_offset: int = 0,
+    citation_tags: Sequence[int] = (),
     walk: Optional[GraphWalkTrace] = None,
     stored_facts: int = 0,
 ) -> RetrievalTrace:
@@ -96,9 +96,9 @@ def build_trace(
         walk=walk,
         stored_facts=stored_facts,
         final=[
-            replace(entry, citation_id=f"S{citation_offset + index}")
-            for index, entry in enumerate(
-                _entries(final or [], use_rerank=rerank_applied), 1
+            replace(entry, citation_id=f"S{tag}")
+            for tag, entry in zip(
+                citation_tags, _entries(final or [], use_rerank=rerank_applied)
             )
         ],
     )

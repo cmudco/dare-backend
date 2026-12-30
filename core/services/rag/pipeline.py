@@ -220,14 +220,13 @@ class RetrievalPipeline:
 
         # 5) Assemble cited, budget-bounded context.
         kept = []
-        citation_offset = (
-            request.citations.count if request.citations is not None else 0
-        )
+        kept_tags = []
 
-        def record_kept(position, chunk):
+        def record_kept(tag, chunk):
             kept.append(chunk)
+            kept_tags.append(tag)
             if on_keep is not None:
-                on_keep(position, chunk)
+                on_keep(tag, chunk)
 
         blocks = self.assembler.assemble(
             final, on_keep=record_kept, citations=request.citations
@@ -252,6 +251,7 @@ class RetrievalPipeline:
                         passages,
                     ),
                     question=f"{request.query} {plan.rewritten_query}",
+                    show_tags=not request.citations or request.citations.show_tags,
                 )
             except Exception:
                 logger.exception("Stored connections could not be loaded")
@@ -299,7 +299,7 @@ class RetrievalPipeline:
                 ),
                 expand_applied=expand_applied,
                 final=final,
-                citation_offset=citation_offset,
+                citation_tags=kept_tags,
                 walk=walk_trace,
                 stored_facts=fact_note.count("\n- "),
             )
