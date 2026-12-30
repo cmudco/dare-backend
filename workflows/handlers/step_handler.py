@@ -228,6 +228,7 @@ class StepNodeHandler(BaseExecutionHandler):
             emitter=emitter,
             send_callback=context.send_callback,
             policy=self._tool_policy(context),
+            conversation=request.conversation,
         )
         turn = context.turn
         if turn is not None and turn.message_obj is not None and turn.is_chairman(node_id):

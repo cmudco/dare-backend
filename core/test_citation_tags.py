@@ -2,11 +2,15 @@ from django.test import SimpleTestCase, TestCase
 
 from conversations.constants import ConversationSource, SenderType
 from conversations.models import Conversation, Message, Snippet
-from core.services.llm_helpers.retrieval_targets import ChatRetrievalTarget
+from core.services.llm_helpers.retrieval_targets import (
+    ChatRetrievalTarget,
+    WorkflowRetrievalTarget,
+)
 from core.services.rag.assembler import ContextAssembler
 from core.services.rag.dtos import CitationLedger, RetrievedChunk
 from files.models import File
 from users.models import User
+from workflows.models import WorkflowRunStep
 
 
 def passage(file_id, chunk_index, name="report.md"):
@@ -62,14 +66,26 @@ class EarlierCitationsTests(TestCase):
 
     def test_a_turn_starts_from_the_tags_of_the_conversations_other_replies(self):
         self.reply((0, 1), (4, 2))
-        regenerated = self.reply((7, 3))
-        target = ChatRetrievalTarget(regenerated)
+        source = f"file:{self.file.pk}"
+        for target in (
+            ChatRetrievalTarget(self.reply()),
+            WorkflowRetrievalTarget(WorkflowRunStep(), self.conversation),
+        ):
+            with self.subTest(target=type(target).__name__):
+                target.reset_trace()
+
+                tags = target.citations.tags
+                self.assertEqual(tags, {(source, 0): 1, (source, 4): 2})
+                self.assertEqual(target.citations.tag(source, 7), 3)
+
+    def test_new_numbers_start_after_those_of_replies_without_saved_tags(self):
+        self.reply((0, None), (1, None), (2, None))
+        self.reply((5, None))
+        target = ChatRetrievalTarget(self.reply())
 
         target.reset_trace()
 
-        source = f"file:{self.file.pk}"
-        self.assertEqual(target.citations.tags, {(source, 0): 1, (source, 4): 2})
-        self.assertEqual(target.citations.tag(source, 7), 3)
+        self.assertEqual(target.citations.tag(f"file:{self.file.pk}", 0), 4)
 
     def test_a_socratic_bots_turn_numbers_passages_without_showing_tags(self):
         self.conversation.source = ConversationSource.SOCRATIC_BOTS

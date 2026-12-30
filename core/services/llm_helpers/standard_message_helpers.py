@@ -334,6 +334,7 @@ async def build_standard_messages(
             rag_mode=request.context.rag_mode,
             message_obj=request.message_obj,
             workflow_run_step_obj=request.workflow_run_step_obj,
+            conversation=request.conversation,
             recent_turns=_recent_turns(conversation_history),
         )
         if has_retrieval_sources:

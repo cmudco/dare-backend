@@ -90,6 +90,7 @@ async def add_semantic_context_to_messages(
     rag_mode: str = RagMode.ADVANCED,
     message_obj: Optional[Any] = None,
     workflow_run_step_obj: Optional[Any] = None,
+    conversation: Optional[Any] = None,
     recent_turns: Sequence[str] = (),
     graph_ids: Sequence[int] = (),
 ) -> List[str]:
@@ -121,6 +122,7 @@ async def add_semantic_context_to_messages(
         rag_mode: Retrieval mode for shared library context
         message_obj: Optional message for snippet tracking
         workflow_run_step_obj: Optional workflow step for snippet tracking
+        conversation: The chat this turn belongs to, if any
     """
     failures: List[str] = []
 
@@ -140,7 +142,7 @@ async def add_semantic_context_to_messages(
     if message_obj is not None:
         target = ChatRetrievalTarget(message_obj)
     elif workflow_run_step_obj is not None:
-        target = WorkflowRetrievalTarget(workflow_run_step_obj)
+        target = WorkflowRetrievalTarget(workflow_run_step_obj, conversation)
     await sync_to_async(target.reset_trace)()
 
     effective_threshold = 0.05 if is_socratic_mode else similarity_threshold

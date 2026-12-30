@@ -121,14 +121,17 @@ class CitationLedger:
     """[S#] tags for one conversation: a passage keeps its tag in every turn."""
 
     tags: Dict[Tuple[str, int], int] = field(default_factory=dict)
+    # The highest number the conversation has used.
+    last: int = 0
     # Off: the model sees no [S#] labels and is not asked to cite; the numbers
     # are still saved on the snippets for the message trace.
     show_tags: bool = True
 
     def reset(
-        self, earlier: Dict[Tuple[str, int], int], show_tags: bool = True
+        self, earlier: Dict[Tuple[str, int], int], last: int = 0, show_tags: bool = True
     ) -> None:
         self.tags = dict(earlier)
+        self.last = max([last, *self.tags.values()])
         self.show_tags = show_tags
 
     def label(self, number: int) -> str:
@@ -142,7 +145,8 @@ class CitationLedger:
     def tag(self, source: str, chunk_index: int) -> int:
         key = (source, int(chunk_index))
         if key not in self.tags:
-            self.tags[key] = max(self.tags.values(), default=0) + 1
+            self.last += 1
+            self.tags[key] = self.last
         return self.tags[key]
 
 
