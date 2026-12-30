@@ -76,7 +76,7 @@ class ToolBudgetHistoryTests(TransactionTestCase):
             MessageToolCall.objects.create(
                 message=reply,
                 tool_call_id=f"call-{round_index}",
-                tool_name="update_artifact",
+                tool_name="change",
                 server_slug="dare",
                 origin=ToolCallOrigin.DARE,
                 status="completed",

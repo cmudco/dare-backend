@@ -1,10 +1,12 @@
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
+from common.fields import OwnRelatedField
 from core.services.model_ref import ModelRefUnavailable, resolve_model_ref
 from core.services.token_counting import SourceSize, measure_files
 from files.models import File, Folder
-from libraries.models import SharedLibrary, UserLibraryAccess
+from libraries.api.serializers import AddedLibraryField
+from libraries.models import SharedLibrary
 from projects.constants import (
     PROJECT_DESCRIPTION_MAX_LENGTH,
     PROJECT_INSTRUCTIONS_MAX_LENGTH,
@@ -38,8 +40,8 @@ class PersonalProjectSerializer(serializers.ModelSerializer):
     description = serializers.CharField(
         max_length=PROJECT_DESCRIPTION_MAX_LENGTH, allow_blank=True, required=False
     )
-    prompt = serializers.PrimaryKeyRelatedField(
-        required=False, allow_null=True, queryset=Prompt.active_objects.none()
+    prompt = OwnRelatedField(
+        required=False, allow_null=True, queryset=Prompt.active_objects.all()
     )
     instructions = serializers.CharField(
         max_length=PROJECT_INSTRUCTIONS_MAX_LENGTH,
@@ -60,23 +62,26 @@ class PersonalProjectSerializer(serializers.ModelSerializer):
             "'litellm:<key>:<model>', or null to choose in each chat."
         ),
     )
-    file_ids = serializers.PrimaryKeyRelatedField(
-        source="files", many=True, required=False, queryset=File.active_objects.none()
+    file_ids = OwnRelatedField(
+        source="files",
+        many=True,
+        required=False,
+        queryset=File.active_objects.filter(is_media=False),
     )
-    folder_ids = serializers.PrimaryKeyRelatedField(
-        source="folders", many=True, required=False, queryset=Folder.objects.none()
+    folder_ids = OwnRelatedField(
+        source="folders", many=True, required=False, queryset=Folder.objects.all()
     )
-    library_ids = serializers.PrimaryKeyRelatedField(
+    library_ids = AddedLibraryField(
         source="libraries",
         many=True,
         required=False,
-        queryset=SharedLibrary.objects.none(),
+        queryset=SharedLibrary.active_objects.all(),
     )
-    workflow_ids = serializers.PrimaryKeyRelatedField(
+    workflow_ids = OwnRelatedField(
         source="workflows",
         many=True,
         required=False,
-        queryset=Workflow.active_objects.none(),
+        queryset=Workflow.active_objects.filter(kind=WorkflowKind.USER),
     )
     conversation_count = serializers.IntegerField(read_only=True)
     last_activity_at = serializers.DateTimeField(read_only=True)
@@ -109,27 +114,6 @@ class PersonalProjectSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        user = self.context["request"].user
-        self.fields["prompt"].queryset = Prompt.active_objects.filter(user=user)
-        self.fields["workflow_ids"].child_relation.queryset = (
-            Workflow.active_objects.filter(user=user, kind=WorkflowKind.USER)
-        )
-        self.fields["file_ids"].child_relation.queryset = File.active_objects.filter(
-            user=user, is_media=False
-        )
-        self.fields["folder_ids"].child_relation.queryset = Folder.objects.filter(
-            user=user
-        )
-        self.fields["library_ids"].child_relation.queryset = (
-            SharedLibrary.active_objects.filter(
-                pk__in=UserLibraryAccess.active_objects.filter(user=user).values(
-                    "library_id"
-                )
-            )
-        )
 
     def get_is_forked(self, obj: PersonalProject) -> bool:
         return obj.forked_from_user_id is not None
@@ -211,25 +195,18 @@ class PersonalProjectSerializer(serializers.ModelSerializer):
 
 
 class SourceSizeRequestSerializer(serializers.Serializer):
-    file_ids = serializers.PrimaryKeyRelatedField(
-        many=True, required=False, default=list, queryset=File.active_objects.none()
+    file_ids = OwnRelatedField(
+        many=True,
+        required=False,
+        default=list,
+        queryset=File.active_objects.filter(is_media=False),
     )
-    folder_ids = serializers.PrimaryKeyRelatedField(
-        many=True, required=False, default=list, queryset=Folder.objects.none()
+    folder_ids = OwnRelatedField(
+        many=True, required=False, default=list, queryset=Folder.objects.all()
     )
     model_ref = serializers.CharField(
         required=False, allow_blank=True, allow_null=True, default=None
     )
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        user = self.context["request"].user
-        self.fields["file_ids"].child_relation.queryset = File.active_objects.filter(
-            user=user, is_media=False
-        )
-        self.fields["folder_ids"].child_relation.queryset = Folder.objects.filter(
-            user=user
-        )
 
     def validate_model_ref(self, value):
         try:

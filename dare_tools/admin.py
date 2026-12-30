@@ -14,15 +14,14 @@ class DareToolAdmin(admin.ModelAdmin):
     list_display = [
         "name",
         "slug",
-        "category",
         "function_name",
         "is_active",
         "created_at",
     ]
-    list_filter = ["category", "is_active", "is_deleted"]
+    list_filter = ["is_active", "is_deleted"]
     search_fields = ["name", "slug", "description", "function_name"]
     readonly_fields = ["created_at", "updated_at"]
-    ordering = ["category", "name"]
+    ordering = ["name"]
 
 
 @admin.register(DareToolExecution)

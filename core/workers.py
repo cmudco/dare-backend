@@ -7,6 +7,7 @@ from django.conf import settings
 from django.db import connections
 from rq import Worker
 
+from core.scheduler import InterruptedWorkScheduler
 from core.services.ingestion_reconciliation import reconcile_interrupted_ingestions
 from files.scheduler import IngestionReconciliationScheduler
 from users.scheduler import ExpiredTokenFlushScheduler
@@ -51,6 +52,15 @@ class InspectableWorker(Worker):
         except Exception:
             logger.exception(
                 "Scheduling the expired token flush failed; worker continues"
+            )
+        try:
+            logger.info(
+                "Interrupted work schedule: %s",
+                InterruptedWorkScheduler().start(),
+            )
+        except Exception:
+            logger.exception(
+                "Scheduling the interrupted work sweep failed; worker continues"
             )
         return super().work(*args, **kwargs)
 

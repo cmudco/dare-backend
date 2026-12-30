@@ -55,6 +55,7 @@ _MESSAGE_FIELDS = (
     "sender_type",
     "sender",
     "message",
+    "skill",
     "input_tokens",
     "output_tokens",
     "is_edited",

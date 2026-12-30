@@ -4,6 +4,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from common.pagination import CustomPageNumberPagination
+from release_notes.api.ask_dare import RELEASE_NOTES
 from release_notes.api.serializers import ReleaseNoteSerializer
 from release_notes.services.release_note_service import (
     live_release_notes,
@@ -18,6 +19,7 @@ class ReleaseNoteViewSet(viewsets.ReadOnlyModelViewSet):
 
     serializer_class = ReleaseNoteSerializer
     permission_classes = [IsAuthenticated]
+    ask_dare = RELEASE_NOTES
     pagination_class = CustomPageNumberPagination
 
     def get_queryset(self):

@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, patch
 from asgiref.sync import async_to_sync
 from django.utils import timezone
 
+from artifacts.constants import ArtifactKind
+from artifacts.services.artifact_service import create_artifact_sync
 from assessments.constants import ASSESSMENT_LOCKED_CODE, AssessmentFeature, TurnRefusal
 from assessments.services.lock import gate_turn
 from assessments.tests.base import AssessmentSocketTestCase, AssessmentTestCase
@@ -18,10 +20,8 @@ from billing.constants import (
 )
 from billing.exceptions import PaymentRequiredError
 from billing.models import GroupWallet, LiteLLMKey, LiteLLMSpend, UserWalletPreference
-from conversations.constants import ArtifactType
 from conversations.models import LLM, Conversation, Message, ModelGroup
 from conversations.namespaces.chat import ChatNamespace
-from conversations.services.artifact_service import create_artifact_sync
 from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.message_helpers.db_helpers import _resolve_litellm_ref
 from core.services.api_key_service import get_dispatch_credentials_for_user_sync
@@ -183,10 +183,8 @@ class ConversationScopeTests(AssessmentTestCase):
                 message=None,
                 title="Trail map",
                 content="Yosemite Falls",
-                artifact_type=ArtifactType.DOCUMENT,
-                filename="trail-map.md",
-                content_type="text/markdown",
-                source_tool="create_docx",
+                kind=ArtifactKind.DOCUMENT,
+                source_tool="make",
             )
             with self.subTest(chat=chat.title):
                 response = client.patch(

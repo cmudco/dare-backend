@@ -27,6 +27,7 @@ from data_exports.services.archive import ArchiveError, read_archive
 from data_exports.services.node_data import create_node_data
 from memory.services import portability
 from prompts.models import Prompt
+from skills.services.library import has_skill
 from users.constants import InteractionMode, ProactiveHelp
 from workflows.models import Workflow, WorkflowEdge, WorkflowNode
 
@@ -232,6 +233,7 @@ def _restore_messages(
                 else _text(row.get("sender"), 255)
             ),
             message=_text(row.get("message")),
+            skill=row["skill"] if has_skill(row.get("skill")) else None,
             input_tokens=_positive_int(row.get("input_tokens")),
             output_tokens=_positive_int(row.get("output_tokens")),
             is_edited=bool(row.get("is_edited")),
