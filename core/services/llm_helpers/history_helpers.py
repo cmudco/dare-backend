@@ -61,6 +61,16 @@ def _note(text: str) -> Dict[str, str]:
     return {"role": "user", "content": f"{DARE_NOTE_START}\n{text}\n{DARE_NOTE_END}"}
 
 
+CHAT_BEGAN_EARLIER = _note(
+    "This chat began earlier: its first messages are left out above. When the user asks "
+    "about something of their own, or something said before, that you do not find, it "
+    "was probably said there and not in a file. Look for it with a tool that searches "
+    "past conversations if you have one. Otherwise say that you no longer see the start "
+    "of this chat, and ask. Do not say that it was never said, and do not correct an "
+    "earlier answer because you no longer see what it rests on."
+)
+
+
 def files_read_turn(names: List[str]) -> Dict[str, str]:
     """Note naming the files a user turn read in full, sent then and in every replay.
 
@@ -122,12 +132,19 @@ def _found_for(reply: Optional[Message]) -> List[str]:
     return found
 
 
+def _past_limit(total: int, limit: int, step: int) -> int:
+    """How many of ``total``, the oldest first, are past ``limit``: ``step`` at a time."""
+    past = max(0, total - limit)
+    return past - past % step
+
+
 @database_sync_to_async
 def get_conversation_history(
     conversation: Conversation,
     limit: int = 10,
     before: Optional[Message] = None,
     replay_calls: bool = True,
+    in_steps: bool = False,
 ) -> list:
     """Retrieves recent chat history for AI context, including tool turns and artifacts.
 
@@ -144,6 +161,9 @@ def get_conversation_history(
         limit: Maximum number of messages to retrieve
         replay_calls: False for a model without tools, which refuses tool turns;
             it gets the compact suffix for every message
+        in_steps: Let what leaves the history leave several turns at a time, so that a
+            provider finds the prompt again in between. Up to half of ``limit`` more
+            messages stay, and a note says when some are left out
 
     Returns:
         Flat list of message dictionaries in internal (OpenAI) format
@@ -179,9 +199,13 @@ def get_conversation_history(
         )
         skip = 0
 
-    has_limit = 0 < limit < 50
-    messages = messages[skip : limit + skip] if has_limit else messages[skip:]
-    ordered = list(reversed(messages))
+    messages = messages[skip:]
+    total = messages.count()
+    left_out = 0
+    if 0 < limit < 50:
+        # Two at a time at least, a question and its answer.
+        left_out = _past_limit(total, limit, 2 * max(1, limit // 4) if in_steps else 1)
+    ordered = list(reversed(messages[: total - left_out]))
     replies = {
         prompt.id: reply
         for prompt, reply in zip(ordered, ordered[1:])
@@ -189,7 +213,12 @@ def get_conversation_history(
     }
 
     answers = [msg.id for msg in ordered if msg.sender_type == SenderType.AI_ASSISTANT]
-    replayed = set(answers[-TOOL_HISTORY_MESSAGE_WINDOW:] if replay_calls else [])
+    compressed = _past_limit(
+        len(answers),
+        TOOL_HISTORY_MESSAGE_WINDOW,
+        TOOL_HISTORY_MESSAGE_WINDOW // 2 if in_steps else 1,
+    )
+    replayed = set(answers[compressed:] if replay_calls else [])
     things_made = ThingsMade(ordered)
 
     result: List[Dict[str, Any]] = []
@@ -267,6 +296,10 @@ def get_conversation_history(
         if note:
             result.append({"role": "user", "content": note})
         result.append({"role": "assistant", "content": content})
+
+    # Last, where it is near the question and leaves the start as it is.
+    if in_steps and left_out:
+        result.append(CHAT_BEGAN_EARLIER)
 
     logger.info("[get_conversation_history] Returning %d turns", len(result))
     return result

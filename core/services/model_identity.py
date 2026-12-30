@@ -156,6 +156,11 @@ _WITHOUT_TOOLS: Tuple[re.Pattern, ...] = (
 )
 
 
+# OpenAI models that keep a prompt only up to its end and up to where it is marked. The
+# ones before keep it piece by piece without a mark, and refuse a request that has one.
+_KEEPS_PROMPT_BY_MARK = re.compile(r"(?:^|-)gpt-(?:5\.[6-9]|[6-9])(?:[.-]|$)")
+
+
 class GatewayWebSearch:
     """How web search is requested from a LiteLLM gateway for one model family.
 
@@ -203,6 +208,11 @@ def supports_tools(raw_identifier: str) -> bool:
     could correct a wrong no, since these models have no row in the admin."""
     address = raw_identifier.lower()
     return not any(pattern.search(address) for pattern in _WITHOUT_TOOLS)
+
+
+def keeps_prompt_by_mark(raw_identifier: str) -> bool:
+    """Whether an OpenAI model has to be told how much of a prompt comes again."""
+    return bool(_KEEPS_PROMPT_BY_MARK.search(normalize_identifier(raw_identifier)))
 
 
 def _reduce(raw_identifier: str) -> str:

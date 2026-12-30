@@ -206,9 +206,9 @@ async def build_standard_messages(
     - System prompt (if provided), with the skills when the model can use them
     - Referenced conversation context
     - File contents
+    - Conversation history
     - Semantic document context (via vector search)
     - Memory context (semantic search on user's memory store)
-    - Conversation history
     - The skill picked for this message
     - Current user message
 
@@ -307,17 +307,26 @@ async def build_standard_messages(
                     for item in file_contents
                 ]
 
-    # Fetched before retrieval so a follow-up's "them" can be resolved.
+    # Before what is found for this question alone: providers keep a prompt only up to
+    # its first difference. Retrieval also needs it, to resolve a follow-up's "them".
     conversation_history = (
         await get_conversation_history(
             request.conversation,
             limit=request.context.history_limit,
             before=request.message_obj,
             replay_calls=can_use_tools(request.llm),
+            in_steps=True,
         )
         if request.conversation
         else []
     )
+
+    with trace.stage("history") as stage:
+        history_messages = _history_for_model(conversation_history, supports_vision)
+        messages.extend(history_messages)
+        if history_messages:
+            stage["turns"] = len(history_messages)
+            stage["limit"] = request.context.history_limit
 
     # Add semantic context from vector search
     has_retrieval_sources = bool(
@@ -392,14 +401,6 @@ async def build_standard_messages(
             )
             if memory_context:
                 stage["count"] = len(memory_context)
-
-    # Add conversation history
-    with trace.stage("history") as stage:
-        history_messages = _history_for_model(conversation_history, supports_vision)
-        messages.extend(history_messages)
-        if history_messages:
-            stage["turns"] = len(history_messages)
-            stage["limit"] = request.context.history_limit
 
     # Keep selected source names adjacent to the current question.
     embedding_file_names = await get_selected_file_names(
