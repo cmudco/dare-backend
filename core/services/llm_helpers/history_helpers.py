@@ -132,17 +132,10 @@ def _found_for(reply: Optional[Message]) -> List[str]:
     return found
 
 
-def _messages_kept(total: int, limit: int, in_steps: bool) -> int:
-    """How many of a chat's messages the model reads, the newest first.
-
-    In steps, it is up to half of ``limit`` more, and old ones leave together.
-    """
-    if not 0 < limit < 50:
-        return total
-    left_out = max(0, total - limit)
-    if in_steps:
-        left_out -= left_out % max(1, limit // 2)
-    return total - left_out
+def _past_limit(total: int, limit: int, step: int) -> int:
+    """How many of ``total``, the oldest first, are past ``limit``: ``step`` at a time."""
+    past = max(0, total - limit)
+    return past - past % step
 
 
 @database_sync_to_async
@@ -168,8 +161,9 @@ def get_conversation_history(
         limit: Maximum number of messages to retrieve
         replay_calls: False for a model without tools, which refuses tool turns;
             it gets the compact suffix for every message
-        in_steps: Let the start of the history stand still for some turns, so that a
-            provider finds the prompt again, and say so when messages are left out
+        in_steps: Let what leaves the history leave several turns at a time, so that a
+            provider finds the prompt again in between. Up to half of ``limit`` more
+            messages stay, and a note says when some are left out
 
     Returns:
         Flat list of message dictionaries in internal (OpenAI) format
@@ -207,8 +201,11 @@ def get_conversation_history(
 
     messages = messages[skip:]
     total = messages.count()
-    kept = _messages_kept(total, limit, in_steps)
-    ordered = list(reversed(messages[:kept]))
+    left_out = 0
+    if 0 < limit < 50:
+        # Two at a time at least, a question and its answer.
+        left_out = _past_limit(total, limit, 2 * max(1, limit // 4) if in_steps else 1)
+    ordered = list(reversed(messages[: total - left_out]))
     replies = {
         prompt.id: reply
         for prompt, reply in zip(ordered, ordered[1:])
@@ -216,7 +213,12 @@ def get_conversation_history(
     }
 
     answers = [msg.id for msg in ordered if msg.sender_type == SenderType.AI_ASSISTANT]
-    replayed = set(answers[-TOOL_HISTORY_MESSAGE_WINDOW:] if replay_calls else [])
+    compressed = _past_limit(
+        len(answers),
+        TOOL_HISTORY_MESSAGE_WINDOW,
+        TOOL_HISTORY_MESSAGE_WINDOW // 2 if in_steps else 1,
+    )
+    replayed = set(answers[compressed:] if replay_calls else [])
     things_made = ThingsMade(ordered)
 
     result: List[Dict[str, Any]] = []
@@ -296,7 +298,7 @@ def get_conversation_history(
         result.append({"role": "assistant", "content": content})
 
     # Last, where it is near the question and leaves the start as it is.
-    if in_steps and kept < total:
+    if in_steps and left_out:
         result.append(CHAT_BEGAN_EARLIER)
 
     logger.info("[get_conversation_history] Returning %d turns", len(result))
