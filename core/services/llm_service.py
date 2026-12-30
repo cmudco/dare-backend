@@ -516,7 +516,7 @@ class LLMService:
                 structured_spec=request.generation.structured_spec,
             )
             logger.info(
-                f"[LLMService] Structured output response received: {text[:200]}..."
+                f"[LLMService] Structured output response received: {len(text)} chars"
             )
             yield text, None
         else:

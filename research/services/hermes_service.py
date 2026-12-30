@@ -134,10 +134,8 @@ class HermesService:
                     continue
                 try:
                     event = json.loads(payload)
-                except json.JSONDecodeError:
-                    logger.warning(
-                        "Hermes SSE: could not parse event line: %s", payload[:200]
-                    )
+                except json.JSONDecodeError as exc:
+                    logger.warning("Hermes SSE: could not parse event line: %s", exc)
                     continue
                 last_event = time.monotonic()
                 yield event
