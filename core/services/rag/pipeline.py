@@ -165,7 +165,12 @@ class RetrievalPipeline:
         reranked = candidates
         if rerank_on:
             working_k = request.top_k * 2 if exploratory else request.top_k
-            reranked = self.reranker.rerank(request.query, candidates, len(candidates))
+            # "What do those mean?" resembles no passage: a follow-up is ranked by
+            # the question it stands for.
+            question = request.query
+            if plan and request.recent_turns:
+                question = plan.rewritten_query or request.query
+            reranked = self.reranker.rerank(question, candidates, len(candidates))
         rerank_applied = any(chunk.rerank_score is not None for chunk in reranked)
 
         # 4) Conditional MMR — diversity for exploratory queries only. Pick

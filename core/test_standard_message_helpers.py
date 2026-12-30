@@ -144,6 +144,13 @@ class RecentTurnsTests(SimpleTestCase):
 
         self.assertEqual(_recent_turns([asked, note]), ["user: How tall is it now?"])
 
+    def test_a_long_reply_keeps_the_question_it_ends_with(self):
+        reply = {"role": "assistant", "content": "Well. " * 400 + "Tactile or visual?"}
+
+        (turn,) = _recent_turns([reply])
+
+        self.assertTrue(turn.endswith("Tactile or visual?"))
+
 
 HELENS = {
     "id": 1,

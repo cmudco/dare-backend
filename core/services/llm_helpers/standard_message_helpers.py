@@ -143,9 +143,13 @@ RECENT_TURN_CHARS = 1200
 
 
 def _recent_turns(history: List[Dict[str, Any]]) -> List[str]:
-    """The last few spoken turns, short enough to ride along with query analysis."""
+    """The last few spoken turns, short enough to ride along with query analysis.
+
+    A long one keeps its end: a reply closes with what it asks, and a follow-up's
+    "those" means that.
+    """
     spoken = [
-        f"{turn['role']}: {turn['content'][:RECENT_TURN_CHARS]}"
+        f"{turn['role']}: {turn['content'][-RECENT_TURN_CHARS:]}"
         for turn in history
         if turn.get("role") in ("user", "assistant")
         and isinstance(turn.get("content"), str)
