@@ -1404,6 +1404,12 @@ class Snippet(BaseModel):
         )
         return f"Snippet for Message {self.message_id} from {source} (Score: {self.similarity_score})"
 
+    @property
+    def source_name(self) -> str:
+        if self.file:
+            return self.file.name
+        return self.source_ref or str(self.library or "")
+
 
 class WebSearchSource(BaseModel):
     """

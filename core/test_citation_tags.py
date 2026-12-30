@@ -1,7 +1,12 @@
-from django.test import SimpleTestCase, TestCase
+from asgiref.sync import async_to_sync
+from django.test import SimpleTestCase, TransactionTestCase
 
 from conversations.constants import ConversationSource, SenderType
 from conversations.models import Conversation, Message, Snippet
+from core.services.llm_helpers.history_helpers import (
+    get_conversation_history,
+    passages_read_turn,
+)
 from core.services.llm_helpers.retrieval_targets import ChatRetrievalTarget
 from core.services.rag.assembler import ContextAssembler
 from core.services.rag.dtos import CitationLedger, RetrievedChunk
@@ -35,7 +40,7 @@ class CitationLedgerTests(SimpleTestCase):
         self.assertEqual([block[:4] for block in second], ["[S3]", "[S1]"])
 
 
-class EarlierCitationsTests(TestCase):
+class EarlierCitationsTests(TransactionTestCase):
     def setUp(self):
         self.user = User.objects.create_user(email="tags@example.test", password="x")
         self.file = File.active_objects.create(
@@ -95,3 +100,36 @@ class EarlierCitationsTests(TestCase):
         self.assertEqual(
             sorted(tags.values_list("chunk_index", "citation_tag")), [(0, 1), (4, 2)]
         )
+
+    def test_history_names_the_passages_behind_a_past_answer(self):
+        question = Message.active_objects.create(
+            conversation=self.conversation,
+            sender_type=SenderType.PLAYER,
+            message="Why?",
+        )
+        reply = self.reply((4, 2), (0, 1))
+        Message.active_objects.create(
+            conversation=self.conversation, sender_type=SenderType.PLAYER, message="So?"
+        )
+        answering = self.reply()
+        for blocks, expected in (
+            (1, [passages_read_turn(["report.md [S1] [S2]"])]),
+            (0, []),  # the model searched for itself, so its tool calls hold them
+        ):
+            reply.context_trace = {
+                "stages": [{"kind": "retrieval", "injectedBlocks": blocks}]
+            }
+            reply.save()
+
+            history = async_to_sync(get_conversation_history)(
+                self.conversation, before=answering
+            )
+
+            self.assertEqual(
+                history,
+                [
+                    *expected,
+                    {"role": "user", "content": question.message},
+                    {"role": "assistant", "content": reply.message},
+                ],
+            )

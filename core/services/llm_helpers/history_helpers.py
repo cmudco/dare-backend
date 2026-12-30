@@ -25,7 +25,7 @@ from conversations.constants import (
     TOOL_RESULT_HISTORY_MAX_CHARS,
     SenderType,
 )
-from conversations.models import Conversation, Message, MessageToolCall
+from conversations.models import Conversation, Message, MessageToolCall, Snippet
 from core.services.provider_tool_requests import REQUESTED_TOOLS
 
 from .db_helpers import convert_file_to_base64_dict
@@ -69,18 +69,53 @@ def files_read_turn(names: List[str]) -> Dict[str, str]:
     }
 
 
+def passages_read_turn(sources: List[str]) -> Dict[str, str]:
+    """Note naming the sources of the passages that a past turn was given.
+
+    Without it the model finds a sourced answer with no trace of its passages, and
+    takes it back as made up.
+    """
+    return {
+        "role": "user",
+        "content": (
+            f"[Passages from {', '.join(sources)} were in the prompt for this turn. "
+            "Passages are dropped from history after their turn, so later turns see "
+            "only this note; the answer on this turn was grounded in those passages.]"
+        ),
+    }
+
+
+def _stages(reply: Optional[Message], kind: str) -> List[Dict[str, Any]]:
+    """The stages of one kind in a reply's context trace."""
+    trace = reply.context_trace if reply else None
+    return (
+        [stage for stage in trace["stages"] if stage["kind"] == kind] if trace else []
+    )
+
+
 def _files_read(reply: Optional[Message]) -> List[str]:
     """Names of the files a reply's context trace says were read in full."""
-    trace = reply.context_trace if reply else None
-    if not trace:
-        return []
     return [
         file["name"]
-        for stage in trace["stages"]
-        if stage["kind"] == "files"
+        for stage in _stages(reply, "files")
         for file in stage["files"]
         if not file.get("sandbox")
     ]
+
+
+def _passage_sources(reply: Optional[Message]) -> List[str]:
+    """The sources whose passages were put in a reply's prompt, each with its tags.
+
+    Passages that the model searched for itself stand in its tool calls instead.
+    """
+    if not any(stage.get("injectedBlocks") for stage in _stages(reply, "retrieval")):
+        return []
+    tags: Dict[str, List[str]] = {}
+    for snippet in reply.snippets.all():
+        source_tags = tags.setdefault(snippet.source_name, [])
+        if snippet.citation_tag:
+            source_tags.append(f"[S{snippet.citation_tag}]")
+    return [" ".join([name, *source_tags]) for name, source_tags in tags.items()]
 
 
 @database_sync_to_async
@@ -123,6 +158,19 @@ def get_conversation_history(
                 ),
             ),
             "web_search_sources",
+            Prefetch(
+                "snippets",
+                queryset=Snippet.active_objects.select_related("file", "library")
+                .only(
+                    "message",
+                    "source_ref",
+                    "citation_tag",
+                    "file__name",
+                    "library__name",
+                    "library__slug",
+                )
+                .order_by("citation_tag", "id"),
+            ),
         )
         .order_by("-created_at")
     )
@@ -183,6 +231,9 @@ def get_conversation_history(
             files_read = _files_read(replies.get(msg.id))
             if files_read:
                 result.append(files_read_turn(files_read))
+            passage_sources = _passage_sources(replies.get(msg.id))
+            if passage_sources:
+                result.append(passages_read_turn(passage_sources))
             content = (
                 parts
                 if any(part["type"] == "image_url" for part in parts)

@@ -124,11 +124,7 @@ def _persisted_snippets(message_obj: Any) -> List[Dict[str, Any]]:
     """
     return [
         {
-            "ref": (
-                snippet.file.name
-                if snippet.file
-                else snippet.source_ref or str(snippet.library or "")
-            ),
+            "ref": snippet.source_name,
             "score": snippet.similarity_score,
             "preview": " ".join((snippet.text or "").split())[:90],
         }
