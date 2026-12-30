@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from workflows.constants import BatchRunStatus, WorkflowKind, WorkflowRunStepStatus
 from workflows.models import BatchRun, WorkflowRun
-from workflows.services.run_liveness import live_run_ids
+from workflows.services.run_liveness import LIVE_RUNS
 from workflows.services.run_status import RunStatusManager, end_batch
 
 logger = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ def close_interrupted_runs(workflow_id: int | None = None) -> int:
         end_batch(batch)
 
     open_runs = list(runs)
-    live = live_run_ids(run.pk for run in open_runs)
+    live = LIVE_RUNS.running(run.pk for run in open_runs)
     interrupted = [run for run in open_runs if run.pk not in live]
     for run in interrupted:
         logger.warning("Workflow run %s lost its process", run.pk)

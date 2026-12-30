@@ -1,11 +1,13 @@
 """Platform assistant: threads, tenant isolation, budget, docs scope, turn wiring."""
 
 from asyncio import Event
+from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from assistant.constants import (
@@ -175,6 +177,11 @@ class ThreadTests(AssistantTestCase):
 
     def test_an_answer_cut_off_by_a_restart_does_not_stay_under_way(self):
         turn = ask(self.user, "Where are my files?", "/files")
+        shown = self.client.get(TODAY_URL).json()["messages"][-1]
+        self.assertEqual(shown["status"], AssistantMessageStatus.STREAMING)
+        AssistantMessage.objects.update(
+            created_at=timezone.now() - timedelta(minutes=1)
+        )
         shown = self.client.get(TODAY_URL).json()["messages"][-1]
         self.assertEqual(shown["status"], AssistantMessageStatus.FAILED)
         finish_turn(
@@ -385,7 +392,7 @@ class AssistantProposalTests(AssistantTestCase):
         self, enqueue
     ):
         files = [self.make_file(self.user, name) for name in ("a.pdf", "b.pdf")]
-        File.active_objects.filter(user=self.user).update(status=FileStatus.FAILED)
+        File.active_objects.filter(user=self.user).update(status=FileStatus.PROCESSED)
         action = {"type": "reprocess_files", "file_ids": [file.pk for file in files]}
         plan = self.propose([action])
         with self.captureOnCommitCallbacks(execute=True):
@@ -393,9 +400,10 @@ class AssistantProposalTests(AssistantTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             set(File.active_objects.values_list("status", flat=True)),
-            {FileStatus.FAILED},
+            {FileStatus.PROCESSED},
         )
-        self.assertTrue(Notification.objects.filter(user=self.user).exists())
+        news = Notification.objects.get(user=self.user)
+        self.assertEqual(news.title, "2 of 2 files aren't ready")
 
     def test_files_are_not_read_again_where_document_sources_are_off(self):
         file = self.make_file(self.user, "a.pdf")

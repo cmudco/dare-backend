@@ -1,14 +1,16 @@
 """A question comes in through the socket, and always gets an answer or a reason."""
 
 import asyncio
+from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
-from asgiref.sync import async_to_sync
+from asgiref.sync import async_to_sync, sync_to_async
+from django.utils import timezone
 
 from assistant.constants import AssistantMessageStatus
 from assistant.models import AssistantMessage
 from assistant.namespace import AssistantNamespace, sio
-from assistant.services.thread_service import new_chat
+from assistant.services.thread_service import new_chat, recent_messages
 from assistant.tests.test_assistant import AssistantTestCase
 from conversations.services.tool_loop_service import ToolLoopResult
 
@@ -43,6 +45,23 @@ class SocketQuestionTests(AssistantTestCase):
     def test_a_question_is_answered(self):
         self.assertEqual(self.ask(), ["assistant_turn_started", "assistant_message"])
         self.assertEqual(self.reply_status(), AssistantMessageStatus.COMPLETED)
+
+    def test_a_reply_still_being_written_is_not_cut_off_by_opening_its_chat(self):
+        shown = []
+
+        async def answer(*args, **kwargs):
+            # Longer ago than a new reply is given to have its first beat.
+            await AssistantMessage.objects.aupdate(
+                created_at=timezone.now() - timedelta(minutes=1)
+            )
+            await asyncio.sleep(0.2)
+            messages = await sync_to_async(recent_messages)(self.thread)
+            shown.append(messages[-1].status)
+            return ToolLoopResult(text="You have two.")
+
+        self.loop.run.side_effect = answer
+        self.ask()
+        self.assertEqual(shown, [AssistantMessageStatus.STREAMING])
 
     def test_a_failure_at_any_point_is_told(self):
         for name in ("begin", "complete"):

@@ -19,7 +19,7 @@ from workflows.handlers import (
 from workflows.models import WorkflowRun
 from workflows.services.execution_routing import should_execute, get_dep_results
 from workflows.services.workflow_graph import WorkflowGraph, load_graph, get_exec_waves
-from workflows.services.run_liveness import executing
+from workflows.services.run_liveness import LIVE_RUNS
 from workflows.services.workflow_run_repository import WorkflowRunRepository
 
 logger = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ class WorkflowExecutionService:
                 return ExecutionResult(success=False, error='No nodes found')
 
             status = None
-            async with executing(workflow_run.id):
+            async with LIVE_RUNS.executing(workflow_run.id):
                 result = await self._run_nodes(
                     workflow_run, graph, waves, send_callback,
                     batch_file_id=effective_batch_file_id,

@@ -19,7 +19,13 @@ from assistant.domain.page_context import resolve_page_context
 from assistant.domain.prompt import build_messages
 from assistant.models import AssistantMessage
 from assistant.services.account_tools import tools_for
-from assistant.services.thread_service import Turn, begin_turn, finish_turn, prompt_text
+from assistant.services.thread_service import (
+    LIVE_REPLIES,
+    Turn,
+    begin_turn,
+    finish_turn,
+    prompt_text,
+)
 from assistant.services.tool_loop_binding import AssistantToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
 from core.services.dtos import GenerationConfig, LLMQueryRequest, ToolLoopConfig
@@ -57,6 +63,12 @@ class AssistantTurnService:
 
         ``stopped`` ends the answer only, so the reply is always persisted.
         """
+        async with LIVE_REPLIES.executing(turn.reply.id):
+            return await self._complete(turn, user, path, emit, stopped)
+
+    async def _complete(
+        self, turn: Turn, user, path: str, emit: Callable, stopped: asyncio.Event
+    ) -> AssistantMessage:
         binding = AssistantToolLoopBinding(reply=turn.reply, user=user, emit=emit)
         answer = asyncio.create_task(self._answer(turn, user, path, binding))
         stop = asyncio.create_task(_cancel_once(stopped, answer))

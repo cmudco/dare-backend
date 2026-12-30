@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from django.conf import settings
@@ -32,11 +33,17 @@ from assistant.models import (
     AssistantThread,
 )
 from conversations.models import LLM
+from core.services.liveness import Liveness
 from files.constants import FileStatus
 from mcp.services.action_catalog import catalog
 from notifications.models import Notification
 from notifications.services import mark_read
 from projects.models import PersonalProject
+
+LIVE_SECONDS = 10
+LIVE_REPLIES = Liveness(
+    "assistant_reply", heartbeat_seconds=3, live_seconds=LIVE_SECONDS
+)
 
 
 class AssistantLimitReached(Exception):
@@ -126,13 +133,16 @@ def recent_threads(user) -> QuerySet:
 def recent_messages(thread: AssistantThread) -> List[AssistantMessage]:
     """The thread as a browser that has just opened it sees it.
 
-    An answer ends with the connection that asked for it, so one still streaming
-    was cut off, for example by a restart. Should another tab be receiving it,
-    finishing it there sets its real status.
+    An answer that nobody is writing any more was cut off, for example by a restart.
+    A new one has its first beat only after it is saved.
     """
-    AssistantMessage.active_objects.filter(
-        thread=thread, status=AssistantMessageStatus.STREAMING
-    ).update(status=AssistantMessageStatus.FAILED)
+    streaming = AssistantMessage.active_objects.filter(
+        thread=thread,
+        status=AssistantMessageStatus.STREAMING,
+        created_at__lt=timezone.now() - timedelta(seconds=LIVE_SECONDS),
+    )
+    being_written = LIVE_REPLIES.running(streaming.values_list("pk", flat=True))
+    streaming.exclude(pk__in=being_written).update(status=AssistantMessageStatus.FAILED)
     newest = (
         AssistantMessage.active_objects.filter(thread=thread)
         .select_related("notification")
