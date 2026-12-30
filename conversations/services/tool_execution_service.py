@@ -3,8 +3,8 @@ Tool Execution Service.
 
 Executes one round of model tool calls, whatever their origin:
 
-- DARE native tools — retrieval (``search_documents``), artifact tools
-  (charts/diagrams/docs), or plain registry executors.
+- DARE native tools — those declared as a ``Tool`` all run the same way; retrieval,
+  account, memory and result search still have a route of their own.
 - MCP tools — ``server__tool``-named calls dispatched through the user's
   connected MCP servers.
 
@@ -15,8 +15,10 @@ round) plus the ``DareToolExecution`` audit row for DARE tools, and returns type
 in its ``role:"tool"`` turn. Failures never raise — they come back as
 error results so the model can see and react to them.
 
-Before a call runs, the host's policy reviews it: it may let the call through,
-wait for the user's approval, or refuse it.
+Only a readable call to a tool that the turn offered can run: a model may also call one
+that it knows from the history, and a reply may reach its token limit inside a call. Before
+such a call runs, the host's policy reviews it: it may let the call through, wait for the
+user's approval, or refuse it.
 """
 
 from __future__ import annotations
@@ -26,13 +28,14 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import AbstractSet, Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from asgiref.sync import sync_to_async
 from channels.db import database_sync_to_async
 
-from assistant.constants import ACCOUNT_TOOLS, SEARCH_PLATFORM_DOCS
-from assistant.services.account_tools import execute_account_tool
+from artifacts.constants import SAVED
+from assistant.constants import SEARCH_PLATFORM_DOCS
+from assistant.services.account_tools import ACCOUNT_TOOLS, execute_account_tool
 from conversations.constants import (
     MAX_TOOL_ERROR_CHARS,
     SEARCH_TOOL_RESULTS,
@@ -40,16 +43,15 @@ from conversations.constants import (
     ToolCallStatus,
 )
 from conversations.models import Conversation, Message
-from conversations.services.artifact_tool_executor import \
-    artifact_tool_executor
 from conversations.services.tool_result_search import search_tool_results
+from conversations.socket_server import is_watched
 from core.services.dtos import ToolCallRequest, ToolCallResult
 from core.services.provider_tool_requests import (
     NOTHING_TO_ASK_NOTE,
     REQUESTED_TOOLS,
     HeldTool,
 )
-from core.services.tool_loop.binding import AccountHost, ArtifactHost, ToolLoopStore
+from core.services.tool_loop.binding import ArtifactHost, ToolLoopStore
 from core.services.tool_loop.events import ToolEventEmitter
 from core.services.tool_loop.policy import (
     EDITED_CALL_NOTE,
@@ -59,6 +61,7 @@ from core.services.tool_loop.policy import (
     ToolLoopPolicy,
     ToolRefusal,
 )
+from core.services.tool_loop.tool import Tool, ToolError, ToolTurn
 from dare_tools.constants import ExecutionStatus
 from dare_tools.models import DareTool, DareToolExecution
 from dare_tools.services.registry import DareToolRegistry
@@ -76,19 +79,6 @@ logger = logging.getLogger(__name__)
 
 DARE_SERVER_SLUG = "dare"
 
-# DARE tools that create visual artifacts — routed to ArtifactToolExecutor.
-ARTIFACT_TOOLS = frozenset(
-    {
-        "create_chart",
-        "create_diagram",
-        "create_docx",
-        "create_pptx",
-        "update_artifact",
-        "update_artifact_inline",
-        "create_react_component",
-    }
-)
-
 # DARE tools that retrieve document context — routed to RetrievalToolExecutor.
 # The platform assistant's docs search is the same retrieval over its own scope.
 RETRIEVAL_TOOLS = frozenset({"search_documents", SEARCH_PLATFORM_DOCS})
@@ -101,10 +91,9 @@ MEMORY_TOOLS = frozenset({"search_sessions"})
 class ToolExecutionContext:
     """Everything a round of tool execution needs from the host turn.
 
-    ``message``/``conversation`` are chat-only. Artifact tools and the MCP
-    PDF bridge persist against ``artifact_host`` — chat messages and
-    workflow steps both provide one; a host that can't create artifacts
-    gets a clean error result instead of a raise.
+    ``message``/``conversation`` are chat-only. What declared tools and the MCP
+    PDF bridge make belongs to ``artifact_host``: a chat message or a workflow
+    step. ``position`` is the length of the text that the reply shows before this round.
     """
 
     message: Optional[Message]
@@ -114,12 +103,24 @@ class ToolExecutionContext:
     emitter: ToolEventEmitter
     store: ToolLoopStore
     policy: ToolLoopPolicy
+    offered_tools: AbstractSet[str]
     retrieval_scope: Optional[RetrievalScope] = None
     artifact_host: Optional[ArtifactHost] = None
-    account_host: Optional[AccountHost] = None
+    position: int = 0
     after_hosted_tool: bool = False
     earlier_calls: Tuple[str, ...] = ()
     held_tools: Mapping[str, HeldTool] = field(default_factory=dict)
+
+
+def refusal_of(
+    call: ToolCallRequest, offered_tools: AbstractSet[str]
+) -> Optional[ToolRefusal]:
+    """Why a call cannot run, whatever the host's policy would say."""
+    if call.name not in offered_tools:
+        return ToolRefusal.NOT_OFFERED
+    if call.parsed_arguments is None:
+        return ToolRefusal.CUT_OFF if call.cut_off else ToolRefusal.UNREADABLE
+    return None
 
 
 def _search_sessions(ctx: ToolExecutionContext, arguments: Dict) -> Dict:
@@ -131,22 +132,6 @@ def _search_sessions(ctx: ToolExecutionContext, arguments: Dict) -> Dict:
         until=arguments.get("until"),
         source_project_id=memory_scope_project_id(project_id),
     )
-
-
-async def _uninterrupted(work: Awaitable[ToolCallResult]) -> ToolCallResult:
-    """Let work that has started finish before a Stop takes effect: a change to
-    the user's account commits regardless, and unrecorded it could not be undone."""
-    task = asyncio.ensure_future(work)
-    stopped = None
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError as error:
-            # Stop may be pressed again, or the socket may close, meanwhile.
-            stopped = error
-    if stopped:
-        raise stopped
-    return task.result()
 
 
 class ToolExecutionService:
@@ -169,7 +154,9 @@ class ToolExecutionService:
             One ToolCallResult per call — errors included, never raises.
         """
         proposed = [self._propose(call, ctx, round_index) for call in tool_calls]
-        await ctx.policy.ask(proposed, ctx.emitter)
+        await ctx.policy.ask(
+            [call for call in proposed if not call.refusal], ctx.emitter
+        )
         return [await self._execute_one(call, ctx) for call in proposed]
 
     def _propose(
@@ -183,7 +170,8 @@ class ToolExecutionService:
             origin=origin,
             server_slug=server_slug,
             bare_name=bare_tool_name,
-            arguments=self._parse_arguments(call.arguments),
+            arguments=call.parsed_arguments,
+            refusal=refusal_of(call, ctx.offered_tools),
             round_index=round_index,
             after_hosted_tool=ctx.after_hosted_tool,
             earlier_calls=ctx.earlier_calls,
@@ -193,11 +181,9 @@ class ToolExecutionService:
     async def _execute_one(
         self, call: ProposedCall, ctx: ToolExecutionContext
     ) -> ToolCallResult:
-        reviewed = await ctx.policy.review(call)
+        reviewed = call.refusal or await ctx.policy.review(call)
         if isinstance(reviewed, ToolRefusal):
             return await self._refuse(call, reviewed, ctx)
-        if call.name in ACCOUNT_TOOLS:
-            return await _uninterrupted(self._run(reviewed, ctx))
         return await self._run(reviewed, ctx)
 
     async def _run(
@@ -206,9 +192,10 @@ class ToolExecutionService:
         """Run a call the policy let through, then save and announce its result."""
         origin, server_slug = call.origin, call.server_slug
         arguments, round_index = call.arguments, call.round_index
+        recorded = DareToolRegistry.recorded(call.name, arguments)
 
         await ctx.emitter.tool_call_executing(
-            call.id, call.name, server_slug, origin, round_index, arguments
+            call.id, call.name, server_slug, origin, round_index, recorded
         )
 
         start_time = time.time()
@@ -217,14 +204,10 @@ class ToolExecutionService:
                 raw_result, content, is_error = await self._execute_dare(
                     call.name, arguments, ctx
                 )
-            elif origin == ToolCallOrigin.MCP:
+            else:
                 raw_result, content, is_error = await self._execute_mcp(
                     server_slug, call.bare_name, arguments, ctx
                 )
-            else:
-                raw_result = {"success": False, "error": f"Unknown tool: {call.name}"}
-                content = f"Error: unknown tool '{call.name}'"
-                is_error = True
         except asyncio.CancelledError:
             await self._record_unfinished(
                 call, ctx, ToolCallStatus.FAILED, str(STOPPED_WHILE_RUNNING)
@@ -272,6 +255,7 @@ class ToolExecutionService:
             await self._save_dare_execution(
                 ctx,
                 call,
+                recorded,
                 raw_result,
                 is_error,
                 error_message,
@@ -282,7 +266,7 @@ class ToolExecutionService:
             call=call,
             server_slug=server_slug,
             origin=origin,
-            arguments=arguments,
+            arguments=recorded,
             raw_result=raw_result,
             model_text=content,
             status=status,
@@ -310,6 +294,7 @@ class ToolExecutionService:
             content=content,
             is_error=is_error,
             raw_result=raw_result,
+            made=not is_error and SAVED in raw_result,
         )
 
     async def _refuse(
@@ -344,7 +329,7 @@ class ToolExecutionService:
             call=call,
             server_slug=call.server_slug,
             origin=call.origin,
-            arguments=call.arguments,
+            arguments=DareToolRegistry.recorded(call.name, call.arguments),
             raw_result={},
             model_text="",
             status=status,
@@ -390,10 +375,8 @@ class ToolExecutionService:
                 scope=ctx.retrieval_scope,
             )
         elif tool_name in ACCOUNT_TOOLS:
-            if ctx.account_host is None:
-                return self._unavailable_in_context(tool_name)
             raw_result = await sync_to_async(execute_account_tool)(
-                tool_name, arguments, ctx.user, ctx.account_host.mode
+                tool_name, arguments, ctx.user
             )
         elif tool_name in MEMORY_TOOLS:
             raw_result = await sync_to_async(_search_sessions)(ctx, arguments)
@@ -403,23 +386,31 @@ class ToolExecutionService:
             raw_result = await sync_to_async(search_tool_results)(
                 ctx.message, arguments
             )
-        elif tool_name in ARTIFACT_TOOLS:
-            if ctx.artifact_host is None or not ctx.artifact_host.can_create:
-                return self._unavailable_in_context(tool_name)
-            raw_result = await artifact_tool_executor.execute(
-                tool_name=tool_name,
-                arguments=arguments,
-                host=ctx.artifact_host,
-                send_callback=ctx.send_callback,
-            )
         else:
-            raw_result = await sync_to_async(DareToolRegistry.execute_tool)(
-                tool_name, arguments
-            )
+            tool = DareToolRegistry.TOOLS[tool_name]
+            return await self._call_declared(tool, arguments, ctx)
 
         is_error = not raw_result.get("success", False)
         content = format_dare_result_for_llm(tool_name, raw_result)
         return raw_result, content, is_error
+
+    @staticmethod
+    async def _call_declared(
+        tool: Tool, arguments: Dict, ctx: ToolExecutionContext
+    ) -> Tuple[Dict, str, bool]:
+        chat = ctx.artifact_host.conversation
+        turn = ToolTurn(
+            host=ctx.artifact_host,
+            send=ctx.send_callback,
+            position=ctx.position,
+            is_watched=chat is not None and is_watched(chat.conversation_id),
+        )
+        try:
+            answer = await tool.call(arguments, turn)
+        except ToolError as error:
+            failed = {"success": False, "error": str(error), **turn.kept}
+            return failed, f"Error: {error}", True
+        return {"success": True, **turn.kept}, answer, False
 
     async def _execute_mcp(
         self,
@@ -445,7 +436,7 @@ class ToolExecutionService:
 
         # The PDF artifact bridge renders into the host's artifact panel —
         # without an artifact host the raw MCP text is the result.
-        if ctx.artifact_host is None or not ctx.artifact_host.can_create:
+        if ctx.artifact_host is None:
             return raw_dict, self._extract_mcp_result_text(raw_result), False
 
         bridge_result = await maybe_create_pdf_artifact(
@@ -488,12 +479,9 @@ class ToolExecutionService:
         return {"success": False, "error": error}, f"Error: {error}", True
 
     @staticmethod
-    def _sanitize_bridged_document_result(result: Any, bridged: Dict) -> Any:
+    def _sanitize_bridged_document_result(result: Dict, bridged: Dict) -> Dict:
         """Replace an internal PDF URL with the resulting DARE artifact."""
-        if not isinstance(result, dict):
-            return result
-
-        sanitized = dict(result)
+        sanitized = {**result, SAVED: bridged["artifact_id"]}
         sanitized["content"] = [
             {
                 "type": "text",
@@ -524,14 +512,6 @@ class ToolExecutionService:
             return str(result)
         return str(result)
 
-    @staticmethod
-    def _parse_arguments(arguments: str) -> Dict:
-        try:
-            parsed = json.loads(arguments or "{}")
-            return parsed if isinstance(parsed, dict) else {}
-        except (TypeError, ValueError):
-            return {}
-
     # ========== Persistence ==========
 
     @database_sync_to_async
@@ -539,6 +519,7 @@ class ToolExecutionService:
         self,
         ctx: ToolExecutionContext,
         call: ProposedCall,
+        recorded: Dict,
         raw_result: Dict,
         is_error: bool,
         error_message: str,
@@ -558,7 +539,7 @@ class ToolExecutionService:
                 message=ctx.message,
                 conversation=ctx.conversation,
                 tool_call_id=call.id,
-                arguments=call.arguments,
+                arguments=recorded,
                 status=(
                     ExecutionStatus.FAILED if is_error else ExecutionStatus.COMPLETED
                 ),

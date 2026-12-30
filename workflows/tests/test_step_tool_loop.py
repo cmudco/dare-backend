@@ -157,6 +157,7 @@ class WorkflowMcpExecutionTests(SimpleTestCase):
             emitter=None,
             store=binding.store,
             policy=binding.policy,
+            offered_tools=frozenset({"github__get_issue"}),
         )
 
         mcp_result = {"content": [{"type": "text", "text": "Issue #12 summary"}]}

@@ -7,6 +7,7 @@ from django.db import transaction
 from agents.models import Agent
 from conversations.models import Conversation
 from core.services.model_ref import model_ref
+from notifications.services import announce, settle
 
 # Settings an agent carries; copied whole when it is versioned or cloned.
 SETTING_FIELDS = (
@@ -28,13 +29,14 @@ SETTING_FIELDS = (
     "artifacts_enabled",
     "memory_enabled",
 )
-RELATION_FIELDS = (
-    "content_files",
-    "embedding_files",
-    "libraries",
-    "mcp_servers",
-    "dare_tools",
-)
+RELATION_FIELDS = ("content_files", "embedding_files", "libraries", "mcp_servers")
+
+
+def model_missing(agent: Agent) -> str:
+    """The name of the news that an agent, in whichever version, needs another model."""
+    while agent.parent_id:
+        agent = agent.parent
+    return f"agent:{agent.pk}:model"
 
 
 def agent_model_ref(agent: Agent) -> Optional[str]:
@@ -43,13 +45,16 @@ def agent_model_ref(agent: Agent) -> Optional[str]:
 
 def save_new_version(agent: Agent, changes: Dict[str, Any]) -> Agent:
     """Save `changes` as the next version of `agent`, which stays as history."""
-    return _copy(
+    saved = _copy(
         agent,
         changes,
         name=changes.get("name", agent.name),
         version=agent.version + 1,
         parent=agent,
     )
+    if agent_model_ref(saved) != agent_model_ref(agent):
+        announce(settle, agent.user_id, model_missing(agent))
+    return saved
 
 
 def clone_agent(agent: Agent) -> Agent:
@@ -123,7 +128,6 @@ def apply_agent(conversation: Conversation, agent: Optional[Agent]) -> None:
         conversation.selected_graph_ids = []
         conversation.save()
         conversation.selected_mcp_servers.set(agent.mcp_servers.all())
-        conversation.selected_dare_tools.set(agent.dare_tools.all())
 
 
 def _live_ids(files) -> list:

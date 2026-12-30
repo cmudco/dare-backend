@@ -36,10 +36,11 @@ billing, and research mode.
 ## Explanation: understand why
 
 - [Architecture](explanation/architecture.md): the platform and the backend's main parts.
-- [Data flows](explanation/data-flows.md): chat, upload, workflow, auth and artifact sequences.
+- [Data flows](explanation/data-flows.md): chat, upload, workflow and auth sequences.
 - [Document ingestion](explanation/document-ingestion.md): how an upload becomes a verified
   search index.
 - [Tool loop](explanation/tool-loop.md): multi-round tool calling across providers.
+- [Ask DARE](explanation/ask-dare.md): how it answers, what it may do, and what makes it speak up.
 - [Advanced RAG](explanation/advanced-rag.md): the retrieval pipeline and its measurements.
 - [Shared libraries](explanation/shared-libraries.md): importing an external vector corpus.
 - [Quillmark integration](explanation/quillmark.md): how document generation plugs into chat.

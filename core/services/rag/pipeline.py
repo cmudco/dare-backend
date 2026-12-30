@@ -6,7 +6,7 @@ Composes the stage classes into one flow:
     -> grounding -> token-budgeted, [S#]-cited assembly
 
 This is the single entry point callers use; it is deliberately thin — all heavy
-lifting lives in the stage classes (rules.md §2/§8). Advanced mode always runs
+lifting lives in the stage classes (rules.md). Advanced mode always runs
 query analysis, reranking, grounding, and trace capture; failures degrade safely.
 """
 

@@ -7,6 +7,9 @@ with Redis manager for horizontal scaling support.
 The server is ASGI-compatible and wraps the existing Django app.
 """
 
+from functools import lru_cache
+from typing import Any, Dict
+
 import socketio
 from django.conf import settings
 
@@ -37,6 +40,25 @@ sio = socketio.AsyncServer(
     ping_timeout=20,        # Disconnect after 20 seconds without pong
     max_http_buffer_size=10 * 1024 * 1024,  # 10MB max message size
 )
+
+
+@lru_cache(maxsize=1)
+def _publisher() -> socketio.RedisManager:
+    """One write-only manager per process, made on first use."""
+    return socketio.RedisManager(redis_url, write_only=True)
+
+
+def publish(
+    event: str, data: Dict[str, Any], *, room: str, namespace: str = "/chat"
+) -> None:
+    """Emit from a worker or other synchronous code; Redis carries it to the server."""
+    _publisher().emit(event, data, room=room, namespace=namespace)
+
+
+def is_watched(conversation_id: str) -> bool:
+    """Whether a browser has the chat open, as far as this server process knows."""
+    room = f"conversation_{conversation_id}"
+    return any(True for _ in sio.manager.get_participants("/chat", room))
 
 
 def register_namespaces():

@@ -60,6 +60,8 @@ class ModelFamily:
     supports_temperature: bool = True
     supports_effort: bool = False
     supports_adaptive_thinking: bool = False
+    # Declared where it is less than a chat that makes things asks for.
+    max_output_tokens: Optional[int] = None
 
 
 FAMILIES: Tuple[ModelFamily, ...] = (
@@ -93,6 +95,34 @@ FAMILIES: Tuple[ModelFamily, ...] = (
         is_reasoning=True,
         supports_temperature=False,
     ),
+    ModelFamily(
+        key="gpt-before-4o",
+        patterns=(
+            re.compile(r"(?:^|-)gpt-(?:3\.?5(?:-|$)|4(?:-turbo|-32k|-\d{4}|$))"),
+        ),
+        max_output_tokens=4096,
+    ),
+    ModelFamily(
+        key="claude-3",
+        patterns=(re.compile(r"(?:^|-)claude-3-(?:5-)?(?:opus|sonnet|haiku)(?:-|$)"),),
+        max_output_tokens=4096,
+    ),
+    ModelFamily(
+        key="nova-1",
+        patterns=(re.compile(r"(?:^|-)nova-(?:micro|lite|pro|premier)(?:-|$)"),),
+        max_output_tokens=10_000,
+    ),
+    # The next two only in Bedrock's own spelling: other hosts allow more.
+    ModelFamily(
+        key="bedrock-llama-3",
+        patterns=(re.compile(r"(?:^|-)llama3-(?:2-(?:11|90)b|3-70b)-"),),
+        max_output_tokens=4096,
+    ),
+    ModelFamily(
+        key="bedrock-qwen-3",
+        patterns=(re.compile(r"^qwen-qwen3-(?:32b|235b|next|vl)(?:-|$)"),),
+        max_output_tokens=8000,
+    ),
 )
 
 
@@ -111,6 +141,18 @@ _VISION_PATTERNS: Tuple[re.Pattern, ...] = (
 _NON_VISION = re.compile(
     r"(?:^|-)(?:o1-mini|o3-mini|embedding|tts|whisper|transcribe|dall-e|image|audio"
     r"|realtime|moderation|rerank|codex|search)(?:-|$)"
+)
+
+
+# Gateway models that refuse a streamed request with tools, by the address as it comes:
+# the limit is mostly the host's, and the reduced name no longer tells the host. The
+# first three are Bedrock's own spelling ("deepseek.r1", "llama4", "-instruct-v0:2").
+# Its Llama 3.1 and 4 do call tools, but not while they stream.
+_WITHOUT_TOOLS: Tuple[re.Pattern, ...] = (
+    re.compile(r"deepseek\.r1"),
+    re.compile(r"(?:^|[-/.])llama(?:-?2|3-(?:8|70)b|3-1|3-2-[13]b|4-\w+-17b)-"),
+    re.compile(r"(?:mistral-7b|mixtral-8x7b)-instruct-v0:"),
+    re.compile(r"(?:^|[-/])sonar(?:-|$)"),
 )
 
 
@@ -154,6 +196,13 @@ def supports_vision(raw_identifier: str) -> bool:
     if not canonical or _NON_VISION.search(canonical):
         return False
     return any(pattern.search(canonical) for pattern in _VISION_PATTERNS)
+
+
+def supports_tools(raw_identifier: str) -> bool:
+    """Whether a gateway model can call tools. An unknown one is trusted to: nobody
+    could correct a wrong no, since these models have no row in the admin."""
+    address = raw_identifier.lower()
+    return not any(pattern.search(address) for pattern in _WITHOUT_TOOLS)
 
 
 def _reduce(raw_identifier: str) -> str:

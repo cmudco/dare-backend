@@ -51,6 +51,8 @@ Send a chat message. Triggers LLM streaming response.
 |---|---|---|---|
 | `conversationId` | `string` | Yes | Conversation UUID |
 | `message` | `string` | Yes | User message text |
+| `artifacts_enabled` | `boolean` | No | The chat's switch: the model may make visuals, pages, slides and documents |
+| `skill` | `string` | No | The skill the user picked for this message, a `name` from `GET /api/skills/`. An unknown name refuses the turn |
 | *(additional fields)* | `any` | No | Model config, file IDs, etc. |
 
 **Callback response:** `{ success: boolean, error?: string }`
@@ -70,7 +72,7 @@ Send an audio recording for transcription + LLM response.
 
 #### `edit_message`
 
-Replace the text of the latest user message and answer it again in place of the earlier reply (or with a new reply if that one was deleted). The edit is saved only when the turn may run; otherwise an `error` event says why and nothing changes. An older message is refused with `invalid_edit`.
+Replace the text of the latest user message and answer it again in place of the earlier reply (or with a new reply if that one was deleted). The edit is saved only when the turn may run; otherwise an `error` event says why and nothing changes. An older message is refused with `invalid_edit`. The question keeps the skill it was sent with; a `skill` in the payload is ignored.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -93,6 +95,23 @@ Regenerate an AI response for a specific message.
 
 **Callback response:** `{ success: boolean, error?: string }`
 
+The reply uses the skill saved with the question that is answered again, here and in `edit_message`,
+and does without one that no longer exists. A `skill` in the payload is ignored.
+
+#### `artifact_report`
+
+Say whether a new version of an artifact ran in the browser. The tool that made it waits up to
+`REPORT_TIMEOUT_SECONDS` for the first report, and the model reads the error, so it can repair its
+own work. Only the chat's owner can report, and only on an artifact of that chat.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `conversationId` | `string` | Yes | Conversation UUID |
+| `artifactId` | `number` | Yes | `id` of the version from `artifact_saved` |
+| `error` | `string \| null` | Yes | What went wrong, or `null` when it ran |
+
+**Callback response:** `{ success: true }` or `{ error: string }`
+
 #### `respond_tool_approval`
 
 Answer the tool calls that are waiting for the user (see [interaction modes](../explanation/tool-loop.md#3-interaction-modes)). Only the conversation's owner can answer, from any connected tab.
@@ -114,12 +133,41 @@ All server-to-client events in the `/chat` namespace are sent as a single `messa
 
 #### `message` (type: `conversation_history`)
 
-Sent immediately after `subscribe_conversation`. Contains full message history.
+Sent immediately after `subscribe_conversation`. Contains full message history. A chat's
+artifacts come from `GET /api/conversations/<id>/artifacts/`, which also serves shared chats.
 
 ```typescript
 {
   type: 'conversation_history',
   conversationHistory: Message[]
+}
+```
+
+#### `message` (type: `artifact_saved`)
+
+A model or an MCP tool saved a version, the first of something or the next one: `type` and the
+fields of `Artifact`. In a workflow run it comes as a `workflow_event` with `workflowRunId`,
+`nodeId` and `runStepId` too.
+
+An `Artifact` is one version of something made in a chat or a workflow run. REST answers,
+workflow results and this event carry it in this shape (`ArtifactSerializer`):
+
+```typescript
+{
+  id: number,                 // this version
+  groupId: number,            // the thing all versions belong to
+  kind: string,               // see ArtifactKind in artifacts/constants.py
+  title: string,
+  version: number,
+  createdAt: string,          // ISO 8601
+  content: string | null,     // the source; null for a PDF and for older versions in a chat: the
+                              // REST detail view has it (for a workflow's PDF, the download)
+  language: string | null,    // set for a code block that was opened as an artifact
+  messageId: number | null,   // the reply it was made in
+  isDraft: boolean,           // made by an answer of that reply that was written anew since
+  position: number | null,    // how many characters of that reply came before it, counted as
+                              // [...text].length does in JavaScript
+  conversationId: string | null  // null in a workflow run
 }
 ```
 
@@ -132,9 +180,9 @@ A complete message (user or assistant). Sent when a message is fully processed.
   type: 'message',
   id: number,
   message: string,
+  skill: string | null,      // the skill the user picked for it
   senderType: string,        // 'human' | 'ai'
   senderName: string,
-  artifactId?: string,
   streaming: boolean,
   regenerate: boolean,
   createdAt: string,          // ISO 8601
@@ -172,60 +220,6 @@ Streaming chunks during AI response generation.
   isComplete: boolean,
   senderName: string,
   senderType: string
-}
-```
-
-#### `message` (type: `artifact_init`)
-
-Artifact generation has started.
-
-```typescript
-{
-  type: 'artifact_init',
-  artifactId: string,
-  title: string,
-  outline: string,
-  estimatedSections: number
-}
-```
-
-#### `message` (type: `artifact_stream`)
-
-Streaming artifact content.
-
-```typescript
-{
-  type: 'artifact_stream',
-  artifactId: string,
-  chunk: string,
-  section: number,
-  progress: number           // 0.0 to 1.0
-}
-```
-
-#### `message` (type: `artifact_pause`)
-
-Artifact generation paused (user-initiated or section boundary).
-
-```typescript
-{
-  type: 'artifact_pause',
-  artifactId: string,
-  currentSection: number,
-  sectionsRemaining: number
-}
-```
-
-#### `message` (type: `artifact_complete`)
-
-Artifact generation finished.
-
-```typescript
-{
-  type: 'artifact_complete',
-  artifactId: string,
-  totalWords: number,
-  estimatedSections: number
 }
 ```
 
@@ -319,6 +313,24 @@ Assessment mode adds two codes. `assessment_locked`: the chat is not part of
 the assessment running for this user. `assessment_ended`: the chat belongs to
 an assessment that is not running, so it takes no more turns. Both refuse
 `send_message` and `regenerate_response` before anything is saved.
+
+#### `notification`
+
+Something happened to the user's own work: files settled, a graph or workflow run ended, a reply failed, a service signed them out, the wallet ran low, feedback was answered. Every tab a signed-in user has open receives it, without subscribing.
+
+The payload is one item of `GET /api/notifications/`. The same `id` arriving again is later news about the same thing and replaces it, for example a batch moving from `progress: 40` to finished.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `number` | Notification ID |
+| `title`, `message` | `string` | What to show |
+| `category` | `string` | `success`, `info`, `warning`, `destructive` or `default` |
+| `actionUrl` | `string \| null` | A page of the app, such as `/files`, or a full URL |
+| `actionLabel` | `string` | The step only the user can take there; empty when nothing is asked of them |
+| `progress` | `number \| null` | Percent done while a job is running, otherwise `null` |
+| `effectiveStatus` | `string` | `unread`, or `read` while a job is running |
+
+What sends one, and what ends it, is in [Ask DARE](../explanation/ask-dare.md#when-something-happens).
 
 ## /workflow namespace
 

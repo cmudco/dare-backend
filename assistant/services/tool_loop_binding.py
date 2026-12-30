@@ -9,7 +9,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from assistant.models import AssistantMessage
 from core.services.llm_helpers.retrieval_targets import TransientRetrievalTarget
-from core.services.tool_loop.binding import AccountHost, ArtifactHost
 from core.services.tool_loop.policy import RunFreely
 
 
@@ -31,7 +30,7 @@ class AssistantToolLoopStore:
         call: Any,
         server_slug: str,
         origin: str,
-        arguments: Dict[str, Any],
+        arguments: Optional[Dict[str, Any]],
         raw_result: Dict[str, Any],
         model_text: str,
         status: str,
@@ -76,18 +75,15 @@ class PlatformPaidGate:
 
 
 class AssistantToolLoopBinding:
-    def __init__(
-        self, *, reply: AssistantMessage, user, emit: Callable, mode: str
-    ) -> None:
+    def __init__(self, *, reply: AssistantMessage, user, emit: Callable) -> None:
         self.store = AssistantToolLoopStore(reply)
         self.sink = AssistantStreamSink(reply, emit)
         self.gate = PlatformPaidGate()
-        # Every tool here reads; the one that plans changes follows ``mode``.
+        # Every tool here reads or makes a card that waits for the user.
         self.policy = RunFreely()
-        self.account_host = AccountHost(mode=mode)
         self.correlation = {"message_id": reply.id}
         self.send_callback = emit
         self.user = user
         self.message = None
         self.conversation = None
-        self.artifact_host = ArtifactHost()
+        self.artifact_host = None

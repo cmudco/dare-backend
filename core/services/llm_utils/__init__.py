@@ -63,9 +63,6 @@ from .web_search_extractors import (
     GeminiWebSearchExtractor,
 )
 
-# Artifact tools
-from .artifact_tools import ArtifactTools
-
 # Schema transformer
 from .schema_transformer import SchemaTransformer
 
@@ -106,8 +103,6 @@ __all__ = [
     "OpenAIWebSearchExtractor",
     "ClaudeWebSearchExtractor",
     "GeminiWebSearchExtractor",
-    # Artifact tools
-    "ArtifactTools",
     # Schema transformer
     "SchemaTransformer",
 ]

@@ -62,6 +62,7 @@ class ConversationService:
         tag_ids: list = None,
         embedding_ids: list = None,
         descriptor: Optional[LLMDescriptor] = None,
+        skill: Optional[str] = None,
     ) -> Message:
         """Create a new message with file attachments and tags."""
         message = await database_sync_to_async(
@@ -70,6 +71,7 @@ class ConversationService:
                 sender_type=sender_type,
                 message=message_content,
                 sender=sender,
+                skill=skill,
                 cost=Decimal("0.000000") if sender_type == SenderType.PLAYER else None,
                 **(descriptor.message_fields if descriptor else {}),
             )

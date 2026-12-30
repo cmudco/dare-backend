@@ -6,20 +6,17 @@ by email or with all users in the same access code group.
 Centralizes all sharing business logic.
 """
 import logging
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 from django.contrib.contenttypes.models import ContentType
 from django.db import IntegrityError, transaction
 from django.db.models import Q, QuerySet
 
 from conversations.services.source_groups import share_group_files
-from notifications.constants import (
-    NotificationAction,
-    NotificationCategory,
-    NotificationDeliveryType,
-)
-from notifications.models import Notification
+from notifications.constants import NotificationCategory
+from notifications.services import announce, notify_all
 from sharing.constants import (
+    SHARED_ITEMS_PATHS,
     SHAREABLE_MODELS,
     SharingErrorCode,
     SharingErrorMessage,
@@ -212,13 +209,8 @@ class SharingService:
                     )
                 successes.append(ShareSuccess(id=shared_item.id, email=email))
 
-                # Create in-app notification for the recipient
-                SharingService._create_notification(
-                    recipient=recipient,
-                    shared_by=shared_by,
-                    entity_type=entity_type,
-                    entity_title=entity_title,
-                    message=message,
+                SharingService._tell(
+                    [recipient.pk], shared_by, entity_type, entity_title, message
                 )
             except IntegrityError:
                 logger.exception(
@@ -283,6 +275,11 @@ class SharingService:
             )
 
         with transaction.atomic():
+            is_new = not SharedItem.active_objects.filter(
+                content_type=content_type,
+                object_id=object_id,
+                shared_with_group=shared_by.access_code_group,
+            ).exists()
             shared_item, _ = SharedItem.objects.update_or_create(
                 content_type=content_type,
                 object_id=object_id,
@@ -298,6 +295,17 @@ class SharingService:
             if entity_type == "conversation":
                 share_group_files(entity)
 
+        if is_new:
+            group = User.objects.filter(
+                access_code_group=shared_by.access_code_group, is_active=True
+            )
+            SharingService._tell(
+                list(group.exclude(pk=shared_by.pk).values_list("pk", flat=True)),
+                shared_by,
+                entity_type,
+                SharingService._get_entity_title(entity),
+                message,
+            )
         return shared_item
 
     @staticmethod
@@ -441,8 +449,10 @@ class SharingService:
             object_id: Primary key of the entity.
 
         Returns:
-            True if the item is shared with the user.
+            True if the item is shared with the user, which takes an account.
         """
+        if not user.is_authenticated:
+            return False
         try:
             content_type = SharingService._get_content_type(entity_type)
         except SharingValidationError:
@@ -459,32 +469,20 @@ class SharingService:
         ).exists()
 
     @staticmethod
-    def _create_notification(
-        recipient: User,
+    def _tell(
+        recipient_ids: Iterable[int],
         shared_by: User,
         entity_type: str,
         entity_title: str,
-        message: str = "",
+        message: str,
     ) -> None:
-        """Create an in-app notification for the share recipient."""
+        """Tell people that something was shared with them."""
         entity_label = entity_type.replace("_", " ").title()
-        notification_message = (
-            message
-            if message
-            else f'"{entity_title}" has been shared with you.'
+        announce(
+            notify_all,
+            recipient_ids,
+            title=f"{shared_by.email} shared a {entity_label} with you",
+            message=message or f'"{entity_title}" has been shared with you.',
+            category=NotificationCategory.INFO,
+            path=SHARED_ITEMS_PATHS[entity_type],
         )
-
-        try:
-            Notification.objects.create(
-                user=recipient,
-                title=f"{shared_by.email} shared a {entity_label} with you",
-                message=notification_message,
-                category=NotificationCategory.INFO,
-                delivery_type=NotificationDeliveryType.PANEL,
-                action_type=NotificationAction.NAVIGATE,
-            )
-        except Exception:
-            logger.exception(
-                "Failed to create notification for share with %s",
-                recipient.email,
-            )

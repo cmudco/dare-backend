@@ -11,10 +11,15 @@ from urllib.parse import urlsplit
 import httpx
 from asgiref.sync import sync_to_async
 
-from conversations.constants import ArtifactType
-from conversations.models import Artifact, Message
-from conversations.services.artifact_service import (create_artifact,
-                                                     create_artifact_version)
+from artifacts.constants import ArtifactKind
+from artifacts.domain.file_names import pdf_file_name
+from artifacts.models import Artifact
+from artifacts.services.artifact_service import (
+    create_artifact,
+    create_artifact_version,
+    standing_versions,
+)
+from artifacts.services.events import send_artifact
 from core.helpers.public_http import AsyncPublicHTTPTransport
 from core.services.tool_loop.binding import ArtifactHost
 from mcp.models import MCPServer
@@ -162,12 +167,13 @@ def _find_existing_artifact(
     quill: str,
     title: str,
 ) -> Optional[Artifact]:
-    """Find an earlier, unambiguous document on the same host to version."""
+    """Find an earlier, unambiguous document on the same host to version. What this
+    answer itself rendered stays: two documents of one answer are two."""
     if not quill or title == "CMU Document":
         return None
     queryset = Artifact.active_objects.filter(
         source_tool=source_tool,
-        artifact_type=ArtifactType.PDF,
+        kind=ArtifactKind.PDF,
         title=title,
         metadata__quill=quill,
     ).order_by("-created_at")
@@ -176,28 +182,9 @@ def _find_existing_artifact(
     else:
         queryset = queryset.filter(workflow_run_step=host.workflow_run_step)
     if host.message is not None:
-        queryset = queryset.exclude(message=host.message)
+        rendered = standing_versions().filter(message=host.message)
+        queryset = queryset.exclude(group__in=rendered.values("group"))
     return queryset.first()
-
-
-# Kept as a small public compatibility wrapper for existing tests/callers.
-async def _create_version(
-    existing: Artifact,
-    message: Optional[Message],
-    content: str,
-    title: str,
-    filename: str,
-    metadata: Dict,
-) -> Artifact:
-    return await create_artifact_version(
-        existing=existing,
-        message=message,
-        content=content,
-        title=title,
-        filename=filename,
-        content_type="application/pdf",
-        metadata=metadata,
-    )
 
 
 async def maybe_create_pdf_artifact(
@@ -222,59 +209,38 @@ async def maybe_create_pdf_artifact(
             "ascii"
         )
         source_tool = f"{server_slug}__{tool_name}"
-        filename_stub = re.sub(r"[^a-z0-9]+", "-", meta["title"].lower()).strip("-")
-        filename = f"{filename_stub or 'document'}.pdf"
-        metadata = {
-            "quill": meta["quill"],
-            "serverSlug": server_slug,
-            "toolName": tool_name,
-            "sourceUrl": url,
+        made = {
+            "kind": ArtifactKind.PDF,
+            "message": host.message,
+            "position": None,
+            "title": meta["title"],
+            "content": data_uri,
+            "source_tool": source_tool,
+            "metadata": {
+                "quill": meta["quill"],
+                "serverSlug": server_slug,
+                "toolName": tool_name,
+                "sourceUrl": url,
+            },
         }
         existing = await _find_existing_artifact(
             host, source_tool, meta["quill"], meta["title"]
         )
         if existing:
-            artifact = await _create_version(
-                existing, host.message, data_uri, meta["title"], filename, metadata
-            )
-            event_type = "artifact_updated"
+            artifact = await create_artifact_version(existing, **made)
         else:
             artifact = await create_artifact(
                 conversation=host.conversation,
-                message=host.message,
                 workflow_run_step=host.workflow_run_step,
-                title=meta["title"],
-                content=data_uri,
-                artifact_type=ArtifactType.PDF,
-                filename=filename,
-                content_type="application/pdf",
-                source_tool=source_tool,
-                metadata=metadata,
+                **made,
             )
-            event_type = "artifact_created"
 
-        event = {
-            "type": event_type,
-            **host.event_context,
-            "artifactId": artifact.id,
-            "messageId": host.message.id if host.message else None,
-            "artifactGroupId": artifact.artifact_group_id,
-            "filename": artifact.filename,
-            "title": artifact.title,
-            "contentType": artifact.content_type,
-            "content": artifact.content,
-            "artifactType": artifact.artifact_type,
-            "version": artifact.version,
-            "metadata": artifact.metadata,
-        }
-        callback_result = send_callback(event)
-        if hasattr(callback_result, "__await__"):
-            await callback_result
+        await send_artifact(artifact, host, send_callback)
 
         bridged = {
             "artifact_id": artifact.id,
             "title": artifact.title,
-            "filename": artifact.filename,
+            "filename": pdf_file_name(artifact.title),
             "version": artifact.version,
         }
         logger.info(

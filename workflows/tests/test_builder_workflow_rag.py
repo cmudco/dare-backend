@@ -3,11 +3,12 @@ from types import SimpleNamespace
 from django.test import SimpleTestCase
 
 from conversations.constants import RagMode
+from conversations.models import LLM
 from core.services.dtos.builder import LLMQueryRequestBuilder
 
 
 def _llm(provider="openai"):
-    return SimpleNamespace(provider=provider)
+    return LLM(provider=provider, supports_tools=provider != "llama")
 
 
 class WorkflowRequestBuilderRagTests(SimpleTestCase):

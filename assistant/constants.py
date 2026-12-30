@@ -1,8 +1,6 @@
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
-from feature_flags.constants import ENABLE_MCP, ENABLE_RAG, ENABLE_RESEARCH
-
 APP_NAME = "assistant"
 
 SOCKET_NAMESPACE = "/assistant"
@@ -20,10 +18,12 @@ THREAD_TITLE_LENGTH = 80
 MAX_OUTPUT_TOKENS = 4000
 DOCS_SEARCH_TOP_K = 6
 # After either cap the model must answer with what it has found.
-MAX_TOOL_ROUNDS = 5
-MAX_TOOL_CALLS = 8
+MAX_TOOL_ROUNDS = 6
+MAX_TOOL_CALLS = 12
 LIST_FILES_DEFAULT_LIMIT = 20
 LIST_FILES_MAX_LIMIT = 100
+# Enough of a file to tell what it is about.
+FILE_START_CHARS = 250
 LIST_CONVERSATIONS_DEFAULT_LIMIT = 30
 LIST_CONVERSATIONS_MAX_LIMIT = 100
 # Graphs, workflows and research projects returned by their tools.
@@ -34,6 +34,13 @@ USAGE_TOP_MODELS = 10
 PLAN_MAX_ACTIONS = 25
 PLAN_MAX_ITEMS = 100
 PLAN_NAME_MAX_LENGTH = 255
+SUMMARY_MAX_LENGTH = 500
+MAX_NEXT_STEPS = 3
+NEXT_STEP_MAX_LENGTH = 90
+NEXT_STEP_OUTCOME_MAX_LENGTH = 200
+# The latest cards of a thread the model is reminded of, and what each made.
+CARDS_REMEMBERED = 10
+CARD_RESULT_LENGTH = 200
 AGENT_DESCRIPTION_MAX_LENGTH = 1000
 AGENT_MAX_MODEL_OPTIONS = 3
 # One sentence on why a model, or web search, suits the user's task.
@@ -43,22 +50,7 @@ PROMPT_SEARCH_RESULTS = 5
 PROMPT_PREVIEW_LENGTH = 300
 
 SEARCH_PLATFORM_DOCS = "search_platform_docs"
-GET_ACCOUNT_OVERVIEW = "get_account_overview"
-LIST_MY_FILES = "list_my_files"
-GET_CONVERSATION = "get_conversation"
-GET_PROJECT = "get_project"
-LIST_MY_PROJECTS = "list_my_projects"
-LIST_MY_CONVERSATIONS = "list_my_conversations"
-LIST_MY_MODELS = "list_my_models"
-SEARCH_MY_PROMPTS = "search_my_prompts"
-LIST_MY_GRAPHS = "list_my_graphs"
-LIST_MY_WORKFLOWS = "list_my_workflows"
-LIST_MY_RESEARCH = "list_my_research"
-LIST_MY_CONNECTIONS = "list_my_connections"
-GET_USAGE_BREAKDOWN = "get_usage_breakdown"
-LIST_SUGGESTIONS = "list_suggestions"
 PROPOSE_CHANGES = "propose_changes"
-START_PAGE_TOUR = "start_page_tour"
 
 # Page keys (see domain/page_context.PAGES) the client has a guided tour for.
 TOUR_PAGES = (
@@ -79,32 +71,6 @@ TOUR_PAGES = (
     "help",
 )
 
-# Tools over the requesting user's own data; ToolExecutionService routes them
-# to the assistant executor with the authenticated user. Only propose_changes can
-# write, and the user's interaction mode decides whether it is refused, recorded
-# for them to apply, or applied at once with Undo. The tour tool only tells the
-# client which tour to open.
-ACCOUNT_TOOLS = frozenset(
-    {
-        GET_ACCOUNT_OVERVIEW,
-        LIST_MY_FILES,
-        LIST_MY_PROJECTS,
-        LIST_MY_CONVERSATIONS,
-        LIST_MY_MODELS,
-        SEARCH_MY_PROMPTS,
-        GET_CONVERSATION,
-        GET_PROJECT,
-        LIST_MY_GRAPHS,
-        LIST_MY_WORKFLOWS,
-        LIST_MY_RESEARCH,
-        LIST_MY_CONNECTIONS,
-        GET_USAGE_BREAKDOWN,
-        LIST_SUGGESTIONS,
-        PROPOSE_CHANGES,
-        START_PAGE_TOUR,
-    }
-)
-
 # Suggestions a page may show at once, the important ones first.
 MAX_SUGGESTIONS = 3
 SUGGESTION_SUBJECT_MAX_LENGTH = 120
@@ -118,20 +84,24 @@ LONG_CHAT_MESSAGES = 30
 REPEATED_SETUP_CHATS = 3
 UNSORTED_FILES = 10
 UNSORTED_CHATS = 15
+UNUSED_FILES = 3
+# Fewer documents have little to connect.
+GRAPH_WORTHY_FILES = 3
+# What someone does again and again within this many days is a habit.
+SUGGESTION_HABIT_DAYS = 60
+REPEATED_QUESTION_CHATS = 3
+# A shorter question is quicker typed than picked; a longer one is mostly pasted text.
+REPEATED_QUESTION_LENGTHS = (40, 1500)
+REPEATED_TOOLS_CHATS = 5
+REPEATED_RUNS = 3
 # How long an answer keeps the same suggestion away; turning its kind off lasts.
 SUGGESTION_REST_DAYS = 30
+# Sorting is never done for good, so a yes to it rests for less.
+SORTING_REST_DAYS = 3
 # Suggestions the list_suggestions tool returns.
-MAX_ACCOUNT_SUGGESTIONS = 10
-LOW_WALLET_USD = 1
+MAX_ACCOUNT_SUGGESTIONS = 20
 # Accounts with fewer chats than this are offered each page's tour.
 NEW_ACCOUNT_CHATS = 3
-
-# Tools offered only to users who have the feature turned on.
-FEATURE_FLAG_BY_TOOL = {
-    LIST_MY_GRAPHS: ENABLE_RAG,
-    LIST_MY_RESEARCH: ENABLE_RESEARCH,
-    LIST_MY_CONNECTIONS: ENABLE_MCP,
-}
 
 
 class AssistantRole(models.TextChoices):
@@ -181,26 +151,48 @@ class ProposalActionType(models.TextChoices):
         "Search chats' sources instead of reading them in full"
     )
     CREATE_AGENT = "create_agent", _("Create an agent")
+    REPROCESS_FILES = "reprocess_files", _("Read files again")
+    RUN_ACTION = "run_action", _("Run an action of the DARE MCP")
+
+
+# What propose_changes may plan; an action of the DARE MCP comes from run_action.
+PLANNED_TYPES = tuple(
+    kind for kind in ProposalActionType.values if kind != ProposalActionType.RUN_ACTION
+)
+
+
+class AgentTool(models.TextChoices):
+    """What a proposed agent can have on besides web search, by its field on Agent."""
+
+    WEB_FETCH = "web_fetch_enabled", _("reading web pages")
+    CODE_SANDBOX = "code_sandbox_enabled", _("running code")
+    ARTIFACTS = "artifacts_enabled", _("visuals and files")
 
 
 class SuggestionKind(models.TextChoices):
     """What Ask DARE can notice; users turn each kind off by its label."""
 
-    CHAT_FAILED = "chat_failed", _("A reply failed")
     HEAVY_SOURCES = "heavy_sources", _("Documents that use many tokens")
     LONG_CHAT = "long_chat", _("Chats that have grown long")
     GRAPH_FITS_CHAT = "graph_fits_chat", _("A knowledge graph that fits a chat")
     REPEATED_SETUP = "repeated_setup", _("Sources picked again and again")
     FILES_FAILED = "files_failed", _("Files that could not be processed")
     FILES_UNSORTED = "files_unsorted", _("Files without a folder or tag")
+    FILES_UNUSED = "files_unused", _("Files no chat has used yet")
     CHATS_UNSORTED = "chats_unsorted", _("Chats without a project")
+    CHAT_FITS_PROJECT = "chat_fits_project", _("A chat that fits a project")
+    REPEATED_QUESTION = "repeated_question", _("Questions asked again and again")
+    REPEATED_TOOLS = "repeated_tools", _("Chats set up the same way")
     GRAPH_FAILED = "graph_failed", _("A knowledge graph that failed")
     GRAPH_AWAITS_APPROVAL = "graph_awaits_approval", _(
         "A knowledge graph waiting for approval"
     )
     GRAPH_OUTDATED = "graph_outdated", _("A knowledge graph with unread documents")
+    GRAPH_UNUSED = "graph_unused", _("A knowledge graph no chat uses yet")
+    FOLDER_TO_GRAPH = "folder_to_graph", _("A folder that could be a graph")
     RESEARCH_TO_REVIEW = "research_to_review", _("Research waiting for review")
     WORKFLOW_FAILED = "workflow_failed", _("A workflow run that failed")
+    WORKFLOW_ONE_BY_ONE = "workflow_one_by_one", _("Workflows run one by one")
     WALLET_LOW = "wallet_low", _("A low wallet balance")
     PAGE_TOUR = "page_tour", _("Page tours")
 
