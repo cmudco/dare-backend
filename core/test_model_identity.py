@@ -285,6 +285,7 @@ class SupportsVisionTests(SimpleTestCase):
             "gpt-6-luna",
             "gpt-5.6-luna",
             "gemini/gemini-3.8-flash",
+            "gemini/gemini-helium",
         ):
             with self.subTest(model=model):
                 self.assertTrue(supports_vision(model))
