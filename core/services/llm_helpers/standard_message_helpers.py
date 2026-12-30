@@ -142,7 +142,12 @@ def _passages_given(message_obj: Any) -> List[str]:
     """
     tags: Dict[str, List[str]] = {}
     snippets = message_obj.snippets.select_related("file", "library").only(
-        "citation_tag", "source_ref", "file__name", "library__name", "library__slug"
+        "message",
+        "citation_tag",
+        "source_ref",
+        "file__name",
+        "library__name",
+        "library__slug",
     )
     for snippet in snippets.order_by("citation_tag"):
         tags.setdefault(snippet.source_name, []).append(f"[S{snippet.citation_tag}]")
