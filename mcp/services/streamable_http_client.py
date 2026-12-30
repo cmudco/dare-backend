@@ -11,6 +11,7 @@ from core.helpers.public_http import AsyncPublicHTTPTransport
 from mcp.services.base_client import BaseMCPClient
 from mcp.services.client_dtos import MCPConnectionConfig
 from mcp.services.mcp_client import (
+    MCPAuthError,
     MCPConnectionError,
     MCPProtocolError,
     MCPTimeoutError,
@@ -146,7 +147,7 @@ class StreamableHTTPMCPClient(BaseMCPClient):
 
     def _parse_response(self, response: httpx.Response) -> dict:
         if response.status_code == 401:
-            raise MCPConnectionError("Remote MCP server rejected authentication")
+            raise MCPAuthError("Remote MCP server rejected authentication")
         if response.status_code >= 400:
             raise MCPConnectionError(
                 f"Remote MCP server returned HTTP {response.status_code}: {response.text[:500]}"

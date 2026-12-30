@@ -553,7 +553,8 @@ class LLMService:
         synthetic frame if no usage frame follows them) — exactly the shape
         pre-event consumers of ``query()`` were built against. Tool-call
         lifecycle events (start/args progress) have no legacy equivalent and
-        are dropped here; consumers that want them use ``stream_round()``.
+        are dropped here; consumers that want them use ``stream_round()``. A reply
+        that reached its token limit is only logged.
         """
         ready_tool_calls: List[Dict[str, str]] = []
         tool_calls_delivered = False
@@ -561,6 +562,8 @@ class LLMService:
         async for event in event_stream:
             if event.kind is StreamEventKind.TEXT_DELTA:
                 yield event.text, None
+            elif event.kind is StreamEventKind.OUT_OF_TOKENS:
+                logger.warning("[LLMService] A reply was cut short at its token limit")
             elif event.kind is StreamEventKind.TOOL_CALL_READY and event.tool_call:
                 ready_tool_calls.append(event.tool_call.to_payload_dict())
             elif event.kind is StreamEventKind.USAGE and event.usage is not None:

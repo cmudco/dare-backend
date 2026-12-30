@@ -5,9 +5,11 @@ Rebuilds prior turns in the internal (OpenAI) message format. Assistant
 messages that used tools replay as structured tool turns — the
 assistant-with-``tool_calls`` turn followed by its ``role:"tool"`` results —
 reconstructed from persisted ``MessageToolCall`` rows, instead of the old
-"--- Tool Results ---" prose. Only the most recent tool-using messages get
-the full replay; older ones compress to a one-line usage note to protect
-the token budget.
+"--- Tool Results ---" prose.
+
+What an older turn says changes in two cases only. The calls of old replies compress
+to a one-line usage note (``TOOL_HISTORY_MESSAGE_WINDOW``), and the source of a thing
+leaves when the thing changes (``things_made``).
 """
 
 import logging
@@ -17,15 +19,17 @@ from channels.db import database_sync_to_async
 from django.db.models import Prefetch
 from django.db.models.functions import Left, Length
 
+from artifacts.constants import MAKE
 from conversations.constants import (
     MAX_TOOL_ROUNDS,
     TOOL_RESULT_HISTORY_MAX_CHARS,
     SenderType,
 )
-from conversations.models import Artifact, Conversation, Message, MessageToolCall
+from conversations.models import Conversation, Message, MessageToolCall
 from core.services.provider_tool_requests import REQUESTED_TOOLS
 
 from .db_helpers import convert_file_to_base64_dict
+from .things_made import ThingsMade
 from .tool_turn_helpers import (
     build_history_tool_turns,
     build_tool_budget_spent_turn,
@@ -35,12 +39,10 @@ from .tool_turn_helpers import (
 
 logger = logging.getLogger(__name__)
 
-# Maximum artifact content to include in LLM context (chars, ~2k tokens)
-MAX_ARTIFACT_CONTENT_IN_CONTEXT = 8000
-
-# Assistant messages (counted from the newest) whose tool calls replay as
-# full structured turns; older ones compress to a one-line usage note.
-TOOL_HISTORY_MESSAGE_WINDOW = 6
+# Replies, counted from the newest, whose tool calls replay as full structured turns;
+# older ones compress to a one-line usage note. As many as a chat keeps by default, so
+# that a provider finds the last prompt again unchanged.
+TOOL_HISTORY_MESSAGE_WINDOW = 10
 
 MAX_WEB_SOURCES_IN_HISTORY = 20
 WEB_QUOTE_HISTORY_CHARS = 500
@@ -83,21 +85,26 @@ def _files_read(reply: Optional[Message]) -> List[str]:
 
 @database_sync_to_async
 def get_conversation_history(
-    conversation: Conversation, limit: int = 10, before: Optional[Message] = None
+    conversation: Conversation,
+    limit: int = 10,
+    before: Optional[Message] = None,
+    replay_calls: bool = True,
 ) -> list:
     """Retrieves recent chat history for AI context, including tool turns and artifacts.
 
-    Assistant messages that made tool calls are replayed as structured tool
-    turns (assistant ``tool_calls`` + ``role:"tool"`` results) when they fall
-    inside ``TOOL_HISTORY_MESSAGE_WINDOW``; outside it their text carries a
+    The tool calls of a reply are replayed as structured tool turns (assistant
+    ``tool_calls`` + ``role:"tool"`` results). Calls that are too old are named in a
     compact "[used tools: ...]" suffix instead.
 
-    For assistant messages with artifacts, includes the LATEST VERSION of each
-    artifact group to enable intelligent inline edits using string replacement.
+    What a reply made stands there with its source, so that the model can change it by
+    its parts: in the call that wrote it, or else in a note before the reply's text. A call
+    that nobody could read is left out.
 
     Args:
         conversation: Conversation instance
         limit: Maximum number of messages to retrieve
+        replay_calls: False for a model without tools, which refuses tool turns;
+            it gets the compact suffix for every message
 
     Returns:
         Flat list of message dictionaries in internal (OpenAI) format
@@ -116,7 +123,6 @@ def get_conversation_history(
                 ),
             ),
             "web_search_sources",
-            "artifacts__artifact_group__latest_version",
         )
         .order_by("-created_at")
     )
@@ -134,11 +140,8 @@ def get_conversation_history(
         )
         skip = 0
 
-    if limit >= 50:
-        messages = messages[skip:]
-    else:
-        messages = messages[skip : limit + skip] if limit > 0 else messages[skip:]
-
+    has_limit = 0 < limit < 50
+    messages = messages[skip : limit + skip] if has_limit else messages[skip:]
     ordered = list(reversed(messages))
     replies = {
         prompt.id: reply
@@ -146,16 +149,9 @@ def get_conversation_history(
         if reply.sender_type == SenderType.AI_ASSISTANT
     }
 
-    # Rank assistant messages from the newest backwards to apply the window.
-    assistant_recency: Dict[int, int] = {}
-    rank = 0
-    for msg in reversed(ordered):
-        if msg.sender_type == SenderType.AI_ASSISTANT:
-            assistant_recency[msg.id] = rank
-            rank += 1
-
-    # Track artifact groups to only include latest version once
-    included_artifact_groups = set()
+    answers = [msg.id for msg in ordered if msg.sender_type == SenderType.AI_ASSISTANT]
+    replayed = set(answers[-TOOL_HISTORY_MESSAGE_WINDOW:] if replay_calls else [])
+    things_made = ThingsMade(ordered)
 
     result: List[Dict[str, Any]] = []
     for msg in ordered:
@@ -196,40 +192,51 @@ def get_conversation_history(
             continue
 
         content = msg.message
-        # Whether the user allowed a tool back then says nothing about this turn.
-        tool_calls = [
+        tool_calls = _past_calls(msg)
+        shown_calls = [
             call
-            for call in msg.mcp_tool_calls.all()
-            if call.tool_name not in REQUESTED_TOOLS
+            for call in tool_calls
+            if msg.id in replayed and things_made.can_show(call)
         ]
-        replayed = (
-            bool(tool_calls)
-            and assistant_recency.get(msg.id, 0) < TOOL_HISTORY_MESSAGE_WINDOW
-        )
 
-        if replayed:
+        if shown_calls:
             result.extend(
-                build_history_tool_turns(msg.id, tool_calls, _web_quotes(msg))
+                build_history_tool_turns(
+                    msg.id, shown_calls, _web_quotes(msg), things_made.sources
+                )
             )
             # Tools that ran in the last allowed round mean the turn was cut
             # off there, and the model was told so before it answered.
             if max(call.round_index for call in tool_calls) >= MAX_TOOL_ROUNDS:
                 result.append(build_tool_budget_spent_turn())
-        elif tool_calls:
-            suffix = summarize_tool_usage(tool_calls)
-            content = "\n\n".join(part for part in (content, suffix) if part)
+        # What a call made is named in the note below, not in the assistant's words.
+        named_calls = [
+            call
+            for call in tool_calls
+            if call not in shown_calls and call.tool_name != MAKE
+        ]
+        suffix = summarize_tool_usage(named_calls)
+        content = "\n\n".join(part for part in (content, suffix) if part)
 
-        if not (replayed and has_stored_web_search_results(tool_calls)):
+        if not has_stored_web_search_results(shown_calls):
             content = _append_web_sources(msg, content)
 
-        content = _append_artifact_context(msg, content, included_artifact_groups)
+        note = things_made.note(msg.id, tool_calls, shown_calls)
+        if note:
+            result.append({"role": "user", "content": note})
         result.append({"role": "assistant", "content": content})
 
-    logger.info(
-        f"[get_conversation_history] Returning {len(result)} turns, "
-        f"{len(included_artifact_groups)} artifact groups included"
-    )
+    logger.info("[get_conversation_history] Returning %d turns", len(result))
     return result
+
+
+def _past_calls(msg: Message) -> List[MessageToolCall]:
+    # Whether the user allowed a tool back then says nothing about this turn.
+    return [
+        call
+        for call in msg.mcp_tool_calls.all()
+        if call.tool_name not in REQUESTED_TOOLS
+    ]
 
 
 def _web_quotes(msg: Message) -> str:
@@ -260,67 +267,3 @@ def _append_web_sources(msg: Message, content: str) -> str:
         lines.append(line)
     note = WEB_SOURCES_HISTORY_NOTE + "\n" + "\n".join(lines)
     return f"{content}\n\n{note}" if content else note
-
-
-def _append_artifact_context(
-    msg: Message, content: str, included_artifact_groups: set
-) -> str:
-    """Attach the latest version of each of the message's artifact groups."""
-    artifacts = msg.artifacts.filter(is_deleted=False)
-    for artifact in artifacts:
-        group = artifact.artifact_group
-        if not group:
-            continue
-        group_id = group.id
-
-        # Skip if we've already included the latest version from this group
-        if group_id in included_artifact_groups:
-            logger.debug(
-                f"[get_conversation_history] Skipping artifact #{artifact.id} "
-                f"(group {group_id} already included)"
-            )
-            continue
-        included_artifact_groups.add(group_id)
-
-        # Use the LATEST version from the group, not the version attached to this message
-        latest_artifact = group.latest_version
-        if not latest_artifact:
-            latest_artifact = artifact  # Fallback to current if no latest set
-
-        artifact_context = _format_artifact_for_history(latest_artifact)
-        content = f"{content}\n\n{artifact_context}"
-        logger.info(
-            f"[get_conversation_history] Including artifact #{latest_artifact.id} "
-            f"(type={latest_artifact.artifact_type}, v{latest_artifact.version}, group={group_id}) "
-            f"as LATEST version in message {msg.id}"
-        )
-    return content
-
-
-def _format_artifact_for_history(artifact: "Artifact") -> str:
-    """Format a single artifact for inclusion in conversation history.
-
-    Provides structured context that helps the LLM understand:
-    - Artifact identity (ID, title, group)
-    - Type and version for context
-    - Complete content for string-based modifications
-
-    Args:
-        artifact: Artifact model instance
-
-    Returns:
-        Formatted string with artifact metadata and content
-    """
-    # Truncate very large artifacts to prevent context explosion
-    content_to_include = artifact.content
-    if len(content_to_include) > MAX_ARTIFACT_CONTENT_IN_CONTEXT:
-        content_to_include = (
-            content_to_include[:MAX_ARTIFACT_CONTENT_IN_CONTEXT]
-            + f"\n... [truncated, {len(artifact.content)} total chars]"
-        )
-
-    return f"""[Artifact #{artifact.id}] {artifact.title}
-Type: {artifact.artifact_type} | Version: v{artifact.version} | Group: {artifact.artifact_group_id}
---- Content ---
-{content_to_include}
---- End Content ---"""

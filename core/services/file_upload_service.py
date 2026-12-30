@@ -16,6 +16,7 @@ from core.services.image_formats import (
     is_tiff,
     tiff_to_pdf,
     to_provider_image,
+    web_image_extension,
 )
 from core.storage.constants import StorageBackendChoice
 from files.constants import (
@@ -28,6 +29,7 @@ from files.constants import (
     FileStatus,
 )
 from files.models import File, Folder, Tag
+from files.services.file_news import announce_file_results
 from files.tasks import process_file_embeddings
 
 logger = logging.getLogger(__name__)
@@ -155,6 +157,7 @@ class FileUploadService:
         media_type: str | None,
         error_message: str | None = None,
         index: bool = True,
+        tell_owner: bool = False,
     ) -> File:
         """Create a File row from computed metadata/status flags."""
         if not is_valid:
@@ -179,6 +182,8 @@ class FileUploadService:
             is_media=is_media,
             media_type=media_type,
             error_message=error_message,
+            owner_awaits_result=tell_owner
+            and file_status in (FileStatus.PROCESSING, FileStatus.FAILED),
         )
 
     @staticmethod
@@ -192,6 +197,7 @@ class FileUploadService:
         overlap_size: int | None = None,
         processing_mode: str = DocumentProcessingMode.ADVANCED,
         index: bool = True,
+        tell_owner: bool = False,
     ) -> File:
         """
         Create a file instance in the database.
@@ -234,10 +240,12 @@ class FileUploadService:
             media_type=media_type,
             error_message=error_message,
             index=index,
+            tell_owner=tell_owner,
         )
 
         file_instance.processing_mode = processing_mode
-        file_instance.file.save(file_name, uploaded_file, save=False)
+        if is_valid:
+            file_instance.file.save(file_name, uploaded_file, save=False)
         file_instance.save()
 
         if tag_ids:
@@ -286,6 +294,7 @@ class FileUploadService:
             file_instance.error_message = f"Could not queue processing: {e}"
             file_instance.save(update_fields=["status", "error_message"])
             logger.error(f"Error queueing file '{file_instance.name}': {str(e)}")
+            announce_file_results(file_instance.user_id)
             return
         file_instance.job_id = job.id
         file_instance.save(update_fields=["job_id"])
@@ -303,6 +312,7 @@ class FileUploadService:
         processing_mode: str = DocumentProcessingMode.ADVANCED,
         index: bool = True,
         folder: Folder | None = None,
+        tell_owner: bool = False,
     ) -> List[File]:
         """
         Upload multiple files and create file instances.
@@ -313,6 +323,7 @@ class FileUploadService:
             user: User instance
             tag_ids: List of tag IDs to associate with files
             folder: The user's folder to add the files to, in the same transaction
+            tell_owner: The user added these in DARE and will hear how they turn out
 
         Returns:
             List of File instances
@@ -335,6 +346,7 @@ class FileUploadService:
                         overlap_size=overlap_size,
                         processing_mode=processing_mode,
                         index=index,
+                        tell_owner=tell_owner,
                     )
                     file_instances.append(file_instance)
                 except Exception as e:
@@ -342,6 +354,8 @@ class FileUploadService:
                     raise
             if folder is not None:
                 folder.files.add(*file_instances)
+            # No job will report files that were refused.
+            transaction.on_commit(lambda: announce_file_results(user.pk))
 
         return file_instances
 
@@ -356,6 +370,7 @@ class FileUploadService:
         chunk_size: int | None = None,
         overlap_size: int | None = None,
         processing_mode: str = DocumentProcessingMode.ADVANCED,
+        tell_owner: bool = False,
     ) -> tuple[Folder, List[File]]:
         """
         Create a folder and upload files to it.
@@ -381,6 +396,7 @@ class FileUploadService:
                 overlap_size=overlap_size,
                 processing_mode=processing_mode,
                 folder=folder,
+                tell_owner=tell_owner,
             )
 
         return folder, file_instances
@@ -439,15 +455,13 @@ class FileUploadService:
             image_bytes, converted_type = to_provider_image(
                 base64.b64decode(base64_data), mime_type
             )
-            if filename and converted_type != mime_type:
-                filename = f"{Path(filename).stem}.png"
             mime_type = converted_type
 
             # Generate a unique filename if needed
             if not filename:
-                ext = mime_type.split("/")[-1] if mime_type else "png"
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                filename = f"chat_upload_{timestamp}_{uuid.uuid4().hex[:8]}.{ext}"
+                filename = f"chat_upload_{timestamp}_{uuid.uuid4().hex[:8]}"
+            filename = f"{Path(filename).stem}{web_image_extension(image_bytes)}"
 
             # Detect media type
             is_media, media_type = FileUploadService.detect_media_type(mime_type)

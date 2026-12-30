@@ -2,14 +2,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from asgiref.sync import sync_to_async
+from django.core.exceptions import ValidationError
 from django.test import TransactionTestCase, override_settings
 
 from conversations.constants import ErrorCode, ErrorMessage, SenderType
 from conversations.models import Conversation, Message
 from conversations.services.message_coordinator import MessageCoordinator
+from conversations.services.message_helpers.finalization_helpers import UNSAVED_REPLY
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
 from conversations.test_tool_loop_resilience import _binding
 from core.services.dtos import LLMStreamEvent
+from notifications.models import Notification
 from users.models import User
 
 
@@ -31,12 +34,16 @@ class LastErrorTests(TransactionTestCase):
             conversation=self.chat, user=self.user, send_callback=AsyncMock()
         )
         self.coordinator._finalize_message = AsyncMock()
+        # Transactions commit here, and this must not reach a running server.
+        publish = patch("notifications.services.publish")
+        publish.start()
+        self.addCleanup(publish.stop)
 
-    async def run_turn(self, **outcome):
+    async def run_turn(self, makes_an_image=False, **outcome):
         self.coordinator.tool_loop_service = SimpleNamespace(run=AsyncMock(**outcome))
         request = MagicMock()
         request.requires_audio_transcription.return_value = False
-        request.requires_image_generation.return_value = False
+        request.requires_image_generation.return_value = makes_an_image
         request.requires_mcp_tools.return_value = False
         request.dare_tool_slugs = ()
         request.context.history_limit = self.chat.history_limit
@@ -70,6 +77,21 @@ class LastErrorTests(TransactionTestCase):
             await self.run_turn(return_value=ToolLoopResult(text="Here you go."))
         )
 
+    @patch("conversations.services.reply_news.is_watched", return_value=True)
+    async def test_in_the_chat_only_an_answer_that_ran_and_failed_is_news(self, _):
+        await self.run_turn(return_value=ToolLoopResult(text="Here you go."))
+        await self.coordinator.send_error(
+            ErrorCode.INSUFFICIENT_CREDITS, ErrorMessage.INSUFFICIENT_CREDITS
+        )
+        self.assertFalse(await Notification.objects.aexists())
+
+        await self.run_turn(return_value=ToolLoopResult())
+        told = await Notification.objects.aget()
+        self.assertEqual(
+            (told.user_id, told.action_url),
+            (self.user.pk, f"/conversation/{self.chat.conversation_id}"),
+        )
+
     async def test_each_other_way_to_fail_says_what_happened(self):
         for outcome, message in (
             ({"return_value": ToolLoopResult(timed_out=True)}, "MODEL_STALLED"),
@@ -79,6 +101,38 @@ class LastErrorTests(TransactionTestCase):
             with self.subTest(message=message):
                 error = await self.run_turn(**outcome)
                 self.assertEqual(error["message"], getattr(ErrorMessage, message))
+
+    async def test_an_image_that_fails_ends_its_reply(self):
+        async def broken(_request):
+            raise RuntimeError("bug")
+            yield
+
+        async def silent(_request):
+            return
+            yield
+
+        for query, message in ((broken, "STREAM_ERROR"), (silent, "EMPTY_RESPONSE")):
+            with self.subTest(message=message):
+                self.coordinator._finalize_message.reset_mock()
+                self.coordinator.llm_service = SimpleNamespace(query=query)
+                error = await self.run_turn(makes_an_image=True)
+                self.assertEqual(error["message"], getattr(ErrorMessage, message))
+                # Left empty, it would look like a reply that a restart cut off.
+                ended = self.coordinator._finalize_message.await_args.kwargs
+                self.assertTrue(ended["ai_response"])
+
+    async def test_an_answer_that_cannot_be_paid_is_not_ready_and_says_so(self):
+        del self.coordinator._finalize_message
+        self.coordinator.billing_service = SimpleNamespace(
+            finalize_ai_message=MagicMock(
+                side_effect=ValidationError("Insufficient wallet balance")
+            )
+        )
+        error = await self.run_turn(return_value=ToolLoopResult(text="Here you go."))
+        self.assertIn("Insufficient wallet balance", error["message"])
+        await self.reply.arefresh_from_db()
+        self.assertEqual(self.reply.message, UNSAVED_REPLY)
+        self.assertFalse(await Notification.objects.aexists())
 
     async def test_a_refused_send_is_kept(self):
         await self.coordinator.send_error(

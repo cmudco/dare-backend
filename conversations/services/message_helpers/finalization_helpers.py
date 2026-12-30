@@ -25,6 +25,11 @@ from core.services.sb_client import SocraticBooksClient
 
 logger = logging.getLogger(__name__)
 
+UNSAVED_REPLY = (
+    "*This answer could not be saved. "
+    "Your request is saved, so you can regenerate it.*"
+)
+
 
 @database_sync_to_async
 def _conversation_was_deleted(conversation_id) -> bool:
@@ -58,7 +63,7 @@ async def finalize_message(
     send_callback: Callable[[Dict], Awaitable[None]],
     send_error_callback: Callable[[str, str, Optional[Dict]], Awaitable[None]],
     mark_as_regenerated_callback: Callable[[Message], Awaitable[None]],
-) -> None:
+) -> bool:
     """
     Finalize AI message with billing.
 
@@ -82,7 +87,19 @@ async def finalize_message(
         send_callback: Async callback for sending WebSocket messages
         send_error_callback: Async callback for sending error messages
         mark_as_regenerated_callback: Async callback for marking message as regenerated
+
+    Returns:
+        Whether the reply is saved and can be read.
     """
+
+    async def fail(code: str, reason: str, details: Optional[Dict] = None) -> bool:
+        # Left empty, it would look like a reply that a restart cut off.
+        await database_sync_to_async(
+            Message._base_manager.filter(pk=message_obj.pk, message="").update
+        )(message=UNSAVED_REPLY)
+        await send_error_callback(code, reason, details)
+        return False
+
     try:
         # Deleting a conversation takes its messages with it. If that happened
         # while this answer was still streaming there is nothing left to
@@ -97,13 +114,13 @@ async def finalize_message(
                 message_obj.conversation_id,
                 message_obj.id,
             )
-            return
+            return False
 
         if not await _refresh_deletion_flags(message_obj):
             logger.error(
                 "Message %s row vanished mid-stream; finalize skipped.", message_obj.id
             )
-            return
+            return False
 
         # Save original message content on first regeneration
         if regenerate and not message_obj.original_message:
@@ -137,7 +154,7 @@ async def finalize_message(
             logger.info(
                 "Message %s was deleted mid-stream; billed, not sent.", message_obj.id
             )
-            return
+            return False
 
         # Send final message to client
         final_payload = await WebSocketResponseService.format_message(
@@ -152,18 +169,16 @@ async def finalize_message(
 
         await send_callback(final_payload)
         logger.info(
-            "[journey] mid=%s final message sent: cost=%s, artifacts=%s",
-            message_obj.id,
-            cost,
-            final_payload.get("artifactIds"),
+            "[journey] mid=%s final message sent: cost=%s", message_obj.id, cost
         )
+        return True
 
     except DjangoValidationError as e:
         logger.error(f"Validation error finalizing message: {str(e)}")
-        await send_error_callback(ErrorCode.VALIDATION_ERROR, str(e), None)
+        return await fail(ErrorCode.VALIDATION_ERROR, str(e))
     except PaymentRequiredError as e:
         logger.error("Payment required finalizing message: %s", str(e))
-        await send_error_callback(e.code, str(e), e.details)
+        return await fail(e.code, str(e), e.details)
     except IntegrityError:
         # Same deletion, lost to the race between the check above and the
         # write. Expected, not a fault: log it as such rather than paging
@@ -174,13 +189,9 @@ async def finalize_message(
                 message_obj.conversation_id,
                 message_obj.id,
             )
-            return
+            return False
         logger.exception("Integrity error finalizing message")
-        await send_error_callback(
-            ErrorCode.FINALIZE_ERROR, ErrorMessage.FINALIZE_ERROR, None
-        )
+        return await fail(ErrorCode.FINALIZE_ERROR, ErrorMessage.FINALIZE_ERROR)
     except Exception as e:
         logger.exception(f"Error finalizing message: {str(e)}")
-        await send_error_callback(
-            ErrorCode.FINALIZE_ERROR, ErrorMessage.FINALIZE_ERROR, None
-        )
+        return await fail(ErrorCode.FINALIZE_ERROR, ErrorMessage.FINALIZE_ERROR)

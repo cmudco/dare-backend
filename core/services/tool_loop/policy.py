@@ -22,6 +22,9 @@ class ToolRefusal(models.TextChoices):
     NEXT_STEP = "next_step", _(
         "Manual mode does one action per reply. Ask for this next."
     )
+    NOT_OFFERED = "not_offered", _("This chat has no such tool.")
+    CUT_OFF = "cut_off", _("This step was cut off before its end, so it did not run.")
+    UNREADABLE = "unreadable", _("This step could not be read, so it did not run.")
     NEEDS_SINGLE_MODEL = "needs_single_model", _(
         "Only a single model can do this; a panel or council would do it once "
         "per model."
@@ -50,6 +53,20 @@ REFUSAL_NOTES = {
         "Not run: the user guides this chat one action at a time, and this reply's "
         "action has already run. Answer from what it returned."
     ),
+    ToolRefusal.NOT_OFFERED: (
+        "Not run: you have no tool of this name. Use only the tools you were given in "
+        "this turn, or answer without one."
+    ),
+    ToolRefusal.CUT_OFF: (
+        "Not run: your reply reached its length limit inside this call. Nothing of what "
+        "you wrote in it was kept. The same call would be cut off again, so write less in "
+        "one call: a shorter source, or a first part that works alone and the rest in "
+        "further calls."
+    ),
+    ToolRefusal.UNREADABLE: (
+        "Not run: the arguments of this call were not a JSON object, so nothing of what "
+        "you wrote in it was kept. Write the call again."
+    ),
     ToolRefusal.NEEDS_SINGLE_MODEL: (
         "Not run: several models are answering together and each would do this "
         "again, so a panel or council may not change anything in a connected "
@@ -68,7 +85,8 @@ class ProposedCall:
     origin: str
     server_slug: str
     bare_name: str
-    arguments: Dict[str, Any]
+    # None: what the model sent could not be read.
+    arguments: Optional[Dict[str, Any]]
     round_index: int
     # The provider ran a tool of its own (web search, code) earlier in the turn.
     after_hosted_tool: bool = False
@@ -76,6 +94,8 @@ class ProposedCall:
     earlier_calls: Tuple[str, ...] = ()
     # The held-back provider tool this call asks the user for, if it is such a call.
     asks_for: Optional[str] = None
+    # Why it cannot run, whatever the policy would say.
+    refusal: Optional[ToolRefusal] = None
     # The user changed the arguments before approving.
     edited: bool = False
 

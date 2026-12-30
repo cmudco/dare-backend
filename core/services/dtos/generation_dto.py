@@ -27,7 +27,7 @@ class GenerationConfig:
         audio_transcription_enabled: Enable audio transcription (Whisper)
         audio_transcription_settings: Whisper settings (language)
         structured_spec: JSON schema for structured output
-        artifacts_enabled: Enable artifact generation for long-form content
+        skill: Name of the skill the user picked for this message
     """
 
     temperature: float = 0.7
@@ -44,7 +44,7 @@ class GenerationConfig:
     audio_transcription_enabled: bool = False
     audio_transcription_settings: Optional[Dict[str, Any]] = None
     structured_spec: Optional[Dict[str, Any]] = None
-    artifacts_enabled: bool = False
+    skill: Optional[str] = None
 
     def __post_init__(self):
         """Validate generation parameters."""
@@ -62,7 +62,3 @@ class GenerationConfig:
     def is_audio_transcription_request(self) -> bool:
         """Check if this is an audio transcription request."""
         return self.audio_transcription_enabled
-
-    def is_artifact_request(self) -> bool:
-        """Check if this is an artifact generation request."""
-        return self.artifacts_enabled

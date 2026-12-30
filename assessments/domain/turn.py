@@ -24,7 +24,7 @@ _FEATURE_KEYS: Mapping[AssessmentFeature, AbstractSet[str]] = {
     AssessmentFeature.WEB_SEARCH: frozenset(
         {"web_search_enabled", "web_fetch_enabled"}
     ),
-    AssessmentFeature.ARTIFACTS: frozenset({"artifacts_enabled"}),
+    AssessmentFeature.ARTIFACTS: frozenset({"artifacts_enabled", "skill"}),
     AssessmentFeature.IMAGE_GENERATION: frozenset(
         {"image_generation_enabled", "image_generation_settings"}
     ),

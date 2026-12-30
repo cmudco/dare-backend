@@ -14,6 +14,7 @@ import base64
 import json
 import logging
 from copy import deepcopy
+from types import SimpleNamespace
 from typing import AsyncGenerator, Dict, List, Optional, Sequence
 
 from core.services.code_sandbox import (
@@ -38,18 +39,7 @@ from .web_search_extractors import (
 )
 
 WEB_FETCH_PREVIEW_CHARS = 4000
-OUT_OF_TOKENS_NOTE = (
-    "_The response stopped because the model ran out of output tokens. "
-    "Raise Max Tokens in this chat's settings and try again._"
-)
 logger = logging.getLogger(__name__)
-
-
-def _out_of_tokens_event(wrote_text: bool) -> LLMStreamEvent:
-    """The note shown when a provider stops at the output-token limit."""
-    return LLMStreamEvent.text_delta(
-        ("\n\n" if wrote_text else "") + OUT_OF_TOKENS_NOTE
-    )
 
 
 def _safe_get(obj, attr: str, default=None):
@@ -277,13 +267,10 @@ class OpenAIStreamProcessor:
                     )
                 )
 
-        wrote_text = False
-
         async for chunk in response:
             choice = chunk.choices[0] if chunk.choices else None
 
             if choice and choice.delta.content:
-                wrote_text = True
                 yield LLMStreamEvent.text_delta(choice.delta.content)
 
             if choice and choice.delta.tool_calls:
@@ -319,7 +306,7 @@ class OpenAIStreamProcessor:
 
             grounding_extractor.process_gateway_chunk(chunk)
             if choice and choice.finish_reason == "length":
-                yield _out_of_tokens_event(wrote_text)
+                yield LLMStreamEvent.out_of_tokens()
 
             usage = OpenAIUsageExtractor.extract_from_chat_completion(chunk)
             if usage:
@@ -360,7 +347,6 @@ class OpenAIStreamProcessor:
         sandbox_calls: List[Dict] = []
         sandbox_containers = set()
         hosted_tool_ran = False
-        wrote_text = False
         thinking_gap = ""
 
         async for chunk in response:
@@ -371,7 +357,6 @@ class OpenAIStreamProcessor:
             web_search_extractor.process_chunk(chunk)
 
             if kind == "response.output_text.delta" and chunk.delta:
-                wrote_text = True
                 yield LLMStreamEvent.text_delta(chunk.delta)
 
             elif kind == "response.reasoning_summary_text.delta" and chunk.delta:
@@ -403,11 +388,9 @@ class OpenAIStreamProcessor:
                 yield LLMStreamEvent.provider_failure(message)
 
             elif kind in ("response.completed", "response.incomplete"):
-                # Reasoning models can spend the whole output budget thinking
-                # and searching, ending incomplete with no answer at all.
                 details = getattr(chunk.response, "incomplete_details", None)
                 if getattr(details, "reason", None) == "max_output_tokens":
-                    yield _out_of_tokens_event(wrote_text)
+                    yield LLMStreamEvent.out_of_tokens()
 
                 usage = OpenAIUsageExtractor.extract_from_responses_api(chunk) or {}
                 sources = web_search_extractor.get_sources()
@@ -546,6 +529,20 @@ def _claude_sandbox_output_file_ids(sandbox_results: Dict[str, Dict]) -> List[st
     ]
 
 
+async def _with_every_call_closed(response):
+    """Claude's events. A tool call that was cut off can stay open; it ends here too, so
+    that a call which had begun is always heard of."""
+    is_open = False
+    async for event in response:
+        if event.type == "message_delta" and is_open:
+            yield SimpleNamespace(type="content_block_stop")
+        if event.type == "content_block_start":
+            is_open = event.content_block.type == "tool_use"
+        elif event.type in ("content_block_stop", "message_delta"):
+            is_open = False
+        yield event
+
+
 class ClaudeStreamProcessor:
     """Claude-specific stream processing."""
 
@@ -581,7 +578,6 @@ class ClaudeStreamProcessor:
         current_replay_block_index = None
         current_replay_input_json = ""
         provider_tool_calls_yielded = False
-        wrote_text = False
         sandbox_results: Dict[str, Dict] = {}
 
         def merged_provider_tool_calls() -> List[Dict]:
@@ -596,7 +592,7 @@ class ClaudeStreamProcessor:
                 )
             ]
 
-        async for event in response:
+        async for event in _with_every_call_closed(response):
             # Handle content block start (for tool use and web search results)
             if event.type == "content_block_start":
                 if hasattr(event, "content_block"):
@@ -678,7 +674,6 @@ class ClaudeStreamProcessor:
                         current_replay_block["text"] = (
                             current_replay_block.get("text", "") + event.delta.text
                         )
-                    wrote_text = True
                     yield LLMStreamEvent.text_delta(event.delta.text)
                 # Handle tool input JSON delta
                 elif hasattr(event.delta, "partial_json"):
@@ -765,7 +760,7 @@ class ClaudeStreamProcessor:
                         usage.get("output_tokens"),
                     )
                 if stop_reason == "max_tokens":
-                    yield _out_of_tokens_event(wrote_text)
+                    yield LLMStreamEvent.out_of_tokens()
 
                 if stop_reason == "tool_use":
                     # Claude called its own tool together with one of ours. It runs
@@ -836,7 +831,6 @@ class GeminiStreamProcessor:
         web_search_extractor = GeminiWebSearchExtractor()
         url_context_results = {}
         hosted_tool_ran = False
-        wrote_text = False
         hit_token_limit = False
 
         # Use async for to properly iterate over async stream
@@ -856,7 +850,6 @@ class GeminiStreamProcessor:
                                 if getattr(part, "thought", False):
                                     yield LLMStreamEvent.thinking_delta(part.text)
                                 else:
-                                    wrote_text = True
                                     yield LLMStreamEvent.text_delta(part.text)
 
                             # Handle function calls (Gemini's tool calling).
@@ -900,7 +893,7 @@ class GeminiStreamProcessor:
                 yield LLMStreamEvent.usage_frame(provisional)
 
         if hit_token_limit:
-            yield _out_of_tokens_event(wrote_text)
+            yield LLMStreamEvent.out_of_tokens()
 
         # Yield final usage frame with provider tool calls and web search sources
         usage = usage_extractor.get_final_usage() or {}

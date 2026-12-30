@@ -31,7 +31,7 @@ from mcp.constants import (
 from mcp.models import MCPToolExecution, UserMCPConnection
 from mcp.services.client_dtos import MCPConnectionConfig
 from mcp.services.credential_service import MCPCredentialService
-from mcp.services.mcp_client import MCPClient, MCPClientError
+from mcp.services.mcp_client import MCPAuthError, MCPClient, MCPClientError
 from mcp.services.streamable_http_client import StreamableHTTPMCPClient
 
 logger = logging.getLogger(__name__)
@@ -141,6 +141,7 @@ class MCPManager:
         status = ExecutionStatus.PENDING
         result = None
         error_message = ""
+        failure: Optional[Exception] = None
 
         try:
             client = await self._build_client(server, credentials)
@@ -152,10 +153,12 @@ class MCPManager:
 
         except MCPClientError as e:
             status = ExecutionStatus.ERROR
+            failure = e
             error_message = str(e)
             logger.error(f"MCP tool call failed: {e}")
         except Exception as e:
             status = ExecutionStatus.ERROR
+            failure = e
             error_message = f"Unexpected error: {e}"
             logger.exception(f"Unexpected error in MCP tool call")
 
@@ -182,7 +185,7 @@ class MCPManager:
             logger.error(f"Failed to log tool execution: {e}")
 
         if status == ExecutionStatus.ERROR:
-            raise MCPManagerError(error_message)
+            raise MCPManagerError(error_message) from failure
 
         return result
 
@@ -238,6 +241,8 @@ class MCPManager:
             client = await self._build_client(server, credentials)
             try:
                 return await client.list_tools()
+            except MCPAuthError:
+                raise  # asking again with the same sign-in changes nothing
             except MCPClientError as e:
                 if attempt == attempts:
                     raise

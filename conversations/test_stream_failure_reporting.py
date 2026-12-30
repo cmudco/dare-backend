@@ -92,7 +92,11 @@ class StreamFailureReportingTests(SimpleTestCase):
                 request.requires_audio_transcription.return_value = False
                 request.requires_image_generation.return_value = False
                 request.context.history_limit = 0
-                message = SimpleNamespace(id=42, created_at=timezone.now())
+                message = SimpleNamespace(
+                    id=42,
+                    created_at=timezone.now(),
+                    artifacts=SimpleNamespace(aexists=AsyncMock(return_value=False)),
+                )
                 with patch(
                     "conversations.services.message_coordinator.LLMQueryRequestBuilder.from_message_data",
                     return_value=request,

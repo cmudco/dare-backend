@@ -26,7 +26,7 @@ def _error(text: Optional[str]) -> Optional[str]:
     return text[:FEATURE_ERROR_LENGTH] if text else None
 
 
-def list_my_graphs(user) -> Dict[str, Any]:
+def list_my_graphs(user, _) -> Dict[str, Any]:
     graphs = KnowledgeGraph.objects.filter(user=user)
     return {
         "success": True,
@@ -55,7 +55,7 @@ def _graph(graph: KnowledgeGraph) -> Dict[str, Any]:
     }
 
 
-def list_my_workflows(user) -> Dict[str, Any]:
+def list_my_workflows(user, _) -> Dict[str, Any]:
     workflows = Workflow.active_objects.filter(user=user, kind=WorkflowKind.USER)
     rows = list(
         workflows.prefetch_related("root_start_node__data_object")
@@ -107,7 +107,7 @@ def _workflow_run(run: Optional[WorkflowRun]) -> Optional[Dict[str, Any]]:
     }
 
 
-def list_my_research(user) -> Dict[str, Any]:
+def list_my_research(user, _) -> Dict[str, Any]:
     projects = ResearchProject.active_objects.filter(user=user)
     rows = list(
         projects.annotate(
@@ -156,7 +156,7 @@ def _research_run(run: Optional[ResearchAgentRun]) -> Optional[Dict[str, Any]]:
     }
 
 
-def list_my_connections(user) -> Dict[str, Any]:
+def list_my_connections(user, _) -> Dict[str, Any]:
     connections = list(
         UserMCPConnection.active_objects.filter(
             user=user, server__is_active=True, server__is_deleted=False
@@ -203,10 +203,8 @@ def _service_call(call: Optional[MCPToolExecution]) -> Optional[Dict[str, Any]]:
 
 
 def get_usage_breakdown(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
-    period = arguments.get("period") or "all"
+    period = arguments.get("period", "all")
     since = period_start(period)
-    if since is None and period != "all":
-        return {"success": False, "error": f"Unknown period '{period}'."}
     usage = model_usage(user, AuthSourceChoice.DARE, since)
     energy = energy_usage(user, AuthSourceChoice.DARE, since)
     totals = usage["overall_stats"]

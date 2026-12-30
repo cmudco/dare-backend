@@ -50,6 +50,7 @@ TOOL_RELEASE_MODELS = (
     "claude-haiku-5-5",
 )
 TOOL_RELEASE_BETA = "inline-tools-2026-09-15"
+CACHEABLE_BLOCKS = ("text", "tool_result", "image", "document")
 
 
 class ClaudeService:
@@ -442,9 +443,7 @@ class ClaudeService:
                     "cache_control": {"type": "ephemeral"},
                 }
             ]
-        # A breakpoint on the latest turn caches the whole conversation
-        # prefix, so the next turn only pays full price for what is new.
-        self._mark_last_turn_cacheable(converted_messages)
+        self._mark_what_comes_again(converted_messages)
 
         # Add tools if provided (convert from OpenAI format to Claude format)
         if tools:
@@ -466,32 +465,24 @@ class ClaudeService:
         return params
 
     @staticmethod
-    def _mark_last_turn_cacheable(messages: List[Dict]) -> None:
+    def _mark_what_comes_again(messages: List[Dict]) -> None:
+        """Let Claude keep the prompt up to the latest turn, and up to the last answer.
+
+        The next request then pays the full price only for what is new. Mostly it begins
+        with this whole prompt, but what goes with one question alone, such as a picked
+        skill, stands after the last answer and is gone by then.
+        """
         # A tool release is a system message, which takes no breakpoint here.
         turns = [turn for turn in messages if turn["role"] != "system"]
-        if not turns:
-            return
-        last = turns[-1]
-        content = last.get("content")
-        if isinstance(content, str):
-            if not content:
-                return
-            last["content"] = [
-                {
-                    "type": "text",
-                    "text": content,
-                    "cache_control": {"type": "ephemeral"},
-                }
-            ]
-        elif isinstance(content, list) and content:
-            block = content[-1]
-            if isinstance(block, dict) and block.get("type") in (
-                "text",
-                "tool_result",
-                "image",
-                "document",
-            ):
-                block["cache_control"] = {"type": "ephemeral"}
+        answers = [turn for turn in turns if turn["role"] == "assistant"]
+        for turn in (*answers[-1:], *turns[-1:]):
+            content = turn.get("content")
+            if isinstance(content, str) and content:
+                content = [{"type": "text", "text": content}]
+            if content and content[-1].get("type") in CACHEABLE_BLOCKS:
+                *others, last = content
+                marked = {**last, "cache_control": {"type": "ephemeral"}}
+                turn["content"] = [*others, marked]
 
     def _apply_claude_sampling(
         self,
