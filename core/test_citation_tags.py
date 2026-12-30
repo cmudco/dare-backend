@@ -12,6 +12,7 @@ from core.services.llm_helpers.retrieval_targets import (
     WorkflowRetrievalTarget,
     tags_given,
 )
+from core.services.llm_helpers.standard_message_helpers import _passages_given
 from core.services.rag.assembler import ContextAssembler
 from core.services.rag.dtos import CitationLedger, RetrievedChunk
 from files.models import File
@@ -170,3 +171,11 @@ class EarlierCitationsTests(TransactionTestCase):
                         {"role": "assistant", "content": reply.message},
                     ],
                 )
+
+    def test_the_sources_of_a_reply_are_read_at_once(self):
+        reply = self.reply((4, 2), (0, 1), (7, 3))
+
+        with self.assertNumQueries(1):
+            passages = _passages_given.func(reply)
+
+        self.assertEqual(passages, ["report.md [S1] [S2] [S3]"])
