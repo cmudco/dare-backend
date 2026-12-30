@@ -26,7 +26,11 @@ from .db_helpers import (
     get_referenced_summaries_context,
     get_selected_file_names,
 )
-from .history_helpers import files_read_turn, get_conversation_history
+from .history_helpers import (
+    WEB_SOURCES_HISTORY_NOTE,
+    files_read_turn,
+    get_conversation_history,
+)
 from .memory_context_helpers import add_memory_context_to_messages
 from .semantic_context_helpers import add_semantic_context_to_messages
 
@@ -158,14 +162,22 @@ RECENT_TURNS_FOR_RETRIEVAL = 4
 RECENT_TURN_CHARS = 1200
 
 
+def _said(content: str) -> str:
+    return content.partition(WEB_SOURCES_HISTORY_NOTE)[0].strip()
+
+
 def _recent_turns(history: List[Dict[str, Any]]) -> List[str]:
-    """The last few spoken turns, short enough to ride along with query analysis."""
+    """The last few spoken turns, short enough to ride along with query analysis.
+
+    A long one keeps its end: a reply closes with what it asks, and a follow-up's
+    "those" means that. The web sources listed after a reply are not part of it.
+    """
     spoken = [
-        f"{turn['role']}: {turn['content'][:RECENT_TURN_CHARS]}"
+        f"{turn['role']}: {_said(turn['content'])[-RECENT_TURN_CHARS:]}"
         for turn in history
         if turn.get("role") in ("user", "assistant")
         and isinstance(turn.get("content"), str)
-        and turn["content"].strip()
+        and _said(turn["content"])
         and not turn["content"].startswith(DARE_NOTE_START)
     ]
     return spoken[-RECENT_TURNS_FOR_RETRIEVAL:]

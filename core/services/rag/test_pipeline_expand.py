@@ -662,3 +662,32 @@ class PipelineExpandTests(SimpleTestCase):
         )
         ordered = RetrievalPipeline._anchor_hops([source, first, second])
         self.assertEqual([c.chunk_index for c in ordered], [27, 1, 2])
+
+
+class RankedQuestionTests(SimpleTestCase):
+    def ranked_by(self, recent_turns):
+        analyzer = SimpleNamespace(
+            last_error=None,
+            use_hyde=lambda: False,
+            analyze=lambda *_: QueryPlan(
+                intent="precise_lookup", rewritten_query="What does tactile mean?"
+            ),
+        )
+        reranker = FakeReranker()
+        with patch.object(reranker, "rerank", side_effect=reranker.rerank) as rerank:
+            RetrievalPipeline(
+                FakeRetriever([hit(1)]), analyzer=analyzer, reranker=reranker
+            ).run(
+                RetrievalRequest(
+                    query="What does it mean?", top_k=1, recent_turns=recent_turns
+                )
+            )
+        return rerank.call_args.args[0]
+
+    def test_a_follow_up_is_ranked_by_the_question_it_stands_for(self):
+        self.assertEqual(
+            self.ranked_by(("assistant: Tactile?",)), "What does tactile mean?"
+        )
+
+    def test_a_first_question_is_ranked_as_asked(self):
+        self.assertEqual(self.ranked_by(()), "What does it mean?")
