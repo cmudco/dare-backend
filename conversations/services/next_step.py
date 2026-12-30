@@ -1,4 +1,4 @@
-"""The next step a model writes at the end of its reply.
+"""The next step a model names at the end of its reply.
 
 The model is asked to end with one line, ``<dare-next-step>...</dare-next-step>``.
 That step becomes the button under the reply and is never shown as text. The round
@@ -49,7 +49,7 @@ def shown_while_streaming(text: str) -> str:
     if start != -1 and CLOSING_MARKER not in text[start:]:
         text = text[: start + len(NEXT_STEP_MARKER)]
     shown, _ = take_next_step(text)
-    for length in range(min(len(NEXT_STEP_MARKER) - 1, len(shown)), 0, -1):
+    for length in range(len(NEXT_STEP_MARKER) - 1, 0, -1):
         if shown.endswith(NEXT_STEP_MARKER[:length]):
             return shown[:-length].rstrip()
     return shown

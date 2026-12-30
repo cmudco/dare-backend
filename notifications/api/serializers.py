@@ -5,13 +5,33 @@ from notifications.models import Notification, UserNotificationReadStatus
 from notifications.constants import NotificationStatus, NotificationDeliveryType, NotificationCategory
 
 
+class EffectiveReadAtField(serializers.DateTimeField):
+    """When the current user read it; a shared notification keeps that per user."""
+
+    def __init__(self, **kwargs):
+        super().__init__(source="*", read_only=True, **kwargs)
+
+    def to_representation(self, notification):
+        request = self.context.get("request")
+        read_at = notification.read_at
+        if notification.user_id is None and request and request.user:
+            read_at = (
+                UserNotificationReadStatus.objects.filter(
+                    user=request.user, notification=notification
+                )
+                .values_list("read_at", flat=True)
+                .first()
+            )
+        return super().to_representation(read_at) if read_at else None
+
+
 class NotificationListSerializer(serializers.ModelSerializer):
     """
     Serializer for listing notifications with essential fields
     """
     is_expired = serializers.ReadOnlyField()
     effective_status = serializers.SerializerMethodField()
-    effective_read_at = serializers.SerializerMethodField()
+    effective_read_at = EffectiveReadAtField()
 
     class Meta:
         model = Notification
@@ -25,6 +45,9 @@ class NotificationListSerializer(serializers.ModelSerializer):
             'effective_status',
             'action_type',
             'action_url',
+            'action_label',
+            'project_id',
+            'progress',
             'is_banner_notification',
             'is_expired',
             'created_at',
@@ -39,22 +62,6 @@ class NotificationListSerializer(serializers.ModelSerializer):
             return obj.get_status_for_user(request.user)
         return obj.status
 
-    def get_effective_read_at(self, obj):
-        """Get the effective read_at timestamp for the current user"""
-        request = self.context.get('request')
-        if request and request.user:
-            user = request.user
-            if obj.user and obj.user == user:
-                return obj.read_at
-            elif obj.user is None:
-                try:
-                    user_read_status = UserNotificationReadStatus.objects.get(
-                        user=user, notification=obj
-                    )
-                    return user_read_status.read_at
-                except UserNotificationReadStatus.DoesNotExist:
-                    return None
-        return obj.read_at
 
 
 class NotificationDetailSerializer(serializers.ModelSerializer):
@@ -65,7 +72,7 @@ class NotificationDetailSerializer(serializers.ModelSerializer):
     is_expired = serializers.ReadOnlyField()
     user_email = serializers.EmailField(source='user.email', read_only=True)
     effective_status = serializers.SerializerMethodField()
-    effective_read_at = serializers.SerializerMethodField()
+    effective_read_at = EffectiveReadAtField()
 
     class Meta:
         model = Notification
@@ -96,28 +103,14 @@ class NotificationDetailSerializer(serializers.ModelSerializer):
             return obj.get_status_for_user(request.user)
         return obj.status
 
-    def get_effective_read_at(self, obj):
-        """Get the effective read_at timestamp for the current user"""
-        request = self.context.get('request')
-        if request and request.user:
-            user = request.user
-            if obj.user and obj.user == user:
-                return obj.read_at
-            elif obj.user is None:
-                try:
-                    user_read_status = UserNotificationReadStatus.objects.get(
-                        user=user, notification=obj
-                    )
-                    return user_read_status.read_at
-                except UserNotificationReadStatus.DoesNotExist:
-                    return None
-        return obj.read_at
 
 
 class NotificationCreateSerializer(serializers.ModelSerializer):
     """
     Serializer for creating notifications
     """
+    # The model also holds app paths; a client may only send a web address.
+    action_url = serializers.URLField(required=False, allow_blank=True, allow_null=True)
 
     class Meta:
         model = Notification
@@ -173,3 +166,7 @@ class NotificationUpdateSerializer(serializers.ModelSerializer):
         
         # Return the instance (it will be re-serialized with current user context)
         return instance
+
+
+class NotificationIdsSerializer(serializers.Serializer):
+    ids = serializers.ListField(child=serializers.IntegerField(), required=False)

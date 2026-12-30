@@ -2,6 +2,8 @@ from enum import Enum
 
 from django.db import models
 
+from artifacts.constants import USE_SKILL
+
 APP_NAME = "conversations"
 
 
@@ -67,40 +69,13 @@ class RagMode(models.TextChoices):
     GRAPH = "graph", "Graph RAG"
 
 
-class ArtifactType(models.TextChoices):
-    """Types of artifacts that can be generated."""
-
-    DOCUMENT = "document", "Document"
-    CODE = "code", "Code"
-    DIAGRAM = "diagram", "Diagram"
-    CHART = "chart", "Chart"
-    REACT = "react", "React Component"
-    DOCX = "docx", "Word Document"
-    PPTX = "pptx", "PowerPoint Presentation"
-    PDF = "pdf", "PDF Document"
-    HTML = "html", "HTML Page"
-    SVG = "svg", "SVG Image"
-
-
-class ArtifactStatus(models.TextChoices):
-    """Status of artifact generation."""
-
-    PLANNING = "planning", "Planning"
-    GENERATING = "generating", "Generating"
-    PAUSED = "paused", "Paused"
-    COMPLETED = "completed", "Completed"
-    ERROR = "error", "Error"
-
-
-class ArtifactAction(models.TextChoices):
-    """
-    Action type for artifact generation/modification.
-    Used by frontend to indicate user intent.
-    """
-
-    AUTO = "auto", "Auto Detect"
-    CREATE = "create", "Create New"
-    MODIFY = "modify", "Modify Existing"
+# What the source picker calls each mode.
+RAG_MODE_NAMES = {
+    RagMode.NAIVE: "Fast",
+    RagMode.ADVANCED: "Thorough",
+    RagMode.AGENTIC: "Autonomous",
+    RagMode.GRAPH: "Graph",
+}
 
 
 class ToolCallStatus(models.TextChoices):
@@ -130,9 +105,17 @@ class ToolApprovalDecision(models.TextChoices):
     SKIP = "skip", "Skip"
 
 
+# Around what DARE tells the model in the history. A model that writes a note of its own
+# copies ours, so the reader never gets to see one.
+DARE_NOTE_START = "<dare-note>"
+DARE_NOTE_END = "</dare-note>"
+
 # Longer tool results are searched in later turns instead of being replayed.
 TOOL_RESULT_HISTORY_MAX_CHARS = 2000
 SEARCH_TOOL_RESULTS = "search_tool_results"
+# Whose results are never searched: a search only copies passages of the others, and a
+# skill can simply be read again.
+UNSEARCHED_TOOLS = frozenset({SEARCH_TOOL_RESULTS, USE_SKILL})
 # A service can answer a failed call with a whole error page.
 MAX_TOOL_ERROR_CHARS = 2000
 
@@ -204,10 +187,6 @@ Please analyze:
 
 Provide your assessment in a clear, encouraging format that helps track their progress toward the learning goals."""
 
-# Artifact configuration defaults
-DEFAULT_ARTIFACT_SECTIONS_PER_ITERATION = 3
-DEFAULT_ARTIFACT_MAX_ITERATIONS = 5
-
 
 # Error codes and messages
 class ErrorCode:
@@ -240,10 +219,11 @@ class ErrorCode:
     EDIT_ERROR = "edit_error"
     FINALIZE_ERROR = "finalize_error"
 
-    # Artifact errors
-    ARTIFACT_ERROR = "artifact_error"
-    ARTIFACT_NOT_FOUND = "artifact_not_found"
-    ARTIFACT_ALREADY_COMPLETE = "artifact_already_complete"
+
+# An answer that ran and failed; a refused send has its own alert in the chat.
+ANSWER_ERROR_CODES = frozenset(
+    {ErrorCode.AI_RESPONSE_ERROR, ErrorCode.STREAM_ERROR, ErrorCode.FINALIZE_ERROR}
+)
 
 
 class ErrorMessage:
@@ -287,12 +267,6 @@ class ErrorMessage:
     EDIT_ERROR = "Failed to edit message"
     FINALIZE_ERROR = "Failed to finalize message"
 
-    # Artifact errors
-    ARTIFACT_ERROR = "Failed to generate artifact"
-    ARTIFACT_NOT_FOUND = "Artifact not found"
-    ARTIFACT_ALREADY_COMPLETE = "Artifact is already complete"
-    MISSING_ARTIFACT_ID = "Missing artifact_id"
-
 
 # ============================================================================
 # Conversation Sharing Constants
@@ -318,67 +292,3 @@ class SharingErrorMessage:
     CONVERSATION_NOT_FOUND = "Conversation not found"
     CONVERSATION_NOT_PUBLISHED = "Conversation not found or not published"
     CANNOT_PUBLISH_FORKED = "Cannot publish forked conversations. Only original conversations can be published."
-
-
-# Extension-to-Renderer Mapping for unified artifact system
-ARTIFACT_RENDERERS = {
-    ".json": "chart",  # application/vnd.dare.chart+json
-    ".mmd": "mermaid",  # text/mermaid
-    ".docx": "docx",
-    ".md": "markdown",
-    ".py": "code",
-    ".js": "code",
-    ".ts": "code",
-    ".jsx": "react",
-    ".tsx": "react",
-    ".html": "iframe",
-    ".svg": "svg",
-    ".pptx": "pptx",
-}
-
-# Content type mappings for artifacts
-ARTIFACT_CONTENT_TYPES = {
-    "chart": "application/vnd.dare.chart+json",
-    "diagram": "text/mermaid",
-    "docx": "application/vnd.dare.docx+json",
-    "pptx": "application/vnd.dare.pptx+json",
-    "document": "text/markdown",
-    "code": "text/plain",
-    "react": "application/vnd.dare.react+jsx",
-    "pdf": "application/pdf",
-    "html": "text/html",
-    "svg": "image/svg+xml",
-}
-
-# source_tool for artifacts a user opens from a chat code block.
-SNIPPET_ARTIFACT_SOURCE_TOOL = "code_block"
-
-# Fenced-code language -> (artifact type, file extension).
-SNIPPET_ARTIFACT_LANGUAGES = {
-    "jsx": (ArtifactType.REACT, "jsx"),
-    "tsx": (ArtifactType.REACT, "tsx"),
-    "html": (ArtifactType.HTML, "html"),
-    "svg": (ArtifactType.SVG, "svg"),
-    "mermaid": (ArtifactType.DIAGRAM, "mmd"),
-    "python": (ArtifactType.CODE, "py"),
-    "py": (ArtifactType.CODE, "py"),
-    "javascript": (ArtifactType.CODE, "js"),
-    "js": (ArtifactType.CODE, "js"),
-    "typescript": (ArtifactType.CODE, "ts"),
-    "ts": (ArtifactType.CODE, "ts"),
-    "java": (ArtifactType.CODE, "java"),
-    "c": (ArtifactType.CODE, "c"),
-    "cpp": (ArtifactType.CODE, "cpp"),
-    "csharp": (ArtifactType.CODE, "cs"),
-    "go": (ArtifactType.CODE, "go"),
-    "rust": (ArtifactType.CODE, "rs"),
-    "ruby": (ArtifactType.CODE, "rb"),
-    "php": (ArtifactType.CODE, "php"),
-    "sql": (ArtifactType.CODE, "sql"),
-    "css": (ArtifactType.CODE, "css"),
-    "bash": (ArtifactType.CODE, "sh"),
-    "shell": (ArtifactType.CODE, "sh"),
-    "r": (ArtifactType.CODE, "r"),
-    "json": (ArtifactType.CODE, "json"),
-    "yaml": (ArtifactType.CODE, "yaml"),
-}

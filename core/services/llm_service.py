@@ -3,6 +3,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
+from api_keys.constants import BillingModeChoice
 from conversations.constants import Provider, ProviderTool, SenderType
 from conversations.models import LLM, Conversation, Message
 from core.integrations import ToolFetcher
@@ -61,6 +62,9 @@ logger = logging.getLogger(__name__)
 
 class AIService(ABC):
     """Abstract base class for AI services."""
+
+    # Who pays for its calls; set from the credentials it was built with.
+    billing_mode: str = BillingModeChoice.WALLET
 
     @abstractmethod
     async def stream_chat_completion(
@@ -457,6 +461,8 @@ class LLMService:
             quality=quality if quality in GPT_IMAGE_QUALITIES else "auto",
             images=images,
         ):
+            if usage:
+                usage["billing_mode"] = ai_service.billing_mode
             yield chunk, usage
 
     async def _execute_audio_transcription(
@@ -516,7 +522,7 @@ class LLMService:
                 structured_spec=request.generation.structured_spec,
             )
             logger.info(
-                f"[LLMService] Structured output response received: {text[:200]}..."
+                f"[LLMService] Structured output response received: {len(text)} chars"
             )
             yield text, None
         else:
@@ -530,12 +536,15 @@ class LLMService:
                 images=all_images,
                 tools=llm_tools,
             )
-            async for chunk, usage in self._stream_legacy_chunks(event_stream):
+            async for chunk, usage in self._stream_legacy_chunks(
+                event_stream, ai_service.billing_mode
+            ):
                 yield chunk, usage
 
     @staticmethod
     async def _stream_legacy_chunks(
         event_stream: AsyncGenerator[LLMStreamEvent, None],
+        billing_mode: str,
     ) -> AsyncGenerator[Tuple[str, Optional[Dict]], None]:
         """Downgrade a typed event stream to the legacy (chunk, usage) contract.
 
@@ -544,7 +553,8 @@ class LLMService:
         synthetic frame if no usage frame follows them) — exactly the shape
         pre-event consumers of ``query()`` were built against. Tool-call
         lifecycle events (start/args progress) have no legacy equivalent and
-        are dropped here; consumers that want them use ``stream_round()``.
+        are dropped here; consumers that want them use ``stream_round()``. A reply
+        that reached its token limit is only logged.
         """
         ready_tool_calls: List[Dict[str, str]] = []
         tool_calls_delivered = False
@@ -552,10 +562,12 @@ class LLMService:
         async for event in event_stream:
             if event.kind is StreamEventKind.TEXT_DELTA:
                 yield event.text, None
+            elif event.kind is StreamEventKind.OUT_OF_TOKENS:
+                logger.warning("[LLMService] A reply was cut short at its token limit")
             elif event.kind is StreamEventKind.TOOL_CALL_READY and event.tool_call:
                 ready_tool_calls.append(event.tool_call.to_payload_dict())
             elif event.kind is StreamEventKind.USAGE and event.usage is not None:
-                usage = dict(event.usage)
+                usage = {**event.usage, "billing_mode": billing_mode}
                 if ready_tool_calls:
                     usage["tool_calls"] = list(ready_tool_calls)
                     tool_calls_delivered = True
@@ -602,6 +614,12 @@ class LLMService:
                 api_key=await get_provider_api_key(llm.provider),
             )
 
+        service = self._service_for(llm, creds)
+        service.billing_mode = creds.billing_mode
+        return service
+
+    @staticmethod
+    def _service_for(llm: LLM, creds: ResolvedDispatchCredentials) -> AIService:
         # LITELLM short-circuit: the proxy is one OpenAI-compatible endpoint
         # whatever the underlying vendor, so dispatch goes to the transport
         # built for that — never to a provider-native service, whose dialect

@@ -1,6 +1,8 @@
 from django.db import models
 from django.utils.translation import gettext_lazy as _
 
+from api_keys.constants import BillingModeChoice
+
 APP_NAME = "billing"
 
 # Transaction-history platform filter value that spans every auth source.
@@ -47,6 +49,14 @@ class UserWalletPreferenceTypeChoice(models.TextChoices):
     LITELLM = "LITELLM", _("LiteLLM Key")
 
 
+# How a call is billed, by the wallet whose key answered it.
+BILLING_MODE_BY_WALLET = {
+    UserWalletPreferenceTypeChoice.DARE: BillingModeChoice.WALLET,
+    UserWalletPreferenceTypeChoice.BYO: BillingModeChoice.OWN_API,
+    UserWalletPreferenceTypeChoice.LITELLM: BillingModeChoice.LITELLM,
+}
+
+
 LITELLM_SPEND_LIMIT_REACHED = "LITELLM_SPEND_LIMIT_REACHED"
 
 DEFAULT_REFILL_AMOUNT = "5.00"
@@ -54,3 +64,6 @@ DEFAULT_REFILL_PERIOD_DAYS = 30
 
 # Periods a user can narrow their usage to; any other value covers all time.
 USAGE_PERIOD_DAYS = {"7d": 7, "30d": 30, "90d": 90}
+
+# A DARE wallet below this is worth telling its owner about.
+LOW_WALLET_USD = 1

@@ -40,6 +40,7 @@ class _QuillmarkChainLLMService:
             ],
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
             held_tools={},
         )
 
@@ -131,6 +132,7 @@ class _ClaudeInterleavedLLMService:
             tools=[{"name": "quillmark__get_spec"}],
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
             held_tools={},
         )
 
@@ -191,6 +193,7 @@ class _ClaudeWebThenDareLLMService:
             tools=[{"name": "search_documents"}],
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
             held_tools={},
         )
 

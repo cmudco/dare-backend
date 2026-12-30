@@ -45,6 +45,7 @@ class _TextOnlyLLMService:
             tools=None,
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
             held_tools={},
         )
 
@@ -64,6 +65,7 @@ class _AgenticLLMService:
             tools=[{"name": "search_documents"}],
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
             held_tools={},
         )
 
@@ -157,6 +159,7 @@ class WorkflowMcpExecutionTests(SimpleTestCase):
             emitter=None,
             store=binding.store,
             policy=binding.policy,
+            offered_tools=frozenset({"github__get_issue"}),
         )
 
         mcp_result = {"content": [{"type": "text", "text": "Issue #12 summary"}]}

@@ -12,12 +12,13 @@ from django.db.models.functions import Length
 from rest_framework import serializers
 
 from conversations.constants import (
-    SEARCH_TOOL_RESULTS,
     TOOL_RESULT_HISTORY_MAX_CHARS,
+    UNSEARCHED_TOOLS,
     ToolCallStatus,
 )
 from conversations.models import Conversation, Message, MessageToolCall
 from core.services.dtos import LLMQueryRequest
+from core.services.model_capabilities import can_use_tools
 
 PASSAGE_CHARS = 1200
 PASSAGE_OVERLAP_CHARS = 200
@@ -37,14 +38,14 @@ def _saved_results(conversation: Conversation) -> QuerySet[MessageToolCall]:
             message__is_deleted=False,
             status=ToolCallStatus.COMPLETED,
         )
-        .exclude(tool_name=SEARCH_TOOL_RESULTS)
+        .exclude(tool_name__in=UNSEARCHED_TOOLS)
         .filter(model_text__gt="")
         .order_by("id")
     )
 
 
 def offers_result_search(conversation: Conversation, request: LLMQueryRequest) -> bool:
-    return (
+    return can_use_tools(request.llm) and (
         request.requires_mcp_tools()
         or not LONG_RESULT_TOOLS.isdisjoint(request.dare_tool_slugs)
         or _saved_results(conversation)

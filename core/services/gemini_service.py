@@ -430,7 +430,8 @@ class GeminiService:
                 func_decl = types.FunctionDeclaration(
                     name=func.get("name", ""),
                     description=func.get("description", ""),
-                    parameters=func.get("parameters", {}),
+                    # Not ``parameters``: Gemini refuses additionalProperties there.
+                    parameters_json_schema=func.get("parameters", {}),
                 )
                 function_declarations.append(func_decl)
 
@@ -504,12 +505,9 @@ class GeminiService:
         response = await self._generate_with_schema(
             messages, max_tokens, temperature, response_mime_type, response_schema
         )
-        logger.info(f"[Gemini] Native API response received: {str(response)[:200]}...")
+        logger.info("[Gemini] Native API response received")
 
-        # Extract and return field value
-        extracted_value = self._extract_field_value(response, structured_spec)
-        logger.info(f"[Gemini] Extracted field value: {extracted_value}")
-        return extracted_value
+        return self._extract_field_value(response, structured_spec)
 
     async def _generate_with_schema(
         self,

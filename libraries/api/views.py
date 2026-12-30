@@ -3,6 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from libraries.api.ask_dare import LIBRARIES
 from libraries.api.serializers import SharedLibrarySerializer
 from libraries.models import SharedLibrary, UserLibraryAccess
 
@@ -16,6 +17,7 @@ class SharedLibraryViewSet(viewsets.ReadOnlyModelViewSet):
 
     serializer_class = SharedLibrarySerializer
     permission_classes = [IsAuthenticated]
+    ask_dare = LIBRARIES
     queryset = SharedLibrary.active_objects.all()
 
     def get_serializer_context(self):

@@ -6,7 +6,7 @@ Executes LLM calls with configured parameters. Pipeline pattern:
     call LLM → save citations → bill → mark completed → return result
 """
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from channels.db import database_sync_to_async
 from django.utils import timezone
@@ -19,7 +19,7 @@ from core.services.llm_helpers.retrieval_targets import ChatRetrievalTarget
 from core.services.tool_loop.binding import ArtifactHost
 from core.services.tool_loop.policy import RunFreely, ToolLoopPolicy
 from dare_tools.services.retrieval_tool_executor import RetrievalScope
-from feature_flags.constants import ENABLE_RAG
+from feature_flags.constants import ENABLE_ARTIFACTS, ENABLE_RAG
 from feature_flags.services import is_flag_enabled_for_user
 from workflows.constants import WorkflowRunStepStatus
 from workflows.handlers.base import (ExecutionNode, NodeExecutionContext,
@@ -28,7 +28,7 @@ from workflows.handlers.event_emitter import EventEmitter
 from workflows.handlers.execution_base import BaseExecutionHandler
 from workflows.handlers.utils import (LLMDefaults, NodeDataValidator, NodeType,
                                       StepMessagePreparer)
-from workflows.models import StepNodeData, WorkflowRun, WorkflowRunStep
+from workflows.models import StepNodeData, WorkflowRunStep
 from workflows.services.citation_serialization import (
     serialize_step_artifacts, serialize_step_citations,
     serialize_step_tool_calls)
@@ -67,14 +67,18 @@ class StepNodeHandler(BaseExecutionHandler):
             started_at = await self._mark_running(run_step)
             await emitter.step_started(node.id, node.label, "step", started_at)
 
+            llm = await self._get_llm_for_step(step_data)
+            user = await self._get_user_from_workflow_run(context.workflow_run)
+            await self._require_credit(user, llm)
+
             message = await self._prepare_message(step_data, context, node.id)
-            response, token_usage = await self._call_llm(step_data, message, context, run_step, emitter, node.id)
+            response, token_usage = await self._call_llm(step_data, llm, message, context, run_step, emitter, node.id)
 
             await self._save_web_search_sources(run_step, token_usage)
             # A chat-driven run is billed once on the chat message, with every
             # participant's own rates summed there.
             if context.turn is None:
-                await self._bill(step_data, context.workflow_run, node, token_usage)
+                await self._process_billing(token_usage, llm, user, node)
             await self._mark_completed(run_step, response)
 
             execution_time = (timezone.now() - start_time).total_seconds()
@@ -154,6 +158,7 @@ class StepNodeHandler(BaseExecutionHandler):
     async def _call_llm(
         self,
         step_data: StepNodeData,
+        llm: LLM,
         message: str,
         context: NodeExecutionContext,
         run_step: WorkflowRunStep,
@@ -161,7 +166,6 @@ class StepNodeHandler(BaseExecutionHandler):
         node_id: str,
     ) -> tuple[str, Dict]:
         """Build the LLM request and stream the response."""
-        llm = await self._get_llm_for_step(step_data)
         config = await self._get_step_execution_config(step_data, context)
 
         if context.turn is not None:
@@ -272,23 +276,6 @@ class StepNodeHandler(BaseExecutionHandler):
                 sources=token_usage["web_search_sources"],
             )
 
-    async def _bill(
-        self,
-        step_data: StepNodeData,
-        workflow_run: WorkflowRun,
-        node: ExecutionNode,
-        token_usage: Optional[Dict],
-    ) -> None:
-        """Process billing for the step execution."""
-        user = await self._get_user_from_workflow_run(workflow_run)
-        llm = await self._get_llm_for_step(step_data)
-        await self._process_billing(
-            token_usage=token_usage,
-            llm=llm,
-            user=user,
-            step_node_id=node.db_node.id,
-        )
-
     async def _mark_completed(
         self,
         run_step: WorkflowRunStep,
@@ -328,6 +315,7 @@ class StepNodeHandler(BaseExecutionHandler):
             tokens = {
                 "input": token_usage.get("input_tokens", 0),
                 "output": token_usage.get("output_tokens", 0),
+                "billingMode": token_usage.get("billing_mode"),
             }
 
         metadata = None
@@ -395,6 +383,8 @@ class StepNodeHandler(BaseExecutionHandler):
                 content_file_ids = config['content_file_ids']
                 if context.batch_file_id not in content_file_ids:
                     config['content_file_ids'] = [context.batch_file_id] + content_file_ids
+            if not is_flag_enabled_for_user(workflow.user, ENABLE_ARTIFACTS):
+                config['enable_artifacts'] = False
             if not is_flag_enabled_for_user(workflow.user, ENABLE_RAG):
                 for key in ('content_file_ids', 'embedding_file_ids', 'tag_ids', 'library_ids'):
                     config[key] = []

@@ -32,6 +32,7 @@ from mcp.services.mcp_gateway import (
 )
 from mcp.constants import MCPAuthType, MCPServerReview
 from mcp.models import MCPServer, UserMCPConnection, MCPToolExecution
+from mcp.api.ask_dare import SERVICE_CALLS, SERVICES
 from mcp.api.serializers import (
     MCPServerCreateSerializer,
     MCPServerReviewSerializer,
@@ -44,11 +45,13 @@ from mcp.api.serializers import (
     ConnectionTestResultSerializer,
     OAuthStartSerializer,
 )
+from mcp.services.connection_news import connection_changed
 from mcp.services.credential_service import MCPCredentialService
 from mcp.services.mcp_manager import mcp_manager, MCPManagerError
 from mcp.services.oauth_service import mcp_oauth_service, MCPOAuthError
 from mcp.services.server_access import (reviews_servers, user_connections,
                                         visible_servers)
+from research.api.permissions import IsResearchFeatureEnabled
 from research.models import ResearchProject
 from research.services.tool_readiness import mark_tools_connected
 
@@ -72,6 +75,7 @@ class MCPServerViewSet(
     """
     serializer_class = MCPServerSerializer
     permission_classes = [IsAuthenticated]
+    ask_dare = SERVICES
     lookup_field = 'slug'
 
     def get_permissions(self):
@@ -224,6 +228,7 @@ class UserMCPConnectionViewSet(viewsets.ModelViewSet):
         connection.is_active = False
         connection.encrypted_credentials = {}
         connection.save(update_fields=['is_active', 'encrypted_credentials', 'updated_at'])
+        connection_changed(connection)
 
         return Response(
             {'message': f'Disconnected from {connection.server.name}'},
@@ -324,6 +329,7 @@ class MCPToolExecutionViewSet(viewsets.ReadOnlyModelViewSet):
     """
     serializer_class = MCPToolExecutionSerializer
     permission_classes = [IsAuthenticated]
+    ask_dare = SERVICE_CALLS
 
     def get_queryset(self):
         queryset = MCPToolExecution.active_objects.filter(
@@ -383,6 +389,7 @@ def oauth_callback(request):
             'is_deleted',
             'updated_at',
         ])
+        connection_changed(connection)
     except (MCPServer.DoesNotExist, get_user_model().DoesNotExist):
         return _oauth_callback_response("", "error", "OAuth connection target no longer exists")
     except MCPOAuthError as e:
@@ -452,7 +459,11 @@ class MCPGatewayView(APIView):
     POST /mcp/api/gateway/  — one MCP JSON-RPC message.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsAuthenticated,
+        IsResearcherOrAbove,
+        IsResearchFeatureEnabled,
+    ]
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
 

@@ -7,6 +7,7 @@ from django.utils.translation import gettext_lazy as _
 from assistant.constants import (
     PAGE_PATH_MAX_LENGTH,
     SUGGESTION_SUBJECT_MAX_LENGTH,
+    SUMMARY_MAX_LENGTH,
     AssistantMessageStatus,
     AssistantRole,
     ProposalStatus,
@@ -63,7 +64,8 @@ class AssistantKnowledgeSource(BaseModel):
 
 
 class AssistantThread(BaseModel):
-    """One assistant conversation. A user has at most one open thread."""
+    """One conversation with the assistant: Today, where all news arrives, the
+    channel of a project, or a chat the user started."""
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -71,10 +73,16 @@ class AssistantThread(BaseModel):
         related_name="assistant_threads",
         help_text=_("User the thread belongs to."),
     )
-    closed_at = models.DateTimeField(
+    is_today = models.BooleanField(
+        default=False, help_text=_("The user's main thread; there is one.")
+    )
+    project = models.ForeignKey(
+        "projects.PersonalProject",
+        on_delete=models.CASCADE,
         null=True,
         blank=True,
-        help_text=_("When the user started a new chat; null for the open thread."),
+        related_name="assistant_threads",
+        help_text=_("The project this thread is the channel of."),
     )
 
     objects = models.Manager()
@@ -87,14 +95,16 @@ class AssistantThread(BaseModel):
         constraints = [
             models.UniqueConstraint(
                 fields=["user"],
-                condition=Q(closed_at__isnull=True),
-                name="unique_open_assistant_thread",
-            )
+                condition=Q(is_today=True),
+                name="unique_today_assistant_thread",
+            ),
+            models.UniqueConstraint(
+                fields=["user", "project"], name="unique_project_assistant_thread"
+            ),
         ]
 
     def __str__(self):
-        state = "open" if self.closed_at is None else "closed"
-        return f"Assistant thread {self.pk} ({self.user_id}, {state})"
+        return f"Assistant thread {self.pk} ({self.user_id})"
 
 
 class AssistantMessage(BaseModel):
@@ -112,6 +122,14 @@ class AssistantMessage(BaseModel):
         help_text=_("Who wrote the message."),
     )
     content = models.TextField(blank=True, default="", help_text=_("Message text."))
+    notification = models.ForeignKey(
+        "notifications.Notification",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assistant_messages",
+        help_text=_("The news a question is about, when the user asked about one."),
+    )
     status = models.CharField(
         max_length=16,
         choices=AssistantMessageStatus.choices,
@@ -180,7 +198,7 @@ class AssistantProposal(BaseModel):
         help_text=_("Assistant answer that presented the proposal."),
     )
     summary = models.CharField(
-        max_length=500, help_text=_("One-line description of the plan.")
+        max_length=SUMMARY_MAX_LENGTH, help_text=_("One-line description of the plan.")
     )
     plan = models.JSONField(
         help_text=_("{actions: [{id, type, name, files, conversations, status, ...}]}.")
