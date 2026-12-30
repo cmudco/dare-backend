@@ -33,12 +33,14 @@ logger = logging.getLogger(__name__)
 class WorkflowToolLoopStore:
     """Persists one workflow step's tool calls and context trace."""
 
-    def __init__(self, run_step: WorkflowRunStep) -> None:
+    def __init__(
+        self, run_step: WorkflowRunStep, conversation: Optional[Any] = None
+    ) -> None:
         self._run_step = run_step
         self.turn_key = f"ws{run_step.id}"
         # One target per step run: its once-per-turn trace reset must
         # survive across repeated search_documents calls in the same loop.
-        self.retrieval_target = WorkflowRetrievalTarget(run_step)
+        self.retrieval_target = WorkflowRetrievalTarget(run_step, conversation)
 
     @database_sync_to_async
     def clear_prior_tool_calls(self) -> None:
@@ -149,6 +151,7 @@ class WorkflowToolLoopBinding:
         emitter: EventEmitter,
         send_callback: Any,
         policy: ToolLoopPolicy,
+        conversation: Optional[Any] = None,
     ) -> None:
         # Chat-only context: tools that require a Message/Conversation
         # error cleanly inside the execution service.
@@ -169,7 +172,7 @@ class WorkflowToolLoopBinding:
                 "runStepId": run_step.id,
             },
         )
-        self.store = WorkflowToolLoopStore(run_step)
+        self.store = WorkflowToolLoopStore(run_step, conversation)
         self.sink = WorkflowStreamSink(emitter, node_id)
         self.gate = WorkflowBillingGate()
         self.policy = policy

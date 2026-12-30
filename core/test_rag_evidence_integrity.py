@@ -369,7 +369,7 @@ class EvidencePreservationTests(SimpleTestCase):
                 file_ids=(7,),
                 top_k=2,
                 trace=True,
-                citations=CitationLedger({("file:9", n): n for n in range(1, 5)}),
+                citations=CitationLedger(last=4),
             )
         )
         self.assertEqual([c.chunk_index for c in result.chunks], [0])

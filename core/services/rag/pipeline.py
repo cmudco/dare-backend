@@ -251,6 +251,7 @@ class RetrievalPipeline:
                         passages,
                     ),
                     question=f"{request.query} {plan.rewritten_query}",
+                    show_tags=not request.citations or request.citations.show_tags,
                 )
             except Exception:
                 logger.exception("Stored connections could not be loaded")
