@@ -134,6 +134,19 @@ def _persisted_snippets(message_obj: Any) -> List[Dict[str, Any]]:
     ]
 
 
+@database_sync_to_async
+def _passages_given(message_obj: Any) -> List[str]:
+    """The sources of the passages a reply was given, each with its tags.
+
+    Kept with the reply, because its passages leave with their file.
+    """
+    tags: Dict[str, List[str]] = {}
+    snippets = message_obj.snippets.select_related("file", "library")
+    for snippet in snippets.defer("text").order_by("citation_tag"):
+        tags.setdefault(snippet.source_name, []).append(f"[S{snippet.citation_tag}]")
+    return [" ".join([name, *source_tags]) for name, source_tags in tags.items()]
+
+
 RECENT_TURNS_FOR_RETRIEVAL = 4
 RECENT_TURN_CHARS = 1200
 
@@ -338,6 +351,8 @@ async def build_standard_messages(
             stage["threshold"] = request.context.document_similarity_threshold
             stage["topK"] = request.context.max_context_snippets
             stage["injectedBlocks"] = len(messages) - before_retrieval
+            if stage["injectedBlocks"] and request.message_obj is not None:
+                stage["passages"] = await _passages_given(request.message_obj)
             if retrieval_failures:
                 # Without this the UI cannot tell "nothing matched" from "the
                 # vector store never answered" — both render as zero blocks.

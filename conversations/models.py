@@ -951,6 +951,9 @@ class Conversation(BaseModel):
                         is_edited=original_message.is_edited,
                         is_regenerated=original_message.is_regenerated,
                         original_message=original_message.original_message,
+                        context_trace=(
+                            original_message.context_trace if include_snippets else None
+                        ),
                         # Don't copy usage metrics
                         input_tokens=None,
                         output_tokens=None,

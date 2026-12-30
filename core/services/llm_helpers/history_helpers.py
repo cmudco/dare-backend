@@ -21,11 +21,13 @@ from django.db.models.functions import Left, Length
 
 from artifacts.constants import MAKE
 from conversations.constants import (
+    DARE_NOTE_END,
+    DARE_NOTE_START,
     MAX_TOOL_ROUNDS,
     TOOL_RESULT_HISTORY_MAX_CHARS,
     SenderType,
 )
-from conversations.models import Conversation, Message, MessageToolCall, Snippet
+from conversations.models import Conversation, Message, MessageToolCall
 from core.services.provider_tool_requests import REQUESTED_TOOLS
 
 from .db_helpers import convert_file_to_base64_dict
@@ -53,36 +55,36 @@ WEB_SOURCES_HISTORY_NOTE = (
 )
 
 
+def _note(text: str) -> Dict[str, str]:
+    """A user turn that DARE wrote, told apart from what the user said."""
+    return {"role": "user", "content": f"{DARE_NOTE_START}\n{text}\n{DARE_NOTE_END}"}
+
+
 def files_read_turn(names: List[str]) -> Dict[str, str]:
     """Note naming the files a user turn read in full, sent then and in every replay.
 
     Identical text both times keeps each prompt a prefix of the next, so caches hit.
     """
-    return {
-        "role": "user",
-        "content": (
-            f"[Full text of {', '.join(names)} was in the prompt for this turn. "
-            "File text is dropped from history after its turn, so later turns "
-            "see only this note; answers on this turn were grounded in that "
-            "text.]"
-        ),
-    }
+    return _note(
+        f"Full text of {', '.join(names)} was in the prompt for this turn. "
+        "File text is dropped from history after its turn, so later turns "
+        "see only this note; answers on this turn were grounded in that "
+        "text."
+    )
 
 
-def passages_read_turn(sources: List[str]) -> Dict[str, str]:
-    """Note naming the sources of the passages that a past turn was given.
+def found_for_turn(found: List[str]) -> Dict[str, str]:
+    """Note naming what DARE had found for a past question.
 
-    Without it the model finds a sourced answer with no trace of its passages, and
-    takes it back as made up.
+    Without it the model finds an answer with no trace of its source, and takes it
+    back as made up.
     """
-    return {
-        "role": "user",
-        "content": (
-            f"[Passages from {', '.join(sources)} were in the prompt for this turn. "
-            "Passages are dropped from history after their turn, so later turns see "
-            "only this note; the answer on this turn was grounded in those passages.]"
-        ),
-    }
+    return _note(
+        f"DARE found this for the next question: {'; '.join(found)}. It was in the "
+        "prompt for that turn and is dropped from history afterwards, so you see only "
+        "this note. The answer was grounded in it: that you no longer see it is no "
+        "reason to correct the answer."
+    )
 
 
 def _stages(reply: Optional[Message], kind: str) -> List[Dict[str, Any]]:
@@ -103,19 +105,20 @@ def _files_read(reply: Optional[Message]) -> List[str]:
     ]
 
 
-def _passage_sources(reply: Optional[Message]) -> List[str]:
-    """The sources whose passages were put in a reply's prompt, each with its tags.
+def _found_for(reply: Optional[Message]) -> List[str]:
+    """What search and memory had put in a reply's prompt, by its context trace.
 
-    Passages that the model searched for itself stand in its tool calls instead.
+    What the model searched for itself stands in its tool calls instead.
     """
-    if not any(stage.get("injectedBlocks") for stage in _stages(reply, "retrieval")):
-        return []
-    tags: Dict[str, List[str]] = {}
-    for snippet in reply.snippets.all():
-        source_tags = tags.setdefault(snippet.source_name, [])
-        if snippet.citation_tag:
-            source_tags.append(f"[S{snippet.citation_tag}]")
-    return [" ".join([name, *source_tags]) for name, source_tags in tags.items()]
+    passages = [
+        source
+        for stage in _stages(reply, "retrieval")
+        for source in stage.get("passages", [])
+    ]
+    found = [f"passages from {', '.join(passages)}"] if passages else []
+    if any(stage.get("count") for stage in _stages(reply, "memory")):
+        found.append("what it remembers about the user")
+    return found
 
 
 @database_sync_to_async
@@ -158,19 +161,6 @@ def get_conversation_history(
                 ),
             ),
             "web_search_sources",
-            Prefetch(
-                "snippets",
-                queryset=Snippet.active_objects.select_related("file", "library")
-                .only(
-                    "message",
-                    "source_ref",
-                    "citation_tag",
-                    "file__name",
-                    "library__name",
-                    "library__slug",
-                )
-                .order_by("citation_tag", "id"),
-            ),
         )
         .order_by("-created_at")
     )
@@ -231,9 +221,9 @@ def get_conversation_history(
             files_read = _files_read(replies.get(msg.id))
             if files_read:
                 result.append(files_read_turn(files_read))
-            passage_sources = _passage_sources(replies.get(msg.id))
-            if passage_sources:
-                result.append(passages_read_turn(passage_sources))
+            found = _found_for(replies.get(msg.id))
+            if found:
+                result.append(found_for_turn(found))
             content = (
                 parts
                 if any(part["type"] == "image_url" for part in parts)

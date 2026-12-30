@@ -4,8 +4,8 @@ from django.test import SimpleTestCase, TransactionTestCase
 from conversations.constants import ConversationSource, SenderType
 from conversations.models import Conversation, Message, Snippet
 from core.services.llm_helpers.history_helpers import (
+    found_for_turn,
     get_conversation_history,
-    passages_read_turn,
 )
 from core.services.llm_helpers.retrieval_targets import (
     ChatRetrievalTarget,
@@ -117,35 +117,45 @@ class EarlierCitationsTests(TransactionTestCase):
             sorted(tags.values_list("chunk_index", "citation_tag")), [(0, 1), (4, 2)]
         )
 
-    def test_history_names_the_passages_behind_a_past_answer(self):
+    def test_history_says_what_a_past_answer_was_grounded_in(self):
         question = Message.active_objects.create(
             conversation=self.conversation,
             sender_type=SenderType.PLAYER,
             message="Why?",
         )
         reply = self.reply((4, 2), (0, 1))
-        Message.active_objects.create(
-            conversation=self.conversation, sender_type=SenderType.PLAYER, message="So?"
-        )
-        answering = self.reply()
-        for blocks, expected in (
-            (1, [passages_read_turn(["report.md [S1] [S2]"])]),
-            (0, []),  # the model searched for itself, so its tool calls hold them
-        ):
-            reply.context_trace = {
-                "stages": [{"kind": "retrieval", "injectedBlocks": blocks}]
-            }
-            reply.save()
+        reply.context_trace = {
+            "stages": [
+                {"kind": "retrieval", "passages": ["report.md [S1] [S2]"]},
+                {"kind": "memory", "count": 1},
+            ]
+        }
+        reply.save()
+        copy = self.conversation.clone()
+        # The file and its passages go for good; what the answer cites stays.
+        self.file.delete()
 
-            history = async_to_sync(get_conversation_history)(
-                self.conversation, before=answering
-            )
-
-            self.assertEqual(
-                history,
-                [
-                    *expected,
-                    {"role": "user", "content": question.message},
-                    {"role": "assistant", "content": reply.message},
-                ],
-            )
+        for chat in (self.conversation, copy):
+            with self.subTest(copied=chat is copy):
+                Message.active_objects.create(
+                    conversation=chat, sender_type=SenderType.PLAYER, message="So?"
+                )
+                answering = Message.active_objects.create(
+                    conversation=chat, sender_type=SenderType.AI_ASSISTANT, message=""
+                )
+                history = async_to_sync(get_conversation_history)(
+                    chat, before=answering
+                )
+                self.assertEqual(
+                    history,
+                    [
+                        found_for_turn(
+                            [
+                                "passages from report.md [S1] [S2]",
+                                "what it remembers about the user",
+                            ]
+                        ),
+                        {"role": "user", "content": question.message},
+                        {"role": "assistant", "content": reply.message},
+                    ],
+                )
