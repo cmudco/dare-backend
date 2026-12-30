@@ -21,7 +21,7 @@ from core.services.llm_helpers.db_helpers import (
     get_referenced_conversations_context,
     get_referenced_summaries_context,
 )
-from core.services.llm_helpers.history_helpers import files_read_turn
+from core.services.llm_helpers.history_helpers import files_read_turn, found_for_turn
 from core.services.llm_helpers.standard_message_helpers import (
     _recent_turns,
     append_document_access_status,
@@ -142,7 +142,9 @@ class RecentTurnsTests(SimpleTestCase):
         asked = {"role": "user", "content": "How tall is it now?"}
         note = {"role": "user", "content": f"{DARE_NOTE_START}\nbars(1)"}
 
-        self.assertEqual(_recent_turns([asked, note]), ["user: How tall is it now?"])
+        turns = [asked, note, files_read_turn(["a.pdf"]), found_for_turn(["b.pdf"])]
+
+        self.assertEqual(_recent_turns(turns), ["user: How tall is it now?"])
 
 
 HELENS = {

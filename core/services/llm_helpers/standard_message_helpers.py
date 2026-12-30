@@ -124,11 +124,7 @@ def _persisted_snippets(message_obj: Any) -> List[Dict[str, Any]]:
     """
     return [
         {
-            "ref": (
-                snippet.file.name
-                if snippet.file
-                else snippet.source_ref or str(snippet.library or "")
-            ),
+            "ref": snippet.source_name,
             "score": snippet.similarity_score,
             "preview": " ".join((snippet.text or "").split())[:90],
         }
@@ -136,6 +132,26 @@ def _persisted_snippets(message_obj: Any) -> List[Dict[str, Any]]:
         .select_related("file", "library")
         .order_by("-similarity_score")
     ]
+
+
+@database_sync_to_async
+def _passages_given(message_obj: Any) -> List[str]:
+    """The sources of the passages a reply was given, each with its tags.
+
+    Kept with the reply, because its passages leave with their file.
+    """
+    tags: Dict[str, List[str]] = {}
+    snippets = message_obj.snippets.select_related("file", "library").only(
+        "message",
+        "citation_tag",
+        "source_ref",
+        "file__name",
+        "library__name",
+        "library__slug",
+    )
+    for snippet in snippets.order_by("citation_tag"):
+        tags.setdefault(snippet.source_name, []).append(f"[S{snippet.citation_tag}]")
+    return [" ".join([name, *source_tags]) for name, source_tags in tags.items()]
 
 
 RECENT_TURNS_FOR_RETRIEVAL = 4
@@ -342,6 +358,8 @@ async def build_standard_messages(
             stage["threshold"] = request.context.document_similarity_threshold
             stage["topK"] = request.context.max_context_snippets
             stage["injectedBlocks"] = len(messages) - before_retrieval
+            if stage["injectedBlocks"] and request.message_obj is not None:
+                stage["passages"] = await _passages_given(request.message_obj)
             if retrieval_failures:
                 # Without this the UI cannot tell "nothing matched" from "the
                 # vector store never answered" — both render as zero blocks.

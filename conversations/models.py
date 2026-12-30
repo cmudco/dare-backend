@@ -951,6 +951,9 @@ class Conversation(BaseModel):
                         is_edited=original_message.is_edited,
                         is_regenerated=original_message.is_regenerated,
                         original_message=original_message.original_message,
+                        context_trace=(
+                            original_message.context_trace if include_snippets else None
+                        ),
                         # Don't copy usage metrics
                         input_tokens=None,
                         output_tokens=None,
@@ -1403,6 +1406,12 @@ class Snippet(BaseModel):
             f"File {self.file_id}" if self.file_id else f"Library {self.library_id}"
         )
         return f"Snippet for Message {self.message_id} from {source} (Score: {self.similarity_score})"
+
+    @property
+    def source_name(self) -> str:
+        if self.file:
+            return self.file.name
+        return self.source_ref or str(self.library or "")
 
 
 class WebSearchSource(BaseModel):
