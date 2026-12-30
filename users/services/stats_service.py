@@ -35,9 +35,9 @@ def get_user_stats(user) -> Dict[str, int]:
         "ai_message_count": Message.active_objects.filter(
             conversation__user=user, sender_type=SenderType.AI_ASSISTANT
         ).count(),
-        "tagged_files_count": File.active_objects.filter(
-            user=user, tags__isnull=False
-        ).count(),
+        "tagged_files_count": File.active_objects.filter(user=user, tags__isnull=False)
+        .distinct()
+        .count(),
         "total_input_tokens": input_tokens,
         "total_output_tokens": output_tokens,
         "total_tokens": input_tokens + output_tokens,

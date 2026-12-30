@@ -112,10 +112,6 @@ if settings.SYFTBOX_INSTALLED:
 logger = logging.getLogger(__name__)
 User = get_user_model()
 
-# Statuses whose stored bytes are complete, so the original can be served.
-# Embedding success is a separate question from whether the file is readable.
-VIEWABLE_FILE_STATUSES = (FileStatus.PROCESSED, FileStatus.NEEDS_OCR)
-
 
 def _added_in_dare(request) -> bool:
     """Socratic Bots uploads here too, and tells its users itself."""
@@ -1158,16 +1154,8 @@ class FileViewAPIView(APIView):
                 if not file_obj:
                     raise File.DoesNotExist()
 
-            # Ensure the stored bytes are complete. NEEDS_OCR counts: a scanned
-            # PDF is a perfectly good document to look at, it just has no text
-            # to embed, and refusing to display it hides the very pages the
-            # user needs to see.
-            if file_obj.status not in VIEWABLE_FILE_STATUSES:
-                return Response(
-                    {"error": "File is not ready for viewing"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
+            # Status tracks indexing, not whether the bytes are stored, so any file
+            # that is still in storage can be viewed.
             file_name = file_obj.file.name
 
             content_type, _ = mimetypes.guess_type(file_name)
