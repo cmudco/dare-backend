@@ -141,8 +141,10 @@ def _passages_given(message_obj: Any) -> List[str]:
     Kept with the reply, because its passages leave with their file.
     """
     tags: Dict[str, List[str]] = {}
-    snippets = message_obj.snippets.select_related("file", "library")
-    for snippet in snippets.defer("text").order_by("citation_tag"):
+    snippets = message_obj.snippets.select_related("file", "library").only(
+        "citation_tag", "source_ref", "file__name", "library__name", "library__slug"
+    )
+    for snippet in snippets.order_by("citation_tag"):
         tags.setdefault(snippet.source_name, []).append(f"[S{snippet.citation_tag}]")
     return [" ".join([name, *source_tags]) for name, source_tags in tags.items()]
 
@@ -352,7 +354,7 @@ async def build_standard_messages(
             rag_mode=request.context.rag_mode,
             message_obj=request.message_obj,
             workflow_run_step_obj=request.workflow_run_step_obj,
-            conversation=request.conversation,
+            citations=request.citations,
             recent_turns=_recent_turns(conversation_history),
         )
         if has_retrieval_sources:

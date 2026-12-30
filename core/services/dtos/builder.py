@@ -83,6 +83,7 @@ class LLMQueryRequestBuilder:
         workflow_run_step_obj: Optional[Any] = None,
         platform: Optional[str] = None,
         held_tools: Tuple[str, ...] = (),
+        citations: Optional[Any] = None,
     ) -> LLMQueryRequest:
         """Build LLMQueryRequest from WebSocket message data.
 
@@ -96,6 +97,7 @@ class LLMQueryRequestBuilder:
             workflow_run_step_obj: Optional WorkflowRunStep instance
             platform: Platform name (for Socratic mode detection)
             held_tools: Provider tools the model must ask the user for first
+            citations: Passage numbers shared by the seats of a panel
 
         Returns:
             Fully constructed LLMQueryRequest with conversation defaults applied
@@ -229,6 +231,7 @@ class LLMQueryRequestBuilder:
             socratic=socratic,
             message_obj=message_obj,
             workflow_run_step_obj=workflow_run_step_obj,
+            citations=citations,
             mcp_server_ids=mcp_server_ids,
             dare_tool_slugs=tuple(selected_slugs),
         )

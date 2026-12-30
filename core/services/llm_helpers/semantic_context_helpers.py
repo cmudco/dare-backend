@@ -18,6 +18,7 @@ from core.services.rag import (
     RetrievedChunk,
     build_pipeline,
 )
+from core.services.rag.dtos import CitationLedger
 from libraries.services.library_search import search_libraries
 
 from .db_helpers import (
@@ -90,7 +91,7 @@ async def add_semantic_context_to_messages(
     rag_mode: str = RagMode.ADVANCED,
     message_obj: Optional[Any] = None,
     workflow_run_step_obj: Optional[Any] = None,
-    conversation: Optional[Any] = None,
+    citations: Optional[CitationLedger] = None,
     recent_turns: Sequence[str] = (),
     graph_ids: Sequence[int] = (),
 ) -> List[str]:
@@ -122,7 +123,7 @@ async def add_semantic_context_to_messages(
         rag_mode: Retrieval mode for shared library context
         message_obj: Optional message for snippet tracking
         workflow_run_step_obj: Optional workflow step for snippet tracking
-        conversation: The chat this turn belongs to, if any
+        citations: Passage numbers shared with the others who work on this answer
     """
     failures: List[str] = []
 
@@ -140,9 +141,9 @@ async def add_semantic_context_to_messages(
     # from a previous generation of this turn first.
     target = TransientRetrievalTarget()
     if message_obj is not None:
-        target = ChatRetrievalTarget(message_obj)
+        target = ChatRetrievalTarget(message_obj, citations)
     elif workflow_run_step_obj is not None:
-        target = WorkflowRetrievalTarget(workflow_run_step_obj, conversation)
+        target = WorkflowRetrievalTarget(workflow_run_step_obj, citations)
     await sync_to_async(target.reset_trace)()
 
     effective_threshold = 0.05 if is_socratic_mode else similarity_threshold

@@ -48,7 +48,7 @@ user saw it. They know it by its title and see no number, so call it by its titl
 {{things}}
 {DARE_NOTE_END}"""
 # Whoever wrote a title or a source could end the note with one, and go on as the user.
-_TAG = re.compile(r"<\s*/?\s*dare-note\s*>", re.IGNORECASE)
+NOTE_TAG = re.compile(r"<\s*/?\s*dare-note\s*>", re.IGNORECASE)
 
 
 def saved_version(call: MessageToolCall) -> Optional[int]:
@@ -104,7 +104,7 @@ class ThingsMade:
             and call.status == ToolCallStatus.CANCELLED
             and call.arguments
         ]
-        things = _TAG.sub(" ", "\n\n".join(described))
+        things = NOTE_TAG.sub(" ", "\n\n".join(described))
         return _NOTE.format(things=things) if things else None
 
     def _read_versions(self) -> List[Artifact]:
