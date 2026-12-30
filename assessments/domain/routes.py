@@ -37,6 +37,7 @@ _FEATURE_ROUTES: Mapping[AssessmentFeature, Tuple[re.Pattern, ...]] = {
     AssessmentFeature.ARTIFACTS: (
         re.compile(r"^/api/artifacts/"),
         re.compile(rf"^/api/conversations/{_CONVERSATION}/artifacts/"),
+        re.compile(r"^/api/skills/"),
     ),
 }
 

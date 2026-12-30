@@ -7,6 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from common.permissions import IsOwner
+from conversations.api.ask_dare import PANEL_BRIEFS
 from conversations.api.serializers import (
     EnsembleDefaultsSerializer,
     EnsemblePresetSerializer,
@@ -21,6 +22,7 @@ class EnsemblePresetViewSet(viewsets.ModelViewSet):
 
     serializer_class = EnsemblePresetSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = PANEL_BRIEFS
 
     def get_queryset(self):
         return EnsemblePreset.active_objects.filter(user=self.request.user)

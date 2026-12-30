@@ -42,12 +42,14 @@ a client that keeps cookies.
 | Files | `/api/files/` | Upload, processing, folders, tags |
 | Workflows | `/api/workflows/` | Workflow CRUD, runs, versions |
 | Prompts | `/api/prompts/` | Prompt template management |
+| Artifacts | `/api/conversations/<id>/artifacts/`, `/api/artifacts/<id>/` | What was made in a chat: every version for its owner, what each reply made last for anyone else who may read the chat. Only the owner edits, and downloads a PDF |
+| Skills | `/api/skills/` | What a user can pick to have made: `name`, `label`, `hint` |
 | Agents | `/api/agents/` | AI agent configuration |
 | LLM Models | `/api/llms/` | Available models and pricing |
 | Billing | `/api/billing/` | Token usage and cost tracking |
 | Notifications | `/api/notifications/` | User notifications |
+| Ask DARE | `/api/assistant/` | Its chats, cards to apply, undo or set aside, and suggestions |
 | MCP | `/mcp/` | Model Context Protocol servers |
-| DARE Tools | `/dare/` | Tool plugins |
 | Memory | `/api/items/` | Context memory management |
 | Sharing | `/api/sharing/` | Conversation and workflow sharing |
 | API Keys | `/api/api-keys/` | External API key management |
@@ -179,7 +181,7 @@ signed-in user owns:
 | `GET /api/assessments/owned/` | Owned groups with their assessment settings, or `null`. |
 | `PUT /api/assessments/owned/{groupId}/` | Create or replace the settings: `isActive`, `title`, `startsAt`, `endsAt`, `masterPrompt`, `savedPrompt`, `studentNote`, `allowedFeatures`. |
 | `GET /api/assessments/owned/{groupId}/participants/` | Each student with `conversationCount`, `messageCount` and `lastMessageAt`. |
-| `GET /api/assessments/owned/{groupId}/transcript/?student={userId}` | The record as flat message rows, for one student or everyone. |
+| `GET /api/assessments/owned/{groupId}/transcript/?student={userId}` | The record as flat message rows, for one student or everyone. `made` names what a reply made, such as `Visual: Park visits; Page: Trail map`. |
 | `GET /api/assessments/owned/{groupId}/export/?student={userId}` | The record as CSV, for one student or everyone, named `transcript-<exam>-<student or all-students>-<exam date>.csv`. |
 
 `allowedFeatures` takes `web_search`, `artifacts` and `image_generation`.

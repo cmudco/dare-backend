@@ -10,8 +10,8 @@ that speaks the Model Context Protocol.
 ```
 Browser ── Socket.IO ──> DARE web ── streamable-HTTP MCP ──> quillmark-mcp
    ▲                        │                                    │
-   │  artifact_created      │  fetches rendered PDF bytes        │  Typst render
-   └── (base64 data URI) ◄──┘  over the compose network          ▼
+   │  artifact_saved        │  fetches rendered PDF bytes        │  Typst render
+   └── (without the PDF) ◄──┘  over the compose network          ▼
                                                           cmu-quiver (templates)
 ```
 
@@ -41,13 +41,13 @@ served with `Content-Disposition: attachment`, so the browser cannot use it.
    without redirects, using a streamed 30 s request and a 15 MB cap. It checks
    both the response MIME type and PDF file signature.
 3. Stores them as a base64 data URI in `Artifact.content`
-   (`ArtifactType.PDF`), so the artifact survives quillmark restarts, needs no
-   auth to preview, and round-trips through the existing artifact APIs.
+   (`ArtifactKind.PDF`), so the artifact survives quillmark restarts and
+   round-trips through the existing artifact APIs.
 4. Versions per quill+conversation: regenerating the same template in the
    same chat produces a new version in the same `ArtifactGroup` (version
-   dropdown in the sidecar).
-5. Emits the standard `artifact_created` / `artifact_updated` websocket events, so the frontend
-   needs no new socket wiring.
+   menu in the panel).
+5. Emits the standard `artifact_saved` websocket event, so the frontend needs no new socket
+   wiring. Its `content` is null: a PDF is large, so the browser fetches it when it is opened.
 
 The hook lives in `conversations/services/tool_execution_service.py`. On a bridged result it
 rewrites the websocket payload and the LLM-facing result text, so no dead internal URL reaches the
@@ -71,8 +71,8 @@ tool calls or writes the final text.
 
 | Piece | Where |
 |---|---|
-| PDF artifact type | `conversations/constants.py` (`ArtifactType.PDF`), migration `0088` |
-| PDF download | `conversations/api/views.py::_build_artifact_download_response` decodes the stored data URI (`?format=pdf`) |
+| PDF artifact kind | `artifacts/constants.py` (`ArtifactKind.PDF`) |
+| PDF download | `GET /api/artifacts/<id>/download/` (`artifacts/api/views.py::ArtifactDownloadView`) decodes the stored data URI |
 | Quill catalog API | `GET /mcp/api/quillmark/quills/` (`mcp/api/views.py::QuillmarkQuillsView`) calls `list_quills` through the authenticated MCP connection and feeds the optional Documents picker |
 | Agent instructions | Advertised by Quillmark's server instructions and tool descriptions; `get_spec` returns the template-specific contract |
 
@@ -99,5 +99,5 @@ docker compose exec web curl -s http://quillmark-mcp:8080/mcp -X POST \
 ```
 
 End to end: connect the server on `/mcp`, select it in the composer, and ask for "a CMU memo to
-the dean summarizing this conversation". The PDF renders inline in the artifact sidecar with a
+the dean summarizing this conversation". The PDF opens in the panel beside the chat, with a
 working download button.

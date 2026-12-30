@@ -42,6 +42,12 @@ class SharedChatTests(TestCase):
         chat = Conversation.active_objects.get()
         self.assertEqual((chat.pk, chat.title), (self.chat.pk, "Yosemite trip"))
 
+    def test_copying_a_published_chat_takes_an_account(self):
+        signed_out = APIClient().post(f"{self.url}fork/")
+        signed_in = self.reader_client.post(f"{self.url}fork/")
+
+        self.assertEqual((signed_out.status_code, signed_in.status_code), (401, 201))
+
     def test_a_published_chat_can_be_listed_and_opened(self):
         listed = self.reader_client.get("/api/conversations/?shared=true")
         opened = self.reader_client.get(self.url)

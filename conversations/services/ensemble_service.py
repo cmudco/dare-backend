@@ -29,15 +29,22 @@ from conversations.models import Message
 from conversations.services.tool_loop_binding import ChatStreamSink
 from conversations.services.tool_loop_service import ToolLoopResult
 from core.services.billing_service import BillingService
-from core.services.dtos.builder import ARTIFACT_TOOL_SLUGS
 from core.services.dtos.ensemble_dto import EnsembleBriefs, EnsembleRequest
 from core.services.workflow_execution_service import WorkflowExecutionService
 from feature_flags.services import is_flag_enabled_for_user
 from workflows.services.ensemble_workflow_builder import (
-    CHAIRMAN_NODE_ID, DEPTH_COUNCIL, ROLE_CHAIRMAN, ROLE_EVALUATOR,
-    ROLE_RESPONDER, ensemble_role, evaluator_node_id,
-    get_or_create_ensemble_workflow, responder_node_id, responder_seat,
-    role_prompt_content)
+    CHAIRMAN_NODE_ID,
+    DEPTH_COUNCIL,
+    ROLE_CHAIRMAN,
+    ROLE_EVALUATOR,
+    ROLE_RESPONDER,
+    ensemble_role,
+    evaluator_node_id,
+    get_or_create_ensemble_workflow,
+    responder_node_id,
+    responder_seat,
+    role_prompt_content,
+)
 from workflows.services.workflow_run_repository import WorkflowRunRepository
 
 logger = logging.getLogger(__name__)
@@ -116,25 +123,24 @@ class EnsembleTurn:
         data = dict(self.message_data)
         data.pop("ensemble", None)
         role = ensemble_role(node_id)
-        slugs = list(data.get("dare_tool_slugs") or [])
         if role == ROLE_RESPONDER:
-            data["artifacts_enabled"] = False
-            data["dare_tool_slugs"] = [s for s in slugs if s not in ARTIFACT_TOOL_SLUGS]
+            data.update(artifacts_enabled=False, skill=None)
         elif role == ROLE_EVALUATOR:
             data.update(
                 web_search_enabled=False,
                 web_fetch_enabled=False,
                 code_sandbox_enabled=False,
                 mcp_server_ids=[],
-                dare_tool_slugs=[],
                 artifacts_enabled=False,
+                skill=None,
                 use_memory=False,
             )
         elif role == ROLE_CHAIRMAN:
             data.update(
-                web_search_enabled=False, web_fetch_enabled=False, mcp_server_ids=[]
+                web_search_enabled=False,
+                web_fetch_enabled=False,
+                mcp_server_ids=[],
             )
-            data["dare_tool_slugs"] = [s for s in slugs if s in ARTIFACT_TOOL_SLUGS]
         return data
 
 

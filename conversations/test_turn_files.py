@@ -405,7 +405,7 @@ class ChatTurnTests(TransactionTestCase):
         coordinator.billing_service.check_sufficient_credits = AsyncMock(
             return_value=True
         )
-        coordinator._drop_disabled_sources = AsyncMock()
+        coordinator._drop_disabled_features = AsyncMock()
         coordinator.tool_loop_service.run = AsyncMock(side_effect=RuntimeError("stop"))
 
         with patch(

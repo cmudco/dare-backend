@@ -8,8 +8,6 @@ from agents.services.agent_service import agent_model_ref
 from conversations.constants import ProviderTool, ToolCallOrigin
 from conversations.models import (
     LLM,
-    Artifact,
-    ArtifactCheckpoint,
     Conversation,
     ConversationSummary,
     EnsemblePreset,
@@ -29,7 +27,6 @@ from core.services.dtos.ensemble_dto import (
 )
 from core.services.dtos.llm_descriptor_dto import litellm_picker_id
 from core.services.energy_service import compute_relatable_stats
-from dare_tools.models import DareTool
 from files.api.serializers import AttachedFileSerializer, FileSerializer, TagSerializer
 from mcp.api.serializers import MCPServerSelectionField
 from projects.models import PersonalProject
@@ -117,7 +114,7 @@ class ApplyAgentSerializer(serializers.Serializer):
         self.fields["agent"].queryset = Agent.active_objects.filter(
             user=self.context["request"].user
         ).prefetch_related(
-            "content_files", "embedding_files", "libraries", "mcp_servers", "dare_tools"
+            "content_files", "embedding_files", "libraries", "mcp_servers"
         )
 
 
@@ -188,14 +185,6 @@ class ConversationSerializer(serializers.ModelSerializer):
         many=True,
         required=False,
         help_text="MCP servers enabled for this conversation.",
-    )
-    selected_dare_tool_slugs = serializers.SlugRelatedField(
-        queryset=DareTool.active_objects.filter(is_active=True),
-        source="selected_dare_tools",
-        slug_field="slug",
-        many=True,
-        required=False,
-        help_text="DARE tools enabled for this conversation.",
     )
     selected_agent_name = serializers.CharField(
         source="selected_agent.name",
@@ -318,7 +307,6 @@ class ConversationSerializer(serializers.ModelSerializer):
             "feedback_last_prompt_message_count",
             "feedback_last_prompt_timestamp",
             "selected_mcp_server_ids",
-            "selected_dare_tool_slugs",
             "selected_agent",
             "selected_agent_name",
             "is_favorite",
@@ -555,8 +543,6 @@ class MessageSerializer(serializers.ModelSerializer):
     snippets = SnippetSerializer(many=True, read_only=True)
     web_search_sources = WebSearchSourceSerializer(many=True, read_only=True)
     llm = serializers.PrimaryKeyRelatedField(read_only=True, allow_null=True)
-    artifactId = serializers.SerializerMethodField()
-    artifactIds = serializers.SerializerMethodField()
     # Unified tool-call list (DARE + MCP + provider). The model's
     # related_name stays mcp_tool_calls for schema stability.
     tool_calls = MessageToolCallSerializer(
@@ -574,6 +560,7 @@ class MessageSerializer(serializers.ModelSerializer):
             "conversation",
             "sender_type",
             "message",
+            "skill",
             "sender_name",
             "files",
             "tags",
@@ -596,8 +583,6 @@ class MessageSerializer(serializers.ModelSerializer):
             "carbon_g",
             "water_ml",
             "energy_stats",
-            "artifactId",
-            "artifactIds",
             "tool_calls",
             "content_type",
             "content_metadata",
@@ -613,50 +598,6 @@ class MessageSerializer(serializers.ModelSerializer):
         read_only_fields = [
             name for name in fields if name not in MESSAGE_REACTION_FIELDS
         ]
-
-    def get_artifactId(self, obj):
-        """Get the ID of the first active artifact linked to this message.
-
-        Scoped to the message's own conversation: the artifact detail endpoint
-        (artifact_detail) only serves artifacts whose conversation matches the
-        request URL, so advertising an artifact that lives in a different
-        conversation would hand the UI an id that 404s. Stay consistent.
-        """
-        artifact_ids = self._get_artifact_ids(obj)
-        return str(artifact_ids[0]) if artifact_ids else None
-
-    def get_artifactIds(self, obj):
-        """Return every active artifact created by this assistant message."""
-        return self._get_artifact_ids(obj)
-
-    @staticmethod
-    def _get_artifact_ids(obj):
-        """Resolve artifact IDs once when both compatibility fields serialize."""
-        cache_attr = "_serialized_active_artifact_ids"
-        artifact_ids = getattr(obj, cache_attr, None)
-        if artifact_ids is None:
-            prefetched = getattr(obj, "_prefetched_objects_cache", {}).get("artifacts")
-            if prefetched is not None:
-                artifacts = sorted(
-                    (
-                        artifact
-                        for artifact in prefetched
-                        if artifact.is_active
-                        and artifact.conversation_id == obj.conversation_id
-                    ),
-                    key=lambda artifact: (artifact.created_at, artifact.id),
-                )
-                artifact_ids = [artifact.id for artifact in artifacts]
-            else:
-                artifact_ids = list(
-                    obj.artifacts.filter(
-                        is_active=True, conversation_id=obj.conversation_id
-                    )
-                    .order_by("created_at", "id")
-                    .values_list("id", flat=True)
-                )
-            setattr(obj, cache_attr, artifact_ids)
-        return artifact_ids
 
     def get_energy_stats(self, obj):
         """Compute relatable energy stats at read time from stored energy_wh."""
@@ -674,89 +615,6 @@ class MessageSerializer(serializers.ModelSerializer):
         }
 
 
-class ArtifactCheckpointSerializer(serializers.ModelSerializer):
-    """Serializer for artifact checkpoints."""
-
-    class Meta:
-        model = ArtifactCheckpoint
-        fields = [
-            "id",
-            "content_snapshot",
-            "created_at",
-        ]
-        read_only_fields = fields
-
-
-class ArtifactSerializer(serializers.ModelSerializer):
-    """
-    Clean artifact serializer for DARE tool outputs (charts, diagrams).
-
-    Removed legacy fields: outline, language, estimated_sections, current_section,
-    progress, sections_remaining, word_count, latest_checkpoint.
-    """
-
-    conversation_id = serializers.CharField(
-        source="conversation.conversation_id", read_only=True
-    )
-    message_id = serializers.PrimaryKeyRelatedField(source="message", read_only=True)
-
-    # Versioning fields
-    parent_artifact_id = serializers.PrimaryKeyRelatedField(
-        source="parent_artifact",
-        read_only=True,
-    )
-    artifact_group_id = serializers.PrimaryKeyRelatedField(
-        source="artifact_group",
-        read_only=True,
-    )
-    version_history = serializers.SerializerMethodField()
-
-    class Meta:
-        model = Artifact
-        fields = [
-            "id",
-            "conversation_id",
-            "message_id",
-            "artifact_type",
-            "title",
-            "content",
-            "filename",
-            "content_type",
-            "source_tool",
-            "status",
-            "metadata",
-            # Versioning
-            "version",
-            "parent_artifact_id",
-            "artifact_group_id",
-            "version_history",
-            # Timestamps
-            "created_at",
-            "updated_at",
-        ]
-        read_only_fields = fields
-
-    def get_version_history(self, obj):
-        """Get list of versions in this artifact's group."""
-        if not obj.artifact_group:
-            return []
-        versions = obj.artifact_group.versions.filter(is_active=True).order_by(
-            "version"
-        )
-        return [
-            {"id": v.id, "version": v.version, "createdAt": v.created_at.isoformat()}
-            for v in versions
-        ]
-
-
-class SnippetArtifactRequestSerializer(serializers.Serializer):
-    """Open a code block from an assistant message as an editable artifact."""
-
-    message_id = serializers.IntegerField()
-    language = serializers.CharField(max_length=40, allow_blank=True)
-    content = serializers.CharField(max_length=200_000, trim_whitespace=False)
-
-
 class ChatAttachmentRequestSerializer(serializers.Serializer):
     """Documents dropped into a chat."""
 
@@ -767,47 +625,6 @@ class ChatAttachmentResponseSerializer(serializers.Serializer):
     files = FileSerializer(many=True)
     # The client hydrates its selection from this list, so it gets the saved one.
     selected_file_ids = serializers.ListField(child=serializers.IntegerField())
-
-
-class ArtifactListSerializer(serializers.ModelSerializer):
-    """
-    Lightweight artifact serializer for lists (content loaded on demand).
-
-    Used in conversation history and artifact lists.
-    """
-
-    conversation_id = serializers.CharField(
-        source="conversation.conversation_id", read_only=True
-    )
-
-    # Versioning fields
-    parent_artifact_id = serializers.PrimaryKeyRelatedField(
-        source="parent_artifact",
-        read_only=True,
-    )
-    artifact_group_id = serializers.PrimaryKeyRelatedField(
-        source="artifact_group",
-        read_only=True,
-    )
-
-    class Meta:
-        model = Artifact
-        fields = [
-            "id",
-            "conversation_id",
-            "artifact_type",
-            "title",
-            "filename",
-            "content_type",
-            "source_tool",
-            "status",
-            # Versioning
-            "version",
-            "parent_artifact_id",
-            "artifact_group_id",
-            "created_at",
-        ]
-        read_only_fields = fields
 
 
 class PublicFeedbackSourceSerializer(serializers.ModelSerializer):

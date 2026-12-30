@@ -3,8 +3,7 @@ Artifacts: the Presenter turns a request into one renderable artifact.
 
 The reply is a metadata JSON line, the content marker, then the raw content, so
 the model never escapes a large HTML/SVG/Markdown blob into a JSON string.
-docx and pptx content is a JSON object checked with the same validators the
-chat tools use.
+docx and pptx content is a JSON object that is checked against its schema.
 """
 
 import json
@@ -15,14 +14,6 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from dare_tools.services.pptx_tool import (
-    execute_create_pptx,
-    get_create_pptx_tool_openai,
-)
-from dare_tools.services.registry import (
-    execute_create_docx,
-    get_create_docx_tool_openai,
-)
 from research.constants import AgentRole, AgentRunStatus, ResearchSessionMode
 from research.models import (
     ResearchAgentRun,
@@ -30,7 +21,9 @@ from research.models import (
     ResearchSession,
     SoulFile,
 )
+from research.services.docx_content import DOCX_SCHEMA, check_docx_content
 from research.services.json_reply import find_json_object
+from research.services.pptx_content import check_pptx_content, pptx_schema
 from research.services.profile_service import hermes_for
 from research.services.prompt_builder import ARTIFACT_CONTENT_MARKER, artifact_prompt
 from research.services.run_service import RunStream, complete, set_detail, start
@@ -48,10 +41,10 @@ ALLOWED_TYPES = {
     "pptx",
 }
 
-# Structured types: (validator, key of the validated config, tool schema).
+# Structured types: (validator, key of the validated config, JSON schema).
 _STRUCTURED = {
-    "docx": (execute_create_docx, "doc_config", get_create_docx_tool_openai),
-    "pptx": (execute_create_pptx, "ppt_config", get_create_pptx_tool_openai),
+    "docx": (check_docx_content, "doc_config", DOCX_SCHEMA),
+    "pptx": (check_pptx_content, "ppt_config", pptx_schema()),
 }
 
 
@@ -150,7 +143,7 @@ def run_artifact(run_id):
     artifact_type = (run.selected_context or {}).get("artifactType", "")
     schema = None
     if artifact_type in _STRUCTURED:
-        schema = _STRUCTURED[artifact_type][2]()["function"]["parameters"]
+        _, _, schema = _STRUCTURED[artifact_type]
     if not start(run, hermes, artifact_prompt(run, schema)):
         return
     stream = RunStream(run, hermes)

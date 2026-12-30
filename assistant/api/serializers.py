@@ -13,6 +13,7 @@ from assistant.constants import (
     SuggestionLevel,
 )
 from assistant.models import AssistantMessage, AssistantProposal
+from mcp.domain.ask_dare import Effect
 
 
 class ProposalFileSerializer(serializers.Serializer):
@@ -47,7 +48,30 @@ class ProposalAgentSerializer(serializers.Serializer):
     options = ProposalModelOptionSerializer(many=True)
     enable_web_search = serializers.BooleanField()
     web_search_why = serializers.CharField(allow_blank=True)
+    # Cards from before agents could have other tools hold none.
+    tools = serializers.ListField(child=serializers.CharField(), default=list)
     selected_model_ref = serializers.CharField(allow_null=True)
+
+
+class RunDetailSerializer(serializers.Serializer):
+    label = serializers.CharField()
+    value = serializers.CharField()
+
+
+class ProposalRunSerializer(serializers.Serializer):
+    """An action of the DARE MCP; its raw inputs and answer stay private."""
+
+    area = serializers.CharField()
+    effect = serializers.ChoiceField(choices=[effect.value for effect in Effect])
+    button = serializers.CharField()
+    details = RunDetailSerializer(many=True)
+    price_usd = serializers.FloatField(allow_null=True)
+    seen_by_others = serializers.BooleanField()
+    # Waits in the message box of the chat the action opens.
+    question = serializers.CharField(allow_blank=True)
+    goes_there = serializers.BooleanField()
+    # Where to see the result; empty until it ran.
+    page = serializers.CharField(allow_blank=True)
 
 
 class ProposalActionSerializer(serializers.Serializer):
@@ -60,8 +84,12 @@ class ProposalActionSerializer(serializers.Serializer):
     description = serializers.CharField(allow_blank=True)
     files = ProposalFileSerializer(many=True)
     conversations = ProposalConversationSerializer(many=True)
-    # Plans recorded before agents could be proposed have no `agent` key.
+    # Plans recorded before these were added lack them.
     agent = ProposalAgentSerializer(allow_null=True, default=None)
+    run = ProposalRunSerializer(allow_null=True, default=None)
+    can_undo = serializers.BooleanField(default=True)
+    # What it leads to that its name does not say.
+    notice = serializers.CharField(allow_blank=True, default="")
     status = serializers.ChoiceField(choices=ProposalActionStatus.choices)
     notes = serializers.ListField(child=serializers.CharField())
 
@@ -88,15 +116,31 @@ class ProposalActionIdsSerializer(serializers.Serializer):
         required=False,
         help_text="Apply only: create_agent action id -> the offered model picked.",
     )
+    price_usd = serializers.FloatField(
+        required=False,
+        allow_null=True,
+        help_text="Apply only: the price the card showed.",
+    )
+
+
+class QuotedNewsSerializer(serializers.Serializer):
+    """The news a question is about."""
+
+    id = serializers.IntegerField()
+    title = serializers.CharField()
 
 
 class AssistantMessageSerializer(serializers.ModelSerializer):
+    news = QuotedNewsSerializer(source="notification", allow_null=True, read_only=True)
     proposals = AssistantProposalSerializer(many=True, read_only=True)
 
     class Meta:
         model = AssistantMessage
         fields = (
             "id",
+            "thread_id",
+            "news",
+            "page_path",
             "role",
             "content",
             "status",
@@ -113,15 +157,12 @@ class AssistantUsageSerializer(serializers.Serializer):
 
 
 class AssistantThreadSummarySerializer(serializers.Serializer):
-    """One past conversation in the history menu."""
+    """A chat the user started, or a project channel they have used."""
 
     id = serializers.IntegerField()
+    project_id = serializers.IntegerField(allow_null=True)
     title = serializers.CharField(allow_null=True)
     last_message_at = serializers.DateTimeField()
-    is_open = serializers.SerializerMethodField()
-
-    def get_is_open(self, thread) -> bool:
-        return thread.closed_at is None
 
 
 class AssistantThreadSerializer(serializers.Serializer):
@@ -141,7 +182,9 @@ class PagePathSerializer(serializers.Serializer):
 class AssistantSendSerializer(PagePathSerializer):
     """Socket ``send_message`` payload."""
 
+    thread_id = serializers.IntegerField()
     message = serializers.CharField(max_length=MESSAGE_MAX_LENGTH, trim_whitespace=True)
+    notification_id = serializers.IntegerField(allow_null=True, default=None)
 
 
 class SuggestionActionSerializer(serializers.Serializer):
@@ -149,7 +192,7 @@ class SuggestionActionSerializer(serializers.Serializer):
 
     type = serializers.ChoiceField(choices=SuggestionActionType.choices)
     label = serializers.CharField()
-    target = serializers.CharField()
+    target = serializers.CharField(allow_blank=True)
 
 
 class SuggestionSerializer(serializers.Serializer):

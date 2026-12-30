@@ -5,14 +5,21 @@ from decimal import Decimal
 
 from django.utils import timezone
 
+from agents.models import Agent
 from assistant.constants import (
+    GRAPH_WORTHY_FILES,
     HEAVY_PROMPT_TOKENS,
-    LIST_SUGGESTIONS,
     LONG_CHAT_MESSAGES,
+    MAX_ACCOUNT_SUGGESTIONS,
     NEW_ACCOUNT_CHATS,
+    REPEATED_QUESTION_CHATS,
+    REPEATED_RUNS,
     REPEATED_SETUP_CHATS,
+    REPEATED_TOOLS_CHATS,
+    SORTING_REST_DAYS,
     SUGGESTION_REST_DAYS,
     UNSORTED_FILES,
+    UNUSED_FILES,
     ProposalStatus,
     SuggestionKind,
 )
@@ -22,10 +29,10 @@ from assistant.models import (
     AssistantSuggestionAnswer,
 )
 from assistant.services.account_tools import execute_account_tool
-from assistant.services.proposal_service import undo_actions
+from assistant.services.proposal_service import apply_actions, undo_actions
 from assistant.tests.test_assistant import AssistantTestCase
 from billing.models import Wallet
-from conversations.constants import ErrorCode, SenderType
+from conversations.constants import SenderType
 from conversations.models import Conversation, Message
 from feature_flags.constants import ENABLE_RAG, ENABLE_RESEARCH
 from feature_flags.models import FeatureFlag
@@ -33,10 +40,13 @@ from files.constants import FileStatus
 from files.models import File, Folder
 from knowledge_graph.constants import GraphStatus
 from knowledge_graph.models import KnowledgeGraph
+from notifications.constants import NotificationCategory
+from notifications.services import notify
 from projects.models import PersonalProject
-from users.constants import InteractionMode, ProactiveHelp
+from prompts.models import Prompt
+from users.constants import ProactiveHelp
 from workflows.constants import WorkflowRunStepStatus
-from workflows.models import Workflow, WorkflowRun
+from workflows.models import BatchRun, Workflow, WorkflowRun
 
 URL = "/api/assistant/suggestions/"
 
@@ -61,6 +71,47 @@ class SuggestionTestCase(AssistantTestCase):
 
     def kinds(self, path, user=None):
         return [item["kind"] for item in self.shown(path, user)]
+
+    def standing_out(self, chat=None):
+        """What Ask DARE finds when it looks through the whole account."""
+        found = execute_account_tool(
+            "list_suggestions", {"conversation_id": chat}, self.user
+        )
+        return [item["title"] for item in found["suggestions"]]
+
+    def test_what_waits_for_the_user_comes_first(self):
+        notify(
+            self.user.pk,
+            title="OK to use Web Search?",
+            message="It waits.",
+            category=NotificationCategory.INFO,
+            path="/conversation/A",
+            action_label="Review it",
+        )
+        notify(
+            self.user.pk,
+            title="Your graph is ready",
+            message="",
+            category=NotificationCategory.SUCCESS,
+        )
+        found = execute_account_tool("list_suggestions", {}, self.user)
+        self.assertEqual(
+            found["waiting_for_the_user"],
+            [
+                {
+                    "title": "OK to use Web Search?",
+                    "detail": "It waits.",
+                    "page": "/conversation/A",
+                }
+            ],
+        )
+
+    def outdated_graph(self, name="Pensions"):
+        graph = KnowledgeGraph.objects.create(
+            user=self.user, name=name, status=GraphStatus.READY
+        )
+        graph.unread_files.add(self.file(f"{name}.md"))
+        return graph
 
     def answer(self, suggestion, answer):
         response = self.client.post(
@@ -108,21 +159,6 @@ class SuggestionTestCase(AssistantTestCase):
 
 
 class SuggestionRuleTests(SuggestionTestCase):
-    def test_a_failed_reply_is_raised_but_a_refused_send_is_not(self):
-        chat = self.chat()
-        path = f"/conversation/{chat.conversation_id}"
-        for code, expected in (
-            (ErrorCode.AI_RESPONSE_ERROR, [SuggestionKind.CHAT_FAILED]),
-            # This one has its own alert.
-            (ErrorCode.INSUFFICIENT_CREDITS, []),
-        ):
-            chat.last_error = {"code": code, "message": "x", "at": "2026-12-22T10:00"}
-            chat.save(update_fields=["last_error"])
-            self.assertEqual(self.kinds(path), expected)
-        chat.last_error["code"] = ErrorCode.AI_RESPONSE_ERROR
-        chat.save(update_fields=["last_error"])
-        self.assertNotIn(SuggestionKind.CHAT_FAILED, self.kinds(path, user=self.other))
-
     def test_only_a_heavy_chat_that_reads_in_full_is_told_to_search(self):
         _, heavy = self.reading_chat()
         self.assertEqual(self.kinds(heavy), [SuggestionKind.HEAVY_SOURCES])
@@ -158,88 +194,227 @@ class SuggestionRuleTests(SuggestionTestCase):
 
     def test_a_graph_is_not_told_to_open_the_page_it_is_on(self):
         self.chats_of_an_established_account()
-        graph = KnowledgeGraph.objects.create(
-            user=self.user, name="Pensions", status=GraphStatus.AWAITING_APPROVAL
-        )
+        graph = self.outdated_graph()
         self.assertEqual(
-            self.kinds("/knowledge-graphs"), [SuggestionKind.GRAPH_AWAITS_APPROVAL]
+            self.kinds("/knowledge-graphs"), [SuggestionKind.GRAPH_OUTDATED]
         )
         self.assertEqual(self.kinds(f"/knowledge-graphs/{graph.id}"), [])
 
-    def test_a_workflow_is_raised_only_while_its_latest_run_failed(self):
+    def test_a_failure_is_left_to_its_notification(self):
         self.chats_of_an_established_account()
-        workflow = Workflow.objects.create(user=self.user)
-        run = {"workflow": workflow, "user": self.user}
-        WorkflowRun.objects.create(status=WorkflowRunStepStatus.FAILED, **run)
-        self.assertEqual(self.kinds("/workflows"), [SuggestionKind.WORKFLOW_FAILED])
-        WorkflowRun.objects.create(status=WorkflowRunStepStatus.COMPLETED, **run)
-        self.assertEqual(self.kinds("/workflows"), [])
+        self.file(status=FileStatus.FAILED)
+        self.assertEqual(self.kinds("/files"), [])
+        self.assertIn("1 file couldn't be processed", self.standing_out())
 
-    def test_old_failures_are_left_alone(self):
-        self.chats_of_an_established_account()
+    def test_the_tool_leaves_out_what_is_old_or_settled(self):
         failed = self.file(status=FileStatus.FAILED)
-        self.assertEqual(self.kinds("/files"), [SuggestionKind.FILES_FAILED])
         File._base_manager.filter(pk=failed.pk).update(
             updated_at=timezone.now() - timedelta(days=30)
         )
-        self.assertEqual(self.kinds("/files"), [])
+        workflow = Workflow.objects.create(user=self.user)
+        run = {"workflow": workflow, "user": self.user}
+        WorkflowRun.objects.create(status=WorkflowRunStepStatus.FAILED, **run)
+        self.assertEqual(self.standing_out(), [f"“{workflow.title}” didn't finish"])
+        WorkflowRun.objects.create(status=WorkflowRunStepStatus.COMPLETED, **run)
+        self.assertEqual(self.standing_out(), [])
 
-    def test_a_low_wallet_is_raised_before_it_is_empty(self):
-        self.chats_of_an_established_account()
-        Wallet.objects.filter(user=self.user).update(balance=Decimal("0.40"))
-        self.assertEqual(
-            self.shown("/billing")[0]["title"], "Your wallet is down to $0.40"
-        )
-        Wallet.objects.filter(user=self.user).update(balance=Decimal("4"))
-        self.assertEqual(self.kinds("/billing"), [])
-
-    def test_important_ones_come_first_and_a_page_shows_three(self):
-        self.file(status=FileStatus.FAILED)
+    def test_the_tool_knows_every_page_and_what_was_put_off(self):
+        _, heavy = self.reading_chat()
         for index in range(UNSORTED_FILES):
             self.file(f"{index}.md")
-        self.assertEqual(
-            self.kinds("/files"),
-            [
-                SuggestionKind.FILES_FAILED,
-                SuggestionKind.FILES_UNSORTED,
-                SuggestionKind.PAGE_TOUR,
-            ],
-        )
+        [unsorted, unused, *_] = self.shown("/files")
+        self.answer(unsorted, "dismissed")
+        chat = self.shown(heavy)[0]["title"]
+        titles = [unsorted["title"], unused["title"]]
+        self.assertLessEqual(set(titles), set(self.standing_out()))
+        self.assertNotIn(chat, self.standing_out())
+        self.assertIn(chat, self.standing_out(heavy.rpartition("/")[2]))
 
-    def test_the_tool_sees_the_whole_account(self):
-        self.file(status=FileStatus.FAILED)
-        found = execute_account_tool(
-            LIST_SUGGESTIONS, {}, self.user, InteractionMode.AUGMENTED
-        )
-        self.assertIn(
-            "1 file couldn't be processed",
-            [item["title"] for item in found["suggestions"]],
-        )
+    def test_many_of_one_kind_do_not_push_out_another(self):
+        for index in range(MAX_ACCOUNT_SUGGESTIONS):
+            self.outdated_graph(f"Graph {index}")
+        unused = self.shown("/files")[0]["title"]
+        self.assertIn(unused, self.standing_out())
+
+    def test_the_tool_tells_of_a_low_wallet_before_it_is_empty(self):
+        Wallet.objects.filter(user=self.user).update(balance=Decimal("0.40"))
+        self.assertEqual(self.standing_out(), ["Your wallet is down to $0.40"])
 
     def chats_of_an_established_account(self):
         for _ in range(NEW_ACCOUNT_CHATS):
             self.chat()
 
 
-class SuggestionAnswerTests(SuggestionTestCase):
-    def test_dismissing_hides_one_failure_and_not_the_next(self):
-        self.file(status=FileStatus.FAILED)
-        self.answer(self.shown("/files")[0], "dismissed")
-        self.assertNotIn(SuggestionKind.FILES_FAILED, self.kinds("/files"))
-        self.file(status=FileStatus.FAILED)
-        self.assertIn(SuggestionKind.FILES_FAILED, self.kinds("/files"))
+class IdeaTests(SuggestionTestCase):
+    """What a page suggests to someone who already uses DARE."""
 
-    def test_dismissing_one_failed_workflow_shows_the_other(self):
-        for _ in range(2):
-            WorkflowRun.objects.create(
-                workflow=Workflow.objects.create(user=self.user),
-                user=self.user,
-                status=WorkflowRunStepStatus.FAILED,
+    def setUp(self):
+        super().setUp()
+        for _ in range(NEW_ACCOUNT_CHATS):
+            self.chat()
+        Prompt.active_objects.create(user=self.user, title="Mine", content="Be brief.")
+        Agent.active_objects.create(user=self.user, name="Reader")
+
+    def ask_first(self, question, times):
+        for _ in range(times):
+            Message.active_objects.create(
+                conversation=self.chat(),
+                sender_type=SenderType.PLAYER,
+                message=question,
             )
-        first = self.shown("/workflows")[0]
+
+    def folder(self, documents, name="Transit"):
+        folder = Folder.objects.create(user=self.user, name=name)
+        folder.files.add(*(self.file(f"{name} {i}.md") for i in range(documents)))
+        return folder
+
+    def test_files_nothing_uses_are_raised_in_sources_and_in_a_new_chat(self):
+        folder = self.folder(1, "Read by a chat")
+        searched, in_project, *unused = (
+            self.file(f"{i}.md") for i in range(UNUSED_FILES + 2)
+        )
+        self.chat(selected_embedding_ids=[searched.id])
+        self.chat(selected_read_folder_ids=[folder.id])
+        PersonalProject.active_objects.create(user=self.user, name="P").files.add(
+            in_project
+        )
+        for path in ("/files", f"/conversation/{self.chat().conversation_id}"):
+            [idea] = self.shown(path)
+            self.assertEqual(idea["kind"], SuggestionKind.FILES_UNUSED)
+            self.assertIn(f"{UNUSED_FILES} of your files", idea["title"])
+        # A file that is no longer picked was still asked about.
+        Message.active_objects.create(
+            conversation=self.chat(), sender_type=SenderType.PLAYER, message="Sum it up"
+        ).files.add(unused[0])
+        self.assertEqual(self.kinds("/files"), [])
+
+    def test_pictures_are_no_documents_for_a_graph(self):
+        folder = self.folder(GRAPH_WORTHY_FILES)
+        File._base_manager.filter(folders=folder).update(is_media=True)
+        self.assertEqual(self.kinds("/knowledge-graphs"), ["page_tour"])
+
+    def test_without_sources_nothing_about_them_is_raised(self):
+        self.folder(max(GRAPH_WORTHY_FILES, UNUSED_FILES))
+        FeatureFlag.objects.filter(key=ENABLE_RAG).update(default_enabled=False)
+        self.assertEqual(self.kinds("/files"), [])
+
+    def test_a_folder_without_a_graph_is_offered_one(self):
+        folder = self.folder(GRAPH_WORTHY_FILES)
+        self.assertIn(SuggestionKind.FOLDER_TO_GRAPH, self.kinds("/files"))
+        [idea] = self.shown("/knowledge-graphs")[:1]
+        self.assertEqual(
+            idea["action"]["target"], "Build a knowledge graph from my folder “Transit”"
+        )
+        graph = KnowledgeGraph.objects.create(
+            user=self.user, name="Buses", status=GraphStatus.READY
+        )
+        graph.files.set(folder.files.all())
+        self.assertEqual(self.kinds("/knowledge-graphs"), [SuggestionKind.GRAPH_UNUSED])
+        self.chat(selected_graph_ids=[graph.id])
+        self.assertEqual(self.kinds("/knowledge-graphs"), [])
+
+    def test_a_chat_is_offered_the_project_that_has_all_its_files(self):
+        inside, outside = self.file("a.md"), self.file("b.md")
+        project = PersonalProject.active_objects.create(user=self.user, name="Buses")
+        project.files.add(inside)
+        chat = self.chat(title="Routes", selected_embedding_ids=[inside.id])
+        path = f"/conversation/{chat.conversation_id}"
+        [idea] = self.shown(path)
+        self.assertEqual(idea["kind"], SuggestionKind.CHAT_FITS_PROJECT)
+        card = self.prepare(idea, path).json()["proposals"][0]
+        apply_actions(self.user, card["id"])
+        chat.refresh_from_db()
+        self.assertEqual(chat.project, project)
+
+        other = self.chat(selected_embedding_ids=[inside.id, outside.id])
+        self.assertEqual(self.kinds(f"/conversation/{other.conversation_id}"), [])
+
+    def test_a_question_typed_again_and_again_is_offered_as_a_prompt(self):
+        question = "Turn these meeting notes into a list of action items with owners."
+        self.ask_first(question, REPEATED_QUESTION_CHATS - 1)
+        self.ask_first("Hello again", REPEATED_QUESTION_CHATS)
+        self.assertEqual(self.kinds("/templates/prompts"), [])
+        self.ask_first(question, 1)
+        [idea] = self.shown("/templates/prompts")
+        self.assertEqual(idea["kind"], SuggestionKind.REPEATED_QUESTION)
+        self.assertIn(question, idea["action"]["target"])
+        latest = Conversation.active_objects.latest("id").conversation_id
+        self.assertEqual(
+            self.kinds(f"/conversation/{latest}"), [SuggestionKind.REPEATED_QUESTION]
+        )
+        self.assertEqual(self.kinds("/templates/prompts", self.other), ["page_tour"])
+
+        Prompt.active_objects.create(user=self.user, title="Notes", content=question)
+        self.assertEqual(self.kinds("/templates/prompts"), [])
+
+    def test_tools_most_chats_have_on_are_offered_as_an_agent(self):
+        for _ in range(REPEATED_TOOLS_CHATS):
+            self.chat(web_search_enabled=True)
+        [idea] = self.shown("/templates/agents")
+        self.assertEqual(
+            idea["title"], f"{REPEATED_TOOLS_CHATS} recent chats have web search on"
+        )
+        Agent.active_objects.create(
+            user=self.user, name="Searcher", enable_web_search=True
+        )
+        self.assertEqual(self.kinds("/templates/agents"), [])
+
+    def test_runs_one_by_one_are_offered_a_batch(self):
+        workflow = Workflow.objects.create(user=self.user)
+        run = {"workflow": workflow, "user": self.user}
+        for _ in range(REPEATED_RUNS):
+            WorkflowRun.objects.create(status=WorkflowRunStepStatus.FAILED, **run)
+        self.assertEqual(self.kinds("/workflows"), [])
+        WorkflowRun.objects.update(status=WorkflowRunStepStatus.COMPLETED)
+        self.assertEqual(self.kinds("/workflows"), [SuggestionKind.WORKFLOW_ONE_BY_ONE])
+        Workflow.objects.update(manual_mode_enabled=True)
+        self.assertEqual(self.kinds("/workflows"), [])
+        Workflow.objects.update(manual_mode_enabled=False)
+        batch = BatchRun.objects.create(workflow=workflow, user=self.user)
+        WorkflowRun.objects.create(batch_run=batch, **run)
+        self.assertEqual(self.kinds("/workflows"), [])
+
+    def test_a_page_never_used_offers_its_tour_once(self):
+        self.assertEqual(self.kinds("/templates/prompts"), [])
+        [tour] = self.shown("/workflows")
+        self.assertEqual(tour["title"], "New to Workflows?")
+        self.answer(tour, "accepted")
+        AssistantSuggestionAnswer.objects.update(
+            updated_at=timezone.now() - timedelta(days=SUGGESTION_REST_DAYS + 1)
+        )
+        self.assertEqual(self.kinds("/workflows"), [])
+
+
+class SuggestionAnswerTests(SuggestionTestCase):
+    def test_sorting_is_raised_again_soon_after_a_yes(self):
+        for index in range(UNSORTED_FILES):
+            self.file(f"{index}.md")
+        sorting = self.shown("/files")[0]
+        self.assertEqual(sorting["kind"], SuggestionKind.FILES_UNSORTED)
+        for answer, comes_back in (("accepted", True), ("dismissed", False)):
+            with self.subTest(answer):
+                self.answer(sorting, answer)
+                self.assertNotIn(SuggestionKind.FILES_UNSORTED, self.kinds("/files"))
+                AssistantSuggestionAnswer.objects.update(
+                    updated_at=timezone.now() - timedelta(days=SORTING_REST_DAYS + 1)
+                )
+                shown = SuggestionKind.FILES_UNSORTED in self.kinds("/files")
+                self.assertEqual(shown, comes_back)
+
+    def test_dismissing_hides_one_occurrence_and_not_the_next(self):
+        graph = self.outdated_graph()
+        self.answer(self.shown("/knowledge-graphs")[0], "dismissed")
+        self.assertNotIn(SuggestionKind.GRAPH_OUTDATED, self.kinds("/knowledge-graphs"))
+        graph.unread_files.add(self.file("later.md"))
+        self.assertIn(SuggestionKind.GRAPH_OUTDATED, self.kinds("/knowledge-graphs"))
+
+    def test_dismissing_one_shows_the_next_of_its_kind(self):
+        self.outdated_graph("Pensions")
+        self.outdated_graph("Letters")
+        first = self.shown("/knowledge-graphs")[0]
         self.answer(first, "dismissed")
-        second = self.shown("/workflows")[0]
-        self.assertEqual(second["kind"], SuggestionKind.WORKFLOW_FAILED)
+        second = self.shown("/knowledge-graphs")[0]
+        self.assertEqual(second["kind"], SuggestionKind.GRAPH_OUTDATED)
         self.assertNotEqual(second["subject"], first["subject"])
 
     def test_a_dismissed_suggestion_returns_after_a_rest(self):
@@ -253,22 +428,23 @@ class SuggestionAnswerTests(SuggestionTestCase):
         self.assertIn(SuggestionKind.FILES_UNSORTED, self.kinds("/files"))
 
     def test_a_kind_can_be_turned_off_and_back_on(self):
-        self.file(status=FileStatus.FAILED)
-        self.answer(self.shown("/files")[0], "muted")
-        self.file(status=FileStatus.FAILED)
-        self.assertNotIn(SuggestionKind.FILES_FAILED, self.kinds("/files"))
+        path = "/knowledge-graphs"
+        self.outdated_graph("Pensions")
+        self.answer(self.shown(path)[0], "muted")
+        self.outdated_graph("Letters")
+        self.assertNotIn(SuggestionKind.GRAPH_OUTDATED, self.kinds(path))
         muted = self.client.get(f"{URL}muted/").json()
-        self.assertEqual([item["kind"] for item in muted], ["files_failed"])
+        self.assertEqual([item["kind"] for item in muted], ["graph_outdated"])
         self.client.force_authenticate(self.other)
-        self.client.delete(f"{URL}muted/files_failed/")
-        self.assertNotIn(SuggestionKind.FILES_FAILED, self.kinds("/files"))
-        self.client.delete(f"{URL}muted/files_failed/")
-        self.assertIn(SuggestionKind.FILES_FAILED, self.kinds("/files"))
+        self.client.delete(f"{URL}muted/graph_outdated/")
+        self.assertNotIn(SuggestionKind.GRAPH_OUTDATED, self.kinds(path))
+        self.client.delete(f"{URL}muted/graph_outdated/")
+        self.assertIn(SuggestionKind.GRAPH_OUTDATED, self.kinds(path))
 
     def test_nothing_is_raised_when_proactive_help_is_off(self):
-        self.file(status=FileStatus.FAILED)
+        self.outdated_graph()
         self.user.proactive_help = ProactiveHelp.OFF
-        self.assertEqual(self.shown("/files"), [])
+        self.assertEqual(self.shown("/knowledge-graphs"), [])
 
     def test_signed_out_requests_are_refused(self):
         self.client.force_authenticate(None)
@@ -276,7 +452,7 @@ class SuggestionAnswerTests(SuggestionTestCase):
 
 
 class PrepareSuggestionTests(SuggestionTestCase):
-    def test_augmented_gets_a_card_and_can_undo_it(self):
+    def test_a_prepared_change_is_a_card_that_can_be_undone(self):
         chat, path = self.reading_chat()
         read = chat.selected_file_ids
         response = self.prepare(self.shown(path)[0], path)
@@ -303,10 +479,9 @@ class PrepareSuggestionTests(SuggestionTestCase):
         stored = self.file("notes.md", status=FileStatus.STORED)
         searched = chat.selected_file_ids
         chat.selected_file_ids = [*searched, stored.id]
-        chat.interaction_mode = InteractionMode.AUTOMATED
-        chat.save(update_fields=["selected_file_ids", "interaction_mode"])
+        chat.save(update_fields=["selected_file_ids"])
         card = self.prepare(self.shown(path)[0], path).json()["proposals"][0]
-        self.assertEqual(card["status"], ProposalStatus.APPLIED)
+        apply_actions(self.user, card["id"])
         chat.refresh_from_db()
         self.assertEqual(
             (chat.selected_file_ids, chat.selected_embedding_ids),
@@ -322,9 +497,9 @@ class PrepareSuggestionTests(SuggestionTestCase):
         whole.files.add(self.file("a.md"))
         partial.files.add(self.file("b.md"), self.file("c", status=FileStatus.STORED))
         chat.selected_read_folder_ids = [whole.id, partial.id]
-        chat.interaction_mode = InteractionMode.AUTOMATED
-        chat.save(update_fields=["selected_read_folder_ids", "interaction_mode"])
+        chat.save(update_fields=["selected_read_folder_ids"])
         card = self.prepare(self.shown(path)[0], path).json()["proposals"][0]
+        apply_actions(self.user, card["id"])
         chat.refresh_from_db()
         self.assertEqual(
             (chat.selected_read_folder_ids, chat.selected_folder_ids),
@@ -341,15 +516,6 @@ class PrepareSuggestionTests(SuggestionTestCase):
         self.assertEqual(self.prepare(suggestion, path).status_code, 404)
         self.assertEqual(AssistantProposal.active_objects.count(), 1)
 
-    def test_manual_mode_explains_and_prepares_nothing(self):
-        chat, path = self.reading_chat()
-        chat.interaction_mode = InteractionMode.MANUAL
-        chat.save(update_fields=["interaction_mode"])
-        suggestion = self.shown(path)[0]
-        self.assertEqual(suggestion["action"]["type"], "ask")
-        self.assertEqual(self.prepare(suggestion, path).status_code, 404)
-        self.assertFalse(AssistantProposal.active_objects.exists())
-
     def test_repeated_sources_become_a_project(self):
         source = self.file()
         PersonalProject.active_objects.create(user=self.user, name="Paul Barnwell")
@@ -357,11 +523,10 @@ class PrepareSuggestionTests(SuggestionTestCase):
             self.chat(selected_embedding_ids=[source.id])
             for _ in range(REPEATED_SETUP_CHATS)
         ]
-        self.user.interaction_mode = InteractionMode.AUTOMATED
-        self.user.save(update_fields=["interaction_mode"])
         suggestion = self.shown("/projects")[0]
         self.assertEqual(suggestion["kind"], SuggestionKind.REPEATED_SETUP)
-        self.prepare(suggestion, "/projects")
+        card = self.prepare(suggestion, "/projects").json()["proposals"][0]
+        apply_actions(self.user, card["id"])
         project = PersonalProject.active_objects.latest("id")
         # The user's own project of that name is not touched.
         self.assertEqual(project.name, "Paul Barnwell 2")

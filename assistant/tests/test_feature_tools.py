@@ -4,24 +4,18 @@ from decimal import Decimal
 
 from django.utils import timezone
 
-from assistant.constants import (
-    GET_CONVERSATION,
-    GET_USAGE_BREAKDOWN,
-    LIST_MY_CONNECTIONS,
-    LIST_MY_GRAPHS,
-    LIST_MY_RESEARCH,
-    LIST_MY_WORKFLOWS,
-    PROPOSE_CHANGES,
-)
+from assistant.constants import FILE_START_CHARS, PROPOSE_CHANGES
 from assistant.services.account_tools import execute_account_tool, tools_for
 from assistant.services.proposal_service import apply_actions, undo_actions
 from assistant.tests.test_assistant import AssistantTestCase
 from billing.constants import TransactionTypeChoice
 from billing.models import Transaction
-from conversations.constants import RagMode, SenderType
-from conversations.models import Conversation, Message
+from conversations.constants import RagMode, SenderType, ToolCallStatus
+from conversations.models import Conversation, Message, MessageToolCall
+from conversations.services.next_step import next_action
 from feature_flags.constants import ENABLE_MCP, ENABLE_RAG, ENABLE_RESEARCH
 from feature_flags.models import FeatureFlag
+from files.models import File
 from knowledge_graph.constants import GraphStatus
 from knowledge_graph.models import KnowledgeGraph
 from mcp.constants import ExecutionStatus
@@ -42,9 +36,7 @@ class FeatureToolTests(AssistantTestCase):
     """Each tool reports the asking user's own records, and what went wrong."""
 
     def call(self, tool, arguments=None, user=None):
-        result = execute_account_tool(
-            tool, arguments or {}, user or self.user, InteractionMode.AUGMENTED
-        )
+        result = execute_account_tool(tool, arguments or {}, user or self.user)
         # What the model reads is the serialized result.
         return json.loads(json.dumps(result))
 
@@ -60,14 +52,14 @@ class FeatureToolTests(AssistantTestCase):
             chunks_total=10,
             chunks_done=4,
         )
-        found = self.call(LIST_MY_GRAPHS)
+        found = self.call("list_my_graphs")
         self.assertEqual(found["total"], 1)
         graph = found["graphs"][0]
         self.assertEqual(
             (graph["status"], graph["error"], graph["passages_read"]),
             ("Failed", "The model stopped answering.", "4 of 10"),
         )
-        self.assertEqual(self.call(LIST_MY_GRAPHS, user=self.other)["graphs"], [])
+        self.assertEqual(self.call("list_my_graphs", user=self.other)["graphs"], [])
 
     def test_workflows_report_their_latest_run(self):
         workflow = Workflow.objects.create(user=self.user)
@@ -84,12 +76,14 @@ class FeatureToolTests(AssistantTestCase):
             WorkflowRunStep.objects.create(
                 workflow_run=latest, order=order, status=status, error=error
             )
-        run = self.call(LIST_MY_WORKFLOWS)["workflows"][0]["last_run"]
+        run = self.call("list_my_workflows")["workflows"][0]["last_run"]
         self.assertEqual(
             (run["status"], run["steps_completed"], run["steps_total"], run["error"]),
             ("Failed", 1, 2, "No credit left."),
         )
-        self.assertEqual(self.call(LIST_MY_WORKFLOWS, user=self.other)["workflows"], [])
+        self.assertEqual(
+            self.call("list_my_workflows", user=self.other)["workflows"], []
+        )
 
     def test_research_counts_only_findings_still_waiting(self):
         project = ResearchProject.objects.create(user=self.user, title="Tides")
@@ -104,10 +98,10 @@ class FeatureToolTests(AssistantTestCase):
             status=AgentRunStatus.FAILED,
             error="Search is down.",
         )
-        found = self.call(LIST_MY_RESEARCH)["projects"][0]
+        found = self.call("list_my_research")["projects"][0]
         self.assertEqual(found["findings_waiting_for_review"], 1)
         self.assertEqual(found["last_run"]["error"], "Search is down.")
-        self.assertEqual(self.call(LIST_MY_RESEARCH, user=self.other)["projects"], [])
+        self.assertEqual(self.call("list_my_research", user=self.other)["projects"], [])
 
     def test_connections_show_the_last_failure_and_what_can_be_connected(self):
         slack = MCPServer.all_objects.create(name="Slack Test", slug="slack-test")
@@ -120,7 +114,7 @@ class FeatureToolTests(AssistantTestCase):
             status=ExecutionStatus.ERROR,
             error_message="Token revoked",
         )
-        found = self.call(LIST_MY_CONNECTIONS)
+        found = self.call("list_my_connections")
         self.assertEqual(
             [(c["name"], c["last_call"]["error"]) for c in found["connected"]],
             [("Slack Test", "Token revoked")],
@@ -128,7 +122,7 @@ class FeatureToolTests(AssistantTestCase):
         self.assertIn("Notion Test", found["available_to_connect"])
         self.assertNotIn("Slack Test", found["available_to_connect"])
         self.assertEqual(
-            self.call(LIST_MY_CONNECTIONS, user=self.other)["connected"], []
+            self.call("list_my_connections", user=self.other)["connected"], []
         )
 
     def test_usage_covers_the_asked_period(self):
@@ -145,13 +139,13 @@ class FeatureToolTests(AssistantTestCase):
             Transaction.objects.filter(pk=row.pk).update(
                 created_at=timezone.now() - timedelta(days=days_ago)
             )
-        self.assertEqual(self.call(GET_USAGE_BREAKDOWN)["input_tokens"], 1000)
-        recent = self.call(GET_USAGE_BREAKDOWN, {"period": "30d"})
+        self.assertEqual(self.call("get_usage_breakdown")["input_tokens"], 1000)
+        recent = self.call("get_usage_breakdown", {"period": "30d"})
         self.assertEqual(recent["input_tokens"], 100)
         self.assertEqual(recent["input_tokens_served_from_cache"], 50)
         self.assertEqual(recent["models_by_cost"][0]["model"], "Assistant Test")
         self.assertFalse(
-            self.call(GET_USAGE_BREAKDOWN, {"period": "1y"})["success"],
+            self.call("get_usage_breakdown", {"period": "1y"})["success"],
         )
 
     def test_chat_names_its_graphs_line_up_and_mode(self):
@@ -173,7 +167,7 @@ class FeatureToolTests(AssistantTestCase):
                 "chairman": {"modelName": "C"},
             },
         )
-        found = self.call(GET_CONVERSATION, {"conversation_id": chat.conversation_id})
+        found = self.call("get_conversation", {"conversation_id": chat.conversation_id})
         self.assertEqual(found["knowledge_graphs"], ["Watergate"])
         self.assertEqual(found["interaction_mode"], "Manual")
         self.assertEqual(found["last_error"]["message"], "Overloaded")
@@ -182,24 +176,74 @@ class FeatureToolTests(AssistantTestCase):
             {"type": "council", "models": ["A", "B"], "chairman": "C"},
         )
 
-    def test_tools_follow_the_users_features_and_mode(self):
+    def test_a_chat_says_what_it_waits_for(self):
+        chat = self.chat(rag_mode=RagMode.ADVANCED)
+
+        def waiting():
+            found = self.call(
+                "get_conversation", {"conversation_id": chat.conversation_id}
+            )
+            self.assertEqual(found["how_it_searches_files"], "Thorough")
+            return found["waiting_for_the_user"]
+
+        self.assertEqual(waiting(), {"tools_to_approve": [], "next_step": None})
+        reply = Message.active_objects.create(
+            conversation=chat,
+            sender_type=SenderType.AI_ASSISTANT,
+            next_action=next_action("Read the shuttle page", rounds_capped=False),
+        )
+        MessageToolCall.objects.create(
+            message=reply,
+            tool_call_id="1",
+            tool_name="web",
+            status=ToolCallStatus.AWAITING_CONFIRMATION,
+        )
+        self.assertEqual(
+            waiting(),
+            {"tools_to_approve": ["web"], "next_step": "Read the shuttle page"},
+        )
+
+    def test_next_steps_must_be_ones_the_app_can_show(self):
+        step = {"request": "Make slides from this chat", "outcome": "Six slides."}
+        for steps, is_fine in (
+            ([step], True),
+            ([], False),
+            ([step] * 4, False),
+            ([{**step, "request": ""}], False),
+            ([{**step, "request": "Make slides. " * 20}], False),
+            ([{"request": "Make slides"}], False),
+            (["Make slides"], False),
+        ):
+            with self.subTest(steps=steps):
+                result = self.call("offer_next_steps", {"steps": steps})
+                self.assertEqual(result["success"], is_fine)
+
+    def test_files_show_how_they_begin_only_when_asked(self):
+        File.active_objects.create(
+            user=self.user, file="files/a.md", name="a.md", extracted_text="Zion " * 99
+        )
+        [plain] = self.call("list_my_files")["files"]
+        self.assertNotIn("starts_with", plain)
+        [file] = self.call("list_my_files", {"with_start": True})["files"]
+        self.assertEqual(file["starts_with"], ("Zion " * 99)[:FILE_START_CHARS])
+
+    def test_tools_follow_the_users_features(self):
         gated = {
-            ENABLE_RAG: LIST_MY_GRAPHS,
-            ENABLE_RESEARCH: LIST_MY_RESEARCH,
-            ENABLE_MCP: LIST_MY_CONNECTIONS,
+            ENABLE_RAG: "list_my_graphs",
+            ENABLE_RESEARCH: "list_my_research",
+            ENABLE_MCP: "list_my_connections",
         }
         for enabled in (True, False):
             for key in gated:
                 FeatureFlag.objects.update_or_create(
                     key=key, defaults={"default_enabled": enabled}
                 )
-            offered = tools_for(self.user, InteractionMode.AUGMENTED)
+            offered = tools_for(self.user)
             self.assertEqual(
                 {tool for tool in gated.values() if tool in offered},
                 set(gated.values()) if enabled else set(),
             )
-            self.assertIn(LIST_MY_WORKFLOWS, offered)
-        self.assertNotIn(PROPOSE_CHANGES, tools_for(self.user, InteractionMode.MANUAL))
+            self.assertIn("list_my_workflows", offered)
 
 
 class GraphInChatsTests(AssistantTestCase):
@@ -235,7 +279,6 @@ class GraphInChatsTests(AssistantTestCase):
                 ],
             },
             self.user,
-            InteractionMode.AUGMENTED,
         )
 
     def picked(self):

@@ -1,12 +1,15 @@
 from django.db.models import Q
+from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from agents.api.ask_dare import AGENTS
 from agents.models import Agent
-from agents.services.agent_service import clone_agent, save_new_version
+from agents.services.agent_service import clone_agent, model_missing, save_new_version
 from common.permissions import IsOwner
+from notifications.services import announce, settle
 
 from .serializers import AgentSerializer
 
@@ -21,6 +24,7 @@ class AgentViewSet(viewsets.ModelViewSet):
 
     serializer_class = AgentSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = AGENTS
 
     def get_queryset(self):
         return (
@@ -31,7 +35,6 @@ class AgentViewSet(viewsets.ModelViewSet):
                 "embedding_files",
                 "libraries",
                 "mcp_servers",
-                "dare_tools",
             )
             .order_by("-created_at")
         )
@@ -49,6 +52,7 @@ class AgentViewSet(viewsets.ModelViewSet):
                 collect_children(child)
 
         collect_children(instance)
+        announce(settle, instance.user_id, model_missing(instance))
         instance.delete()
         for child in children_to_delete:
             child.delete()
@@ -73,6 +77,7 @@ class AgentViewSet(viewsets.ModelViewSet):
             self.get_serializer(cloned).data, status=status.HTTP_201_CREATED
         )
 
+    @extend_schema(request=AgentSerializer)
     @action(detail=True, methods=["post"])
     def simple_update(self, request, pk=None):
         """Edit the agent in place, without creating a new version."""

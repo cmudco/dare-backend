@@ -34,70 +34,77 @@ from assistant.services.suggestion_service import (
 )
 from assistant.services.thread_service import (
     AssistantThreadNotFound,
-    open_thread,
+    new_chat,
+    project_thread,
     recent_messages,
-    reopen_thread,
-    start_new_thread,
-    thread_history,
+    recent_threads,
+    today_thread,
     usage,
+    user_thread,
 )
 
 
-def _thread_payload(thread, user) -> dict:
-    return AssistantThreadSerializer(
+def _thread_response(thread, user, status_code=status.HTTP_200_OK) -> Response:
+    payload = AssistantThreadSerializer(
         {
             "id": thread.id,
             "messages": recent_messages(thread),
             "usage": usage(user),
         }
     ).data
+    return Response(payload, status=status_code)
+
+
+class TodayThreadView(APIView):
+    """The user's main thread, where all news arrives."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return _thread_response(today_thread(request.user), request.user)
+
+
+class AssistantChatsView(APIView):
+    """The user's conversations besides Today, newest first, and starting a chat."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        threads = AssistantThreadSummarySerializer(
+            recent_threads(request.user), many=True
+        )
+        return Response(threads.data)
+
+    def post(self, request):
+        return _thread_response(
+            new_chat(request.user), request.user, status.HTTP_201_CREATED
+        )
 
 
 class AssistantThreadView(APIView):
-    """The user's open assistant thread with its recent messages."""
+    """One thread with its recent messages."""
 
     permission_classes = [IsAuthenticated]
 
-    def get(self, request):
-        return Response(_thread_payload(open_thread(request.user), request.user))
-
-
-class AssistantNewThreadView(APIView):
-    """Close the open thread and start an empty one ("New chat")."""
-
-    permission_classes = [IsAuthenticated]
-
-    def post(self, request):
-        thread = start_new_thread(request.user)
-        return Response(
-            _thread_payload(thread, request.user), status=status.HTTP_201_CREATED
-        )
-
-
-class AssistantThreadHistoryView(APIView):
-    """The user's past conversations with the assistant, newest first."""
-
-    permission_classes = [IsAuthenticated]
-
-    def get(self, request):
-        return Response(
-            AssistantThreadSummarySerializer(
-                thread_history(request.user), many=True
-            ).data
-        )
-
-
-class AssistantOpenThreadView(APIView):
-    """Switch to a past conversation; it becomes the open thread."""
-
-    permission_classes = [IsAuthenticated]
-
-    def post(self, request, thread_id: int):
+    def get(self, request, thread_id: int):
         try:
-            thread = reopen_thread(request.user, thread_id)
+            thread = user_thread(request.user, thread_id)
         except AssistantThreadNotFound:
             return Response(status=status.HTTP_404_NOT_FOUND)
-        return Response(_thread_payload(thread, request.user))
+        return _thread_response(thread, request.user)
+
+
+class ProjectThreadView(APIView):
+    """The channel of one of the user's projects."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, project_id: int):
+        try:
+            thread = project_thread(request.user, project_id)
+        except AssistantThreadNotFound:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        return _thread_response(thread, request.user)
 
 
 class ProposalView(APIView):
@@ -133,6 +140,7 @@ class ApplyProposalView(ProposalView):
             proposal_id,
             body.get("action_ids"),
             model_choices=body.get("model_choices"),
+            price_usd=body.get("price_usd"),
         )
 
 
@@ -178,7 +186,7 @@ class AnswerSuggestionView(APIView):
 
 
 class PrepareSuggestionView(APIView):
-    """Turn a suggestion into a change card in the open thread."""
+    """Turn a suggestion into a change card in Today."""
 
     permission_classes = [IsAuthenticated]
 

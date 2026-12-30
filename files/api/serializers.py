@@ -416,6 +416,16 @@ class FolderSerializer(serializers.ModelSerializer):
         model = Folder
         fields = ["id", "user", "name", "files", "file_count", "updated_at"]
 
+    def validate_name(self, value):
+        others = Folder.objects.filter(user=self.context["request"].user, name=value)
+        if self.instance:
+            others = others.exclude(pk=self.instance.pk)
+        if others.exists():
+            raise serializers.ValidationError(
+                "A folder with this name already exists."
+            )
+        return value
+
     def create(self, validated_data):
         file_ids = self.initial_data.get("files", [])
         validated_data["user"] = self.context["request"].user
