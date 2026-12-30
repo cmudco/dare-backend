@@ -10,6 +10,7 @@ from core.services.llm_helpers.history_helpers import (
 from core.services.llm_helpers.retrieval_targets import (
     ChatRetrievalTarget,
     WorkflowRetrievalTarget,
+    tags_given,
 )
 from core.services.rag.assembler import ContextAssembler
 from core.services.rag.dtos import CitationLedger, RetrievedChunk
@@ -71,17 +72,27 @@ class EarlierCitationsTests(TransactionTestCase):
 
     def test_a_turn_starts_from_the_tags_of_the_conversations_other_replies(self):
         self.reply((0, 1), (4, 2))
-        source = f"file:{self.file.pk}"
-        for target in (
-            ChatRetrievalTarget(self.reply()),
-            WorkflowRetrievalTarget(WorkflowRunStep(), self.conversation),
-        ):
-            with self.subTest(target=type(target).__name__):
-                target.reset_trace()
+        target = ChatRetrievalTarget(self.reply())
 
-                tags = target.citations.tags
-                self.assertEqual(tags, {(source, 0): 1, (source, 4): 2})
-                self.assertEqual(target.citations.tag(source, 7), 3)
+        target.reset_trace()
+
+        source = f"file:{self.file.pk}"
+        self.assertEqual(target.citations.tags, {(source, 0): 1, (source, 4): 2})
+        self.assertEqual(target.citations.tag(source, 7), 3)
+
+    def test_a_panel_numbers_its_passages_together(self):
+        self.reply((0, 1), (4, 2))
+        shared = CitationLedger(*tags_given(self.conversation.pk))
+        seats = [WorkflowRetrievalTarget(WorkflowRunStep(), shared) for _ in range(2)]
+        chairman = ChatRetrievalTarget(self.reply(), shared)
+        source = f"file:{self.file.pk}"
+
+        numbers = []
+        for target, chunk_index in zip([*seats, chairman], (7, 8, 7)):
+            target.reset_trace()
+            numbers.append(target.citations.tag(source, chunk_index))
+
+        self.assertEqual(numbers, [3, 4, 3])
 
     def test_new_numbers_start_after_those_of_replies_without_saved_tags(self):
         self.reply((0, None), (1, None), (2, None))

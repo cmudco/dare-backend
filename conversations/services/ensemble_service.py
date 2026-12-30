@@ -31,6 +31,8 @@ from conversations.services.tool_loop_binding import ChatStreamSink
 from conversations.services.tool_loop_service import ToolLoopResult
 from core.services.billing_service import BillingService
 from core.services.dtos.ensemble_dto import EnsembleBriefs, EnsembleRequest
+from core.services.llm_helpers.retrieval_targets import tags_given
+from core.services.rag.dtos import CitationLedger
 from core.services.workflow_execution_service import WorkflowExecutionService
 from feature_flags.services import is_flag_enabled_for_user
 from workflows.services.ensemble_workflow_builder import (
@@ -82,6 +84,8 @@ class EnsembleTurn:
     # attach here so the chat shows them like any other turn's.
     message_obj: Optional[Any] = None
     briefs: EnsembleBriefs = field(default_factory=EnsembleBriefs)
+    # The seats and the chairman read each other's [S#] tags, so they number together.
+    citations: CitationLedger = field(default_factory=CitationLedger)
 
     def is_chairman(self, node_id: str) -> bool:
         return ensemble_role(node_id) == ROLE_CHAIRMAN
@@ -491,6 +495,9 @@ class EnsembleTurnService:
             platform=platform,
             message_obj=message_obj,
             briefs=briefs,
+            citations=CitationLedger(
+                *await database_sync_to_async(tags_given)(conversation.pk)
+            ),
         )
         logger.info(
             "[journey] mid=%s ensemble %s: run=%s responders=%s chairman=%s custom_briefs=%s",
