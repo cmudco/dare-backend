@@ -18,6 +18,7 @@ from core.services.dtos.request_dto import LLMQueryRequest
 from core.services.dtos.socratic_dto import SocraticConfig
 from core.services.llm_helpers.socratic_helpers import (
     AGENTIC_RETRIEVAL_DIRECTIVE,
+    PASSAGES_ARE_FOR_THIS_QUESTION,
     build_advanced_socratic_messages,
     build_classic_socratic_messages,
 )
@@ -107,6 +108,9 @@ def _socratic_request(rag_mode):
     )
 
 
+FOUND = f"snippet text\n\n{PASSAGES_ARE_FOR_THIS_QUESTION}"
+
+
 class SocraticBuilderAgenticSkipTests(SimpleTestCase):
     def setUp(self):
         async def retrieve(**kwargs):
@@ -145,10 +149,10 @@ class SocraticBuilderAgenticSkipTests(SimpleTestCase):
             _socratic_request(RagMode.ADVANCED), self.processor
         )
         self.retrieval.assert_awaited_once()
-        self.assertIn("snippet text", result.messages[1]["content"])
+        self.assertIn(FOUND, result.messages[1]["content"])
         retrieval = self._stage(result, "retrieval")
         self.assertEqual(retrieval["mode"], RagMode.ADVANCED)
-        self.assertEqual(retrieval["chars"], len("snippet text"))
+        self.assertEqual(retrieval["chars"], len(FOUND))
 
     def test_advanced_agentic_skips_pre_injection(self):
         result = async_to_sync(build_advanced_socratic_messages)(
@@ -164,7 +168,7 @@ class SocraticBuilderAgenticSkipTests(SimpleTestCase):
             _socratic_request(RagMode.ADVANCED), self.processor
         )
         self.retrieval.assert_awaited_once()
-        self.assertIn("snippet text", result.messages[0]["content"])
+        self.assertIn(FOUND, result.messages[0]["content"])
 
     def test_trace_records_prompt_stage(self):
         result = async_to_sync(build_advanced_socratic_messages)(

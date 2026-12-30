@@ -38,6 +38,16 @@ AGENTIC_RETRIEVAL_DIRECTIVE = (
     "answering questions about their content."
 )
 
+# Every question is searched for on its own, and only its passages are in the prompt.
+# Without this the model takes back a right answer whose source it no longer sees.
+PASSAGES_ARE_FOR_THIS_QUESTION = (
+    "These passages were found for the latest question only. Earlier answers in the "
+    "conversation rest on other passages of the same course materials, which are not "
+    "shown again. That a source is not shown here is no reason to correct or doubt an "
+    "earlier answer, or to say that you cannot confirm it. Do correct an answer that "
+    "is wrong."
+)
+
 
 # ============================================================================
 # Public API - These are the only exports
@@ -355,6 +365,8 @@ async def _retrieve_document_context(
         workflow_run_step_obj=request.workflow_run_step_obj,
     )
     parts = [message["content"] for message in context_messages]
+    if parts:
+        parts.append(PASSAGES_ARE_FOR_THIS_QUESTION)
     if failures:
         parts.append(
             "Some document retrieval failed. Do not claim the unavailable sources were searched."
