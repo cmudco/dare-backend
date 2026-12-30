@@ -60,6 +60,16 @@ def _note(text: str) -> Dict[str, str]:
     return {"role": "user", "content": f"{DARE_NOTE_START}\n{text}\n{DARE_NOTE_END}"}
 
 
+CHAT_BEGAN_EARLIER = _note(
+    "This chat began earlier: its first messages are left out above. When the user asks "
+    "about something of their own, or something said before, that you do not find, it "
+    "was probably said there and not in a file. Look for it with a tool that searches "
+    "past conversations if you have one. Otherwise say that you no longer see the start "
+    "of this chat, and ask. Do not say that it was never said, and do not correct an "
+    "earlier answer because you no longer see what it rests on."
+)
+
+
 def files_read_turn(names: List[str]) -> Dict[str, str]:
     """Note naming the files a user turn read in full, sent then and in every replay.
 
@@ -121,12 +131,26 @@ def _found_for(reply: Optional[Message]) -> List[str]:
     return found
 
 
+def _messages_kept(total: int, limit: int, in_steps: bool) -> int:
+    """How many of a chat's messages the model reads, the newest first.
+
+    In steps, it is up to half of ``limit`` more, and old ones leave together.
+    """
+    if not 0 < limit < 50:
+        return total
+    left_out = max(0, total - limit)
+    if in_steps:
+        left_out -= left_out % max(1, limit // 2)
+    return total - left_out
+
+
 @database_sync_to_async
 def get_conversation_history(
     conversation: Conversation,
     limit: int = 10,
     before: Optional[Message] = None,
     replay_calls: bool = True,
+    in_steps: bool = False,
 ) -> list:
     """Retrieves recent chat history for AI context, including tool turns and artifacts.
 
@@ -143,6 +167,8 @@ def get_conversation_history(
         limit: Maximum number of messages to retrieve
         replay_calls: False for a model without tools, which refuses tool turns;
             it gets the compact suffix for every message
+        in_steps: Let the start of the history stand still for some turns, so that a
+            provider finds the prompt again, and say so when messages are left out
 
     Returns:
         Flat list of message dictionaries in internal (OpenAI) format
@@ -178,9 +204,10 @@ def get_conversation_history(
         )
         skip = 0
 
-    has_limit = 0 < limit < 50
-    messages = messages[skip : limit + skip] if has_limit else messages[skip:]
-    ordered = list(reversed(messages))
+    messages = messages[skip:]
+    total = messages.count()
+    kept = _messages_kept(total, limit, in_steps)
+    ordered = list(reversed(messages[:kept]))
     replies = {
         prompt.id: reply
         for prompt, reply in zip(ordered, ordered[1:])
@@ -266,6 +293,10 @@ def get_conversation_history(
         if note:
             result.append({"role": "user", "content": note})
         result.append({"role": "assistant", "content": content})
+
+    # Last, where it is near the question and leaves the start as it is.
+    if in_steps and kept < total:
+        result.append(CHAT_BEGAN_EARLIER)
 
     logger.info("[get_conversation_history] Returning %d turns", len(result))
     return result

@@ -210,6 +210,26 @@ class FileTurnHistoryTests(TransactionTestCase):
 
         self.assertEqual(second[: len(first)], first)
 
+    def test_what_was_found_for_one_question_stands_after_the_history(self, *_):
+        def find(messages, query, **_):
+            messages.append({"role": "user", "content": f"Found for {query}"})
+            return []
+
+        with patch(
+            "core.services.llm_helpers.standard_message_helpers"
+            ".add_semantic_context_to_messages",
+            side_effect=find,
+        ):
+            self.ask("Summarise the eruption", [])
+            second = self.ask("How many died?", [])
+            third = self.ask("And the ash?", [])
+
+        self.assertEqual(
+            [turn["content"] for turn in second[-2:]],
+            ["Found for How many died?", "How many died?"],
+        )
+        self.assertEqual(third[: len(second) - 2], second[:-2])
+
     def test_unticked_file_stays_named_on_the_turn_that_read_it(self, *_):
         self.ask("Summarise the eruption", [HELENS["id"]])
         second = self.ask("Were your earlier answers right?", [])

@@ -7,7 +7,10 @@ from conversations.models import Conversation, Message, MessageToolCall
 from conversations.services.message_helpers.db_helpers import (
     fetch_preceding_user_message,
 )
-from core.services.llm_helpers.history_helpers import get_conversation_history
+from core.services.llm_helpers.history_helpers import (
+    CHAT_BEGAN_EARLIER,
+    get_conversation_history,
+)
 from core.services.llm_helpers.tool_turn_helpers import TOOL_BUDGET_SPENT_NOTE
 
 
@@ -111,3 +114,33 @@ class ToolBudgetHistoryTests(TransactionTestCase):
         contents = self.reply_after_tool_rounds(MAX_TOOL_ROUNDS - 1)
 
         self.assertNotIn(TOOL_BUDGET_SPENT_NOTE, contents)
+
+
+class HistoryInStepsTests(TransactionTestCase):
+    def test_the_start_stands_still_and_says_when_messages_are_left_out(self):
+        user = get_user_model().objects.create_user(
+            email="steps@example.test", password="test-only"
+        )
+        chat = Conversation.active_objects.create(user=user, title="Long")
+        starts = []
+        for turn in range(9):
+            for sender, text in (
+                (SenderType.PLAYER, f"Question {turn}"),
+                (SenderType.AI_ASSISTANT, f"Answer {turn}"),
+            ):
+                reply = Message.active_objects.create(
+                    conversation=chat, sender_type=sender, message=text
+                )
+            history = async_to_sync(get_conversation_history)(
+                chat, limit=8, before=reply, in_steps=True
+            )
+            is_told = history[-1:] == [CHAT_BEGAN_EARLIER]
+            starts.append((is_told, history[0]["content"] if history else None))
+
+        self.assertEqual(
+            starts,
+            [(False, None)]
+            + [(False, "Question 0")] * 5
+            + [(True, "Question 2")] * 2
+            + [(True, "Question 4")],
+        )
