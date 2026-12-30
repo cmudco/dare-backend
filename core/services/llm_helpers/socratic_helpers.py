@@ -17,6 +17,7 @@ from core.services.dtos import LLMQueryRequest
 from .context_trace import ContextTraceRecorder
 from .history_helpers import get_conversation_history
 from .semantic_context_helpers import add_semantic_context_to_messages
+from .standard_message_helpers import _recent_turns
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +118,9 @@ async def build_classic_socratic_messages(
             stage["mode"] = RagMode.AGENTIC
             stage["deferredToTool"] = True
         elif request.context.embedding_ids:
-            doc_context = await _retrieve_document_context(request, document_processor)
+            doc_context = await _retrieve_document_context(
+                request, document_processor, history_list
+            )
 
             file_context = _format_document_snippets(
                 doc_context, fallback="No relevant file content found."
@@ -207,7 +210,9 @@ async def build_advanced_socratic_messages(
             stage["mode"] = RagMode.AGENTIC
             stage["deferredToTool"] = True
         elif request.context.embedding_ids:
-            doc_context = await _retrieve_document_context(request, document_processor)
+            doc_context = await _retrieve_document_context(
+                request, document_processor, history_list
+            )
 
             relevant_content = _format_document_snippets(
                 doc_context, fallback="No relevant external content found."
@@ -339,6 +344,7 @@ def _format_document_snippets(raw_context: str, fallback: str) -> str:
 async def _retrieve_document_context(
     request: LLMQueryRequest,
     document_processor: DocumentProcessor,
+    history: List[Dict[str, Any]],
 ) -> str:
     """Use DARE's retrieval pipeline without changing the Socratic teaching prompt."""
     context_messages = []
@@ -363,6 +369,7 @@ async def _retrieve_document_context(
         rag_mode=request.context.rag_mode,
         message_obj=request.message_obj,
         workflow_run_step_obj=request.workflow_run_step_obj,
+        recent_turns=_recent_turns(history),
     )
     parts = [message["content"] for message in context_messages]
     if parts:

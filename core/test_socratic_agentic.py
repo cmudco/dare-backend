@@ -170,6 +170,35 @@ class SocraticBuilderAgenticSkipTests(SimpleTestCase):
         self.retrieval.assert_awaited_once()
         self.assertIn(FOUND, result.messages[0]["content"])
 
+    def test_a_follow_up_is_searched_for_with_the_chat_before_it(self):
+        history = [
+            {"role": "user", "content": "Tell me about sense of place."},
+            {"role": "assistant", "content": "Which attributes matter to you?"},
+        ]
+        for builder in (
+            build_classic_socratic_messages,
+            build_advanced_socratic_messages,
+        ):
+            with (
+                self.subTest(builder=builder.__name__),
+                patch(
+                    f"{builder.__module__}.get_conversation_history",
+                    AsyncMock(return_value=history),
+                ),
+            ):
+                request = replace(
+                    _socratic_request(RagMode.ADVANCED),
+                    conversation=SimpleNamespace(bot_id=7, title="Tutor"),
+                )
+                async_to_sync(builder)(request, self.processor)
+                self.assertEqual(
+                    self.retrieval.call_args.kwargs["recent_turns"],
+                    [
+                        "user: Tell me about sense of place.",
+                        "assistant: Which attributes matter to you?",
+                    ],
+                )
+
     def test_trace_records_prompt_stage(self):
         result = async_to_sync(build_advanced_socratic_messages)(
             _socratic_request(RagMode.ADVANCED), self.processor
