@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("conversations", "0135_calls_without_arguments"),
+        ("conversations", "0136_seed_dec_2026_models_and_rates"),
     ]
 
     operations = [
