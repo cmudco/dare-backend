@@ -17,10 +17,11 @@ from users.models import User
 from workflows.constants import BatchRunStatus, WorkflowKind, WorkflowRunStepStatus
 from workflows.models import BatchRun, Workflow, WorkflowRun, WorkflowRunStep
 from workflows.services.interrupted_runs import close_interrupted_runs
-from workflows.services.run_liveness import executing, live_run_ids
+from workflows.services.run_liveness import LIVE_RUNS
 from workflows.services.run_news import announce_batch, model_missing
 from workflows.services.run_status import RunStatusManager, end_batch
 from workflows.services.workflow_graph_service import WorkflowGraphService
+from workflows.services.workflow_run_repository import WorkflowRunRepository
 
 Status = WorkflowRunStepStatus
 
@@ -162,11 +163,11 @@ class InterruptedRunTests(RunNewsTestCase):
         run = self.run_with(Status.RUNNING)
 
         async def execute():
-            async with executing(run.pk):
+            async with LIVE_RUNS.executing(run.pk):
                 await asyncio.sleep(0.05)
 
         async_to_sync(execute)()
-        self.assertEqual(live_run_ids([run.pk, run.pk + 1]), {run.pk})
+        self.assertEqual(LIVE_RUNS.running([run.pk, run.pk + 1]), {run.pk})
 
     def test_only_a_run_without_a_process_is_closed(self):
         cut_off = self.long_ago(self.run_with(Status.RUNNING))
@@ -181,7 +182,8 @@ class InterruptedRunTests(RunNewsTestCase):
         )
         just_created = self.run_with(Status.PENDING)
         with patch(
-            "workflows.services.interrupted_runs.live_run_ids", return_value={alive.pk}
+            "workflows.services.interrupted_runs.LIVE_RUNS.running",
+            return_value={alive.pk},
         ):
             self.assertEqual(close_interrupted_runs(), 2)
         for run in (alive, waiting, just_created):
@@ -193,6 +195,13 @@ class InterruptedRunTests(RunNewsTestCase):
             (cut_off.status, missed_its_end.status), (Status.FAILED, Status.COMPLETED)
         )
         self.assertIn("server restarted", cut_off.steps.get().error)
+
+    def test_a_step_by_step_run_taken_over_is_not_interrupted(self):
+        run = self.long_ago(
+            self.run_with(Status.FAILED, status=Status.FAILED, is_partial=True)
+        )
+        async_to_sync(WorkflowRunRepository.convert_partial_to_full)(run)
+        self.assertEqual(close_interrupted_runs(), 0)
 
     def test_a_batch_ends_after_the_last_run_a_restart_cut_off(self):
         batch = self.long_ago(

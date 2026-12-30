@@ -327,14 +327,11 @@ class InteractionModeTests(TransactionTestCase):
             ],
         )
 
-        await sync_to_async(answer_tool_approvals)(
-            self.chat,
-            self.reply.id,
-            {
-                first: {"decision": ToolApprovalDecision.SKIP},
-                second: {"decision": ToolApprovalDecision.APPROVE},
-            },
-        )
+        with patch("conversations.services.tool_approval_service.announce") as settled:
+            await self.answer(ToolApprovalDecision.SKIP, call_id=first)
+            settled.assert_not_called()
+            await self.answer(ToolApprovalDecision.APPROVE, call_id=second)
+            settled.assert_called_once()
         await turn
 
         self.assertEqual(

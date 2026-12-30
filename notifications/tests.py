@@ -76,6 +76,18 @@ class NotificationHistoryTests(TestCase):
             notification.refresh_from_db()
             self.assertEqual(notification.status, status)
 
+    def test_what_another_platform_shows_stays_unread(self):
+        elsewhere = Notification.objects.create(
+            user=self.user, title="A bot", message="", source="SocraticBots"
+        )
+        self.client.post("/api/notifications/mark-all-read/")
+        elsewhere.refresh_from_db()
+        self.unread.refresh_from_db()
+        self.assertEqual(
+            (elsewhere.status, self.unread.status),
+            (NotificationStatus.UNREAD, NotificationStatus.READ),
+        )
+
     def test_only_what_is_named_is_cleared(self):
         self.client.delete(
             "/api/notifications/clear-all/", {"ids": [self.read.pk]}, format="json"
@@ -157,6 +169,12 @@ class NotifyTests(TestCase):
             (finished.pk, finished.title, finished.status),
             (running.pk, "“Papers” is finished", NotificationStatus.UNREAD),
         )
+
+    def test_a_cleared_job_comes_back_only_with_its_result(self):
+        self.send(key="batch:1", progress=25)
+        Notification.objects.update(is_deleted=True)
+        self.send(key="batch:1", progress=50).assert_not_called()
+        self.send(key="batch:1", progress=None).assert_called_once()
 
     def test_the_same_news_twice_is_sent_once(self):
         self.send(key="service:1").assert_called_once()

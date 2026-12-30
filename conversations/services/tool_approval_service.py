@@ -62,7 +62,11 @@ def answer_tool_approvals(
                 always.append(call.tool_name)
         if always:
             _approve_in_chat(conversation, always)
-        announce(approval_settled, conversation.user_id, [message_id])
+        others_wait = MessageToolCall.objects.filter(
+            message_id=message_id, status=ToolCallStatus.AWAITING_CONFIRMATION
+        ).exists()
+        if not others_wait:
+            announce(approval_settled, conversation.user_id, [message_id])
     return calls
 
 

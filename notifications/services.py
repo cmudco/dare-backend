@@ -100,7 +100,7 @@ def notify_problem(
     notify(
         user_id,
         title=title,
-        message=_("Ask DARE can tell you why and what to do next."),
+        message=_("Want me to look into it?"),
         category=NotificationCategory.WARNING,
         path=path,
         key=key,
@@ -168,8 +168,10 @@ def _replace(notification: Notification, news: dict) -> bool:
 
 
 def push(notification: Notification) -> None:
-    """Show it in every tab its user has open, once it is saved."""
-    announce(_emit, notification)
+    """Show it in every tab its user has open, once it is saved, unless they cleared
+    it from their list."""
+    if not notification.is_deleted:
+        announce(_emit, notification)
 
 
 def _emit(notification: Notification) -> None:

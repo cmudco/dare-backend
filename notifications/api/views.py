@@ -34,6 +34,13 @@ class NotificationViewSet(viewsets.ModelViewSet):
     pagination_class = NotificationPagination
     permission_classes = [IsAuthenticated]
 
+    def _visible(self):
+        """The user's own and everyone's, on the platform the request comes from."""
+        return Notification.active_objects.filter(
+            Q(user=self.request.user) | Q(user__isnull=True),
+            source=detect_platform_from_request(self.request),
+        )
+
     def get_queryset(self):
         """
         Return notifications for the current user plus system notifications
@@ -41,13 +48,9 @@ class NotificationViewSet(viewsets.ModelViewSet):
         Filters by platform source (DARE/SocraticBots) based on request origin.
         """
         user = self.request.user
-        platform_source = detect_platform_from_request(self.request)
-        
-        # Base queryset: user's own notifications + global notifications, filtered by platform
-        queryset = Notification.active_objects.filter(
-            Q(user=user) | Q(user__isnull=True),
-            source=platform_source  # Filter by platform
-        ).select_related('user').prefetch_related('user_read_statuses')
+        queryset = self._visible().select_related('user').prefetch_related(
+            'user_read_statuses'
+        )
 
         user_read_status_subquery = UserNotificationReadStatus.objects.filter(
             user=user,
@@ -137,13 +140,9 @@ class NotificationViewSet(viewsets.ModelViewSet):
         Filters by platform source.
         """
         user = request.user
-        platform_source = detect_platform_from_request(request)
-
-        # Get all notifications visible to user with effective status, filtered by platform
-        user_notifications = Notification.active_objects.filter(
-            Q(user=user) | Q(user__isnull=True),
-            source=platform_source
-        ).select_related('user').prefetch_related('user_read_statuses')
+        user_notifications = self._visible().select_related('user').prefetch_related(
+            'user_read_statuses'
+        )
 
         active_notifications = user_notifications.filter(
             Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())
@@ -206,9 +205,7 @@ class NotificationViewSet(viewsets.ModelViewSet):
         """What the user can see, or of that only the ``ids`` the request names."""
         serializer = NotificationIdsSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        notifications = Notification.active_objects.filter(
-            Q(user=request.user) | Q(user__isnull=True)
-        )
+        notifications = self._visible()
         if 'ids' in serializer.validated_data:
             return notifications.filter(pk__in=serializer.validated_data['ids'])
         return notifications

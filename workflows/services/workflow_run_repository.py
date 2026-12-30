@@ -181,7 +181,8 @@ class WorkflowRunRepository:
     ) -> WorkflowRun:
         """Convert a partial run to a full run and create missing WorkflowRunStep objects."""
         partial_run.is_partial = False
-        partial_run.save(update_fields=['is_partial'])
+        # A run nobody executes yet counts as interrupted once this is old.
+        partial_run.save(update_fields=['is_partial', 'updated_at'])
 
         workflow = partial_run.workflow
         existing_step_node_ids = set(

@@ -119,19 +119,22 @@ class DocumentReprocessingService:
                     job_id=job_id,
                 )
             except Exception as error:
-                File.active_objects.filter(pk=file.id, job_id=job_id).update(
-                    status=previous_status,
-                    processing_stage=previous_stage,
-                    job_id=previous_job,
-                    owner_awaits_result=waits_for_caller,
-                )
+                problem = _("Could not queue reprocessing. Please try again.")
+                before = {
+                    "status": previous_status,
+                    "processing_stage": previous_stage,
+                    "job_id": previous_job,
+                    "owner_awaits_result": waits_for_caller,
+                }
+                if waits_for_caller:
+                    # So that the news about the file says it went wrong, and why.
+                    before["error_message"] = problem
+                File.active_objects.filter(pk=file.id, job_id=job_id).update(**before)
                 if waits_for_caller:
                     logger.exception("Could not queue reprocessing of file %s", file.id)
                     announce_file_results(user_id)
                     return
-                raise ReprocessingQueueError(
-                    _("Could not queue reprocessing. Please try again.")
-                ) from error
+                raise ReprocessingQueueError(problem) from error
 
         transaction.on_commit(queue)
         return file
