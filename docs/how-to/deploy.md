@@ -75,6 +75,9 @@ The bundled `docker-compose.yml` runs:
   from the `quillmark-mcp/` submodule) on `127.0.0.1:${QUILLMARK_DEBUG_PORT:-8090}`, for debugging
   only; DARE reaches it over the compose network
 
+Only the web port is reachable from other machines. The rest are published on `127.0.0.1`, for tools
+on the host; the containers reach each other over the compose network.
+
 `scripts/dev-setup.sh` automates the steps below for local development; see the
 [quick start](../tutorials/quickstart.md).
 
