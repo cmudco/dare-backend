@@ -52,6 +52,7 @@ class LLMQueryRequest:
     socratic: SocraticConfig = field(default_factory=SocraticConfig)
     message_obj: Optional[Any] = None  # Message model
     workflow_run_step_obj: Optional[Any] = None  # WorkflowRunStep model
+    citations: Optional[Any] = None  # CitationLedger shared by a panel
 
     # MCP tool integration
     mcp_server_ids: tuple[int, ...] = field(

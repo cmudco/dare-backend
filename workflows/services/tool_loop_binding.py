@@ -21,6 +21,7 @@ from django.utils import timezone
 from artifacts.models import ArtifactGroup
 from conversations.constants import ToolCallOrigin, ToolCallStatus
 from core.services.llm_helpers.retrieval_targets import WorkflowRetrievalTarget
+from core.services.rag.dtos import CitationLedger
 from core.services.tool_loop.binding import ArtifactHost
 from core.services.tool_loop.persistence import serialize_persisted_result
 from core.services.tool_loop.policy import ToolLoopPolicy
@@ -34,13 +35,13 @@ class WorkflowToolLoopStore:
     """Persists one workflow step's tool calls and context trace."""
 
     def __init__(
-        self, run_step: WorkflowRunStep, conversation: Optional[Any] = None
+        self, run_step: WorkflowRunStep, citations: Optional[CitationLedger] = None
     ) -> None:
         self._run_step = run_step
         self.turn_key = f"ws{run_step.id}"
         # One target per step run: its once-per-turn trace reset must
         # survive across repeated search_documents calls in the same loop.
-        self.retrieval_target = WorkflowRetrievalTarget(run_step, conversation)
+        self.retrieval_target = WorkflowRetrievalTarget(run_step, citations)
 
     @database_sync_to_async
     def clear_prior_tool_calls(self) -> None:
@@ -151,7 +152,7 @@ class WorkflowToolLoopBinding:
         emitter: EventEmitter,
         send_callback: Any,
         policy: ToolLoopPolicy,
-        conversation: Optional[Any] = None,
+        citations: Optional[CitationLedger] = None,
     ) -> None:
         # Chat-only context: tools that require a Message/Conversation
         # error cleanly inside the execution service.
@@ -172,7 +173,7 @@ class WorkflowToolLoopBinding:
                 "runStepId": run_step.id,
             },
         )
-        self.store = WorkflowToolLoopStore(run_step, conversation)
+        self.store = WorkflowToolLoopStore(run_step, citations)
         self.sink = WorkflowStreamSink(emitter, node_id)
         self.gate = WorkflowBillingGate()
         self.policy = policy

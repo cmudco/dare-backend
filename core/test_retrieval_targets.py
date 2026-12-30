@@ -41,7 +41,7 @@ class ChatRetrievalTargetTests(SimpleTestCase):
             target.save_trace({"stages": []})
         save_trace.assert_called_once_with(message, {"stages": []})
 
-    @patch.object(ChatRetrievalTarget, "shows_tags", return_value=True)
+    @patch("core.services.llm_helpers.retrieval_targets.shows_tags", return_value=True)
     @patch(
         "core.services.llm_helpers.retrieval_targets.tags_given", return_value=({}, 0)
     )

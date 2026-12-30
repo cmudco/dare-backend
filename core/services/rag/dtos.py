@@ -7,6 +7,7 @@ candidate-passing (rules.md "Dict[str, Any] everywhere").
 """
 
 from dataclasses import dataclass, field
+from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -126,6 +127,8 @@ class CitationLedger:
     # Off: the model sees no [S#] labels and is not asked to cite; the numbers
     # are still saved on the snippets for the message trace.
     show_tags: bool = True
+    # The seats of a panel search at the same time, each in a thread.
+    _numbering: Lock = field(default_factory=Lock, repr=False, compare=False)
 
     def reset(
         self, earlier: Dict[Tuple[str, int], int], last: int = 0, show_tags: bool = True
@@ -144,10 +147,11 @@ class CitationLedger:
 
     def tag(self, source: str, chunk_index: int) -> int:
         key = (source, int(chunk_index))
-        if key not in self.tags:
-            self.last += 1
-            self.tags[key] = self.last
-        return self.tags[key]
+        with self._numbering:
+            if key not in self.tags:
+                self.last += 1
+                self.tags[key] = self.last
+            return self.tags[key]
 
 
 @dataclass(frozen=True)

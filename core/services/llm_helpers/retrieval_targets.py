@@ -55,15 +55,34 @@ def tags_given(conversation_id: Any) -> Tuple[Dict[Tuple[str, int], int], int]:
     return tags, max([0, *tags.values(), *untagged.values()])
 
 
-class TransientRetrievalTarget:
-    """Own citations when retrieval has no persisted chat or workflow host."""
+def shows_tags(conversation_id: Any) -> bool:
+    """Socratic Bots answers read as plain chat, without [S#] tags."""
+    source = (
+        Conversation._base_manager.filter(pk=conversation_id)
+        .values_list("source", flat=True)
+        .first()
+    )
+    return source != ConversationSource.SOCRATIC_BOTS
 
-    def __init__(self):
-        self.citations = CitationLedger()
+
+class TransientRetrievalTarget:
+    """Own citations when retrieval has no persisted chat or workflow host.
+
+    ``citations`` is given when others number their passages for the same answer, as
+    the seats of a panel do. Whoever shares it has already filled it.
+    """
+
+    def __init__(self, citations: Optional[CitationLedger] = None):
+        self.citations = CitationLedger() if citations is None else citations
+        self._is_shared = citations is not None
         self._agentic_reset_done = False
 
     def reset_trace(self):
         """Start a turn; reads the database, so call it from sync code."""
+        if not self._is_shared:
+            self.fill_citations()
+
+    def fill_citations(self):
         self.citations.reset({})
 
     def begin_agentic_search(self):
@@ -84,17 +103,21 @@ class TransientRetrievalTarget:
 class ChatRetrievalTarget(TransientRetrievalTarget):
     """Persists snippets and trace on a chat ``Message``."""
 
-    def __init__(self, message: Any) -> None:
-        super().__init__()
+    def __init__(
+        self, message: Any, citations: Optional[CitationLedger] = None
+    ) -> None:
+        super().__init__(citations)
         self.message = message
         self._agentic_reset_done = False
 
     def reset_trace(self) -> None:
         """In-memory clear; ``save_trace`` persists whatever comes next."""
         self.message.retrieval_trace = None
-        self.citations.reset(
-            *tags_given(self.message.conversation_id), show_tags=self.shows_tags()
-        )
+        super().reset_trace()
+
+    def fill_citations(self) -> None:
+        chat = self.message.conversation_id
+        self.citations.reset(*tags_given(chat), show_tags=shows_tags(chat))
 
     def begin_agentic_search(self) -> None:
         """Clear the previous generation's trace, once per turn."""
@@ -102,15 +125,6 @@ class ChatRetrievalTarget(TransientRetrievalTarget):
             return
         self._agentic_reset_done = True
         self.reset_trace()
-
-    def shows_tags(self) -> bool:
-        """Socratic Bots answers read as plain chat, without [S#] tags."""
-        source = (
-            Conversation._base_manager.filter(pk=self.message.conversation_id)
-            .values_list("source", flat=True)
-            .first()
-        )
-        return source != ConversationSource.SOCRATIC_BOTS
 
     def save_document_snippet(self, tag: int, chunk: Any) -> None:
         save_document_snippet(self.message, tag, chunk)
@@ -123,24 +137,18 @@ class ChatRetrievalTarget(TransientRetrievalTarget):
 
 
 class WorkflowRetrievalTarget(TransientRetrievalTarget):
-    """Persists snippets and trace on a ``WorkflowRunStep``.
+    """Persists snippets and trace on a ``WorkflowRunStep``."""
 
-    The step of a panel or council has the ``conversation`` it answers in, so that its
-    passages are numbered as the chat's own are.
-    """
-
-    def __init__(self, run_step: Any, conversation: Optional[Any] = None) -> None:
-        super().__init__()
+    def __init__(
+        self, run_step: Any, citations: Optional[CitationLedger] = None
+    ) -> None:
+        super().__init__(citations)
         self.run_step = run_step
-        self.conversation = conversation
         self._agentic_reset_done = False
 
     def reset_trace(self) -> None:
         self.run_step.retrieval_trace = None
-        if self.conversation is None:
-            super().reset_trace()
-        else:
-            self.citations.reset(*tags_given(self.conversation.pk))
+        super().reset_trace()
 
     def begin_agentic_search(self) -> None:
         if self._agentic_reset_done:
