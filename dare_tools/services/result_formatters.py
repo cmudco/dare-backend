@@ -15,32 +15,7 @@ def format_dare_result_for_llm(tool_name: str, result: Dict[str, Any]) -> str:
     if not result.get("success"):
         return f"Error: {result.get('error', 'Unknown error')}"
 
-    if tool_name == "create_diagram":
-        return (
-            f"Diagram created successfully. Artifact ID: {result.get('artifact_id')}. "
-            f"Mermaid code:\n```mermaid\n{result.get('mermaid_code', '')}\n```"
-        )
-    elif tool_name == "create_chart":
-        chart_config = result.get("chart_config", {})
-        return (
-            f"Chart created successfully. Artifact ID: {result.get('artifact_id')}. "
-            f"Type: {chart_config.get('type')}, Title: {chart_config.get('title')}"
-        )
-    elif tool_name == "create_docx":
-        doc_config = result.get("doc_config", {})
-        return (
-            f"Document created successfully. Artifact ID: {result.get('artifact_id')}. "
-            f"Title: {doc_config.get('title')}, "
-            f"Blocks: {len(doc_config.get('blocks', []))}"
-        )
-    elif tool_name == "create_pptx":
-        ppt_config = result.get("ppt_config", {})
-        return (
-            f"PowerPoint created successfully. Artifact ID: {result.get('artifact_id')}. "
-            f"Title: {ppt_config.get('title')}, "
-            f"Slides: {len(ppt_config.get('slides', []))}"
-        )
-    elif tool_name == "search_documents":
+    if tool_name == "search_documents":
         blocks = result.get("blocks") or []
         query = result.get("query", "")
         if not blocks:
@@ -96,14 +71,6 @@ def format_dare_result_for_llm(tool_name: str, result: Dict[str, Any]) -> str:
             f"[{passage['tool_name']}, tool_call_id {passage['tool_call_id']}, from "
             f"character {passage['from']} of {passage['of']}]\n{passage['text']}"
             for passage in passages
-        )
-    elif tool_name == "create_react_component":
-        return f"React component created successfully. Artifact ID: {result.get('artifact_id')}, Title: {result.get('message', 'Component')}"
-    elif tool_name == "update_artifact_inline":
-        change = result.get("change_summary", {})
-        return (
-            f"Artifact updated successfully (v{result.get('version')}). "
-            f"Replaced {change.get('removed_chars', 0)} chars with {change.get('added_chars', 0)} chars."
         )
     else:
         return json.dumps(result)

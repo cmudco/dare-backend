@@ -39,7 +39,7 @@ _GRAPH_SEARCH = {
 _TOOLS = {
     "web_search_enabled": told("Let the model search the web.", "Web search"),
     "web_fetch_enabled": told("Let the model open web pages.", "Read web pages"),
-    "artifacts_enabled": told("Let the model make artifacts.", "Artifacts"),
+    "artifacts_enabled": told("Let the model make artifacts.", "Visuals and files"),
     "code_sandbox_enabled": told("Let the model run code.", "Run code"),
     "image_generation_enabled": told("Let the model make images.", "Images"),
 }
@@ -170,15 +170,12 @@ CHATS = {
         name="list_chat_artifacts",
         does="The documents, charts and apps made in one chat.",
         words="conversation artifact files created output",
-        shows=("id", "title", "artifact_type", "status", "created_at"),
+        shows=("id", "title", "kind", "created_at"),
     ),
     # list_my_conversations and get_conversation answer the first two.
     "list": NOT_OFFERED,
     "retrieve": NOT_OFFERED,
     "artifact_detail": NOT_OFFERED,
-    "artifact_download": NOT_OFFERED,
-    "artifact_checkpoints": NOT_OFFERED,
-    "artifact_versions": NOT_OFFERED,
     "export_pdf": NOT_OFFERED,
     # The page itself needs these. The user copies what others published there.
     "attach_files": NOT_OFFERED,

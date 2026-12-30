@@ -329,6 +329,8 @@ When a new LLM is released:
    - Model identifier (for example `gpt-5`)
    - Pricing (`input_token_rate_per_million`, `output_token_rate_per_million`)
    - Display name and description
+   - **Supports tools**: untick it for `llama`, and for a `custom` endpoint that cannot call tools. Such an endpoint refuses every message that comes with tools
+   - **Max output tokens**: the longest reply the model can write, if that is less than 16,000 tokens. A chat with visuals and files on asks for that much, and a provider refuses what goes over its limit
 2. Add it to the right model groups.
 3. Check it appears in the user's model picker on the frontend.
 
@@ -357,10 +359,11 @@ Transactional emails (registration, password reset, confirmations) use django-al
 
 Feature flags live in the admin under **Feature flags** (`/admin/feature_flags/featureflag/`). Untick **Default enabled** to turn a feature off for everyone; group and user overrides on the same page take precedence over the default.
 
-Two flags cover the document features a deployment may not be able to run:
+These flags cover features a deployment may not want or be able to run:
 
 | Flag | When off |
 |---|---|
+| `enable_artifacts` | The model makes no visuals, pages, slides or documents, also in a chat whose own switch is on. |
 | `enable_rag` | Sources, Knowledge graphs and every source picker (chat, projects, agents, workflows) are hidden. Uploads are refused, and a message or workflow step runs without its attached documents. Existing files are kept. |
 | `enable_ocr` | Scanned pages are not transcribed and figures are not described. Documents are indexed from their readable text only, and the transcription request is refused. |
 

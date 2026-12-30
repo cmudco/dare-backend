@@ -1,6 +1,7 @@
 """Tool-call DTOs shared by the streaming layer and the tool loop."""
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, replace
 from typing import Any, Dict, Optional
 
 
@@ -19,24 +20,36 @@ class ToolCallRequest:
             calls. It MUST be echoed back on the function_call part when the
             turn is replayed in the next round, or Gemini rejects the request.
             None for every other provider.
+        cut_off: The reply reached its token limit while this call was written, or
+            right after it.
     """
 
     id: str
     name: str
     arguments: str
     thought_signature: Optional[str] = None
+    cut_off: bool = False
+
+    @property
+    def parsed_arguments(self) -> Optional[Dict[str, Any]]:
+        """None when nobody can read them as an object. No text at all means that there
+        are none, unless the call was cut off before the first one."""
+        if not self.arguments:
+            return None if self.cut_off else {}
+        try:
+            parsed = json.loads(self.arguments)
+        except ValueError:
+            return None
+        if parsed is None:
+            return {}
+        return parsed if isinstance(parsed, dict) else None
 
     def to_payload_dict(self) -> Dict[str, str]:
         """Legacy dict shape consumed by the tool handlers."""
         return {"id": self.id, "name": self.name, "arguments": self.arguments}
 
     def with_id(self, new_id: str) -> "ToolCallRequest":
-        return ToolCallRequest(
-            id=new_id,
-            name=self.name,
-            arguments=self.arguments,
-            thought_signature=self.thought_signature,
-        )
+        return replace(self, id=new_id)
 
 
 @dataclass(frozen=True)
@@ -55,6 +68,7 @@ class ToolCallResult:
     content: str
     is_error: bool = False
     raw_result: Optional[Dict[str, Any]] = None
+    made: bool = False  # the user has something to look at now
 
 
 @dataclass(frozen=True)

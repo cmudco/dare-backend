@@ -4,7 +4,6 @@ from agents.models import Agent, AgentNodeData, TemplateAgentNodeData
 from agents.services.agent_service import agent_model_ref
 from common.fields import OwnRelatedField
 from core.services.model_ref import ModelRefUnavailable, resolve_model_ref
-from dare_tools.models import DareTool
 from libraries.api.serializers import AddedLibraryField
 from libraries.models import SharedLibrary
 from mcp.api.serializers import MCPServerSelectionField
@@ -29,13 +28,6 @@ class AgentSerializer(serializers.ModelSerializer):
         help_text="Picker id: an LLM PK, 'litellm:<key>:<model>', or null.",
     )
     model_name = serializers.SerializerMethodField()
-    dare_tool_slugs = serializers.SlugRelatedField(
-        source="dare_tools",
-        slug_field="slug",
-        many=True,
-        required=False,
-        queryset=DareTool.active_objects.filter(is_active=True),
-    )
     mcp_servers = MCPServerSelectionField(many=True, required=False)
     libraries = AddedLibraryField(
         many=True, required=False, queryset=SharedLibrary.active_objects.all()
@@ -69,7 +61,6 @@ class AgentSerializer(serializers.ModelSerializer):
             "embedding_files",
             "libraries",
             "mcp_servers",
-            "dare_tool_slugs",
             "version",
             "parent",
             "created_at",

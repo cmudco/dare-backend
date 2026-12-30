@@ -3,7 +3,9 @@ from types import SimpleNamespace
 from django.test import SimpleTestCase
 
 from core.services.llm_helpers.tool_turn_helpers import (
-    _history_result_text, build_history_tool_turns)
+    _history_result_text,
+    build_history_tool_turns,
+)
 
 
 def _row(**overrides):
@@ -57,6 +59,14 @@ class HistoryResultTextTests(SimpleTestCase):
 
 
 class HistoryTurnReplayTests(SimpleTestCase):
+    def test_arguments_stand_as_they_were_written(self):
+        """Escaped, a text in Urdu takes four times as many characters."""
+        row = _row(arguments={"query": "روٹی"})
+
+        [asked, _] = build_history_tool_turns(7, [row])
+
+        self.assertIn("روٹی", asked["tool_calls"][0]["function"]["arguments"])
+
     def test_every_tool_call_id_keeps_a_nonempty_result_turn(self):
         rows = [
             _row(tool_call_id="call-1", result=None),

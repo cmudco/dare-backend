@@ -133,6 +133,8 @@ class LLMAdmin(admin.ModelAdmin):
                     "is_reasoning",
                     "reasoning_level",
                     "supports_vision",
+                    "supports_tools",
+                    "max_output_tokens",
                     "supports_temperature",
                     "supports_effort",
                     "supports_adaptive_thinking",

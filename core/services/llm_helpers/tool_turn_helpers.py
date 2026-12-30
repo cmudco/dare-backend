@@ -12,15 +12,21 @@ them translated at the provider edge by
 import json
 import logging
 from copy import deepcopy
-from typing import Any, Dict, List, Sequence
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from artifacts.constants import USE_SKILL
 from conversations.constants import (
     OPEN_TOOL_CALLS,
     SEARCH_TOOL_RESULTS,
     TOOL_RESULT_HISTORY_MAX_CHARS,
+    UNSEARCHED_TOOLS,
     ToolCallStatus,
 )
 from core.services.dtos.tool_dto import ToolCallRequest, ToolCallResult
+from skills.services.library import get_skill, has_skill
+
+from .things_made import saved_version
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +77,9 @@ def build_assistant_tool_call_turn(
             "type": "function",
             "function": {
                 "name": call.name,
-                "arguments": call.arguments or "{}",
+                # Providers take back an object only. For a call that broke off, its
+                # result says that this is not what the model wrote.
+                "arguments": call.arguments if call.parsed_arguments else "{}",
             },
         }
         if getattr(call, "thought_signature", None):
@@ -115,7 +123,10 @@ def build_tool_budget_spent_turn() -> Dict[str, Any]:
 
 
 def build_history_tool_turns(
-    message_id: Any, tool_call_rows: List[Any], web_quotes: str = ""
+    message_id: Any,
+    tool_call_rows: List[Any],
+    web_quotes: str = "",
+    sources: Mapping[Optional[int], str] = MappingProxyType({}),
 ) -> List[Dict[str, Any]]:
     """Reconstruct structured tool turns from persisted ``MessageToolCall`` rows.
 
@@ -129,6 +140,7 @@ def build_history_tool_turns(
         message_id: Id of the owning message (used to synthesize missing
             call ids deterministically).
         tool_call_rows: MessageToolCall rows in created order.
+        sources: What the calls that made something wrote, by the version they saved.
 
     Returns:
         Flat list of message dicts in internal (OpenAI) format.
@@ -146,10 +158,14 @@ def build_history_tool_turns(
             call_id = row.tool_call_id or synthesize_tool_call_id(
                 message_id, round_index, position
             )
+            arguments = row.arguments
+            source = sources.get(saved_version(row))
+            if source is not None:
+                arguments = {**arguments, "source": source}
             arguments = (
-                json.dumps(row.arguments)
-                if isinstance(row.arguments, (dict, list))
-                else str(row.arguments or "{}")
+                json.dumps(arguments, ensure_ascii=False)
+                if isinstance(arguments, (dict, list))
+                else str(arguments or "{}")
             )
             requests.append(
                 ToolCallRequest(id=call_id, name=row.tool_name, arguments=arguments)
@@ -222,19 +238,24 @@ def _history_result_text(row: Any, call_id: str, web_quotes: str = "") -> str:
             "(Search results for this call were not stored. This does not "
             "mean the search returned nothing.)"
         )
+    if row.tool_name == USE_SKILL and has_skill(row.arguments["name"]):
+        # What is made later in the chat follows the same instructions.
+        return get_skill(row.arguments["name"]).text
     if (row.model_text_chars or 0) > TOOL_RESULT_HISTORY_MAX_CHARS:
         # Never a cut-off excerpt: seeing one, models retract the sound answer
         # they gave when they had the full text.
-        # A search only copies passages of other results, so it is not itself searched.
-        source = (
-            "" if row.tool_name == SEARCH_TOOL_RESULTS else f"; tool_call_id: {call_id}"
+        how_to_see_it = (
+            "Call the tool again if you need it"
+            if row.tool_name in UNSEARCHED_TOOLS
+            else f"{SEARCH_TOOL_RESULTS}, when offered, finds any part of it; "
+            f"tool_call_id: {call_id}"
         )
         return (
             f"[Full text, {row.model_text_chars} characters, was in the prompt for "
             "this turn. Tool results this long are dropped from history after "
             "their turn, so later turns see only this note; your answer on this "
             "turn was grounded in that text. "
-            f"{SEARCH_TOOL_RESULTS}, when offered, finds any part of it{source}]"
+            f"{how_to_see_it}]"
         )
     text = row.model_text_start or row.result or ""
     if row.tool_name == "web_search":

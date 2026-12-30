@@ -36,7 +36,7 @@ billing, and research mode.
 ## Explanation: understand why
 
 - [Architecture](explanation/architecture.md): the platform and the backend's main parts.
-- [Data flows](explanation/data-flows.md): chat, upload, workflow, auth and artifact sequences.
+- [Data flows](explanation/data-flows.md): chat, upload, workflow and auth sequences.
 - [Document ingestion](explanation/document-ingestion.md): how an upload becomes a verified
   search index.
 - [Tool loop](explanation/tool-loop.md): multi-round tool calling across providers.

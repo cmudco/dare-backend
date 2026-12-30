@@ -2,10 +2,10 @@
 
 - Manual: one action per reply, so nothing the AI finds decides what it does next.
   Calls made together are one action, and so is a web search or code run by the
-  provider. Preparing is none: a look at saved tool results, or a service's setup
-  tools. Every call to a connected service asks first. The provider's own tools
-  cannot ask, so they are held back until the user allows them, whatever the
-  chat's agent or project set.
+  provider. Preparing is none: a look at saved tool results, reading a skill, or a
+  service's setup tools. Every call to a connected service asks first. The
+  provider's own tools cannot ask, so they are held back until the user allows
+  them, whatever the chat's agent or project set.
 - Augmented: as many steps as the loop allows; the same calls ask first.
 - Automated: nothing asks. It grants no tool, data or spending permission.
 
@@ -23,6 +23,7 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple, Union
 
 from channels.db import database_sync_to_async
 
+from artifacts.constants import USE_SKILL
 from conversations.constants import (
     OPEN_TOOL_CALLS,
     SEARCH_TOOL_RESULTS,
@@ -91,13 +92,15 @@ NEXT_STEP_BUTTON_NOTE = (
 MANUAL_STEP_NOTE = (
     "[Automatic note, not from the user] The user guides this chat one step at a "
     "time, so no further tool calls will run in this reply. Answer from the "
-    "results above and say plainly what is not done yet."
+    "results above and say plainly what is not done yet. A result that tells you to put "
+    "something right has to wait too: say what failed and make the repair the next "
+    "step, because the user has to ask for it."
 )
 
 
-# Neither a look at saved tool results nor a question to the user is an action, and
-# nor are the setup tools of a connected service.
-NO_ACTION_TOOLS = frozenset({SEARCH_TOOL_RESULTS, *REQUESTED_TOOLS})
+# Neither a look at saved tool results, reading a skill nor a question to the user is an
+# action, and nor are the setup tools of a connected service.
+NO_ACTION_TOOLS = frozenset({SEARCH_TOOL_RESULTS, USE_SKILL, *REQUESTED_TOOLS})
 
 
 @dataclass(frozen=True)

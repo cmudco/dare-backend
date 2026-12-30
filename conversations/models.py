@@ -17,8 +17,6 @@ from users.constants import InteractionMode
 
 from .constants import (
     DEFAULT_MAX_INPUT_TOKENS,
-    ArtifactStatus,
-    ArtifactType,
     ConversationSource,
     FeedbackType,
     ModelEffort,
@@ -74,6 +72,11 @@ class LLM(models.Model):
         default=True,
         help_text="Whether the model supports vision/image analysis (e.g., GPT-4V, Claude 3+, Gemini Pro Vision).",
     )
+    supports_tools = models.BooleanField(
+        default=True,
+        help_text="Whether this model can call tools. Without them a chat with it "
+        "searches documents up front and makes no visuals, pages or files.",
+    )
     supports_temperature = models.BooleanField(
         default=True,
         help_text="Whether this model accepts the temperature sampling parameter.",
@@ -113,6 +116,14 @@ class LLM(models.Model):
     max_input_tokens = models.PositiveIntegerField(
         default=DEFAULT_MAX_INPUT_TOKENS,
         help_text="Largest prompt the model accepts, in tokens.",
+    )
+    max_output_tokens = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1)],
+        help_text="Longest reply the model can write, in tokens; empty when unknown. "
+        "A provider refuses every message that asks for more, and with visuals and "
+        "files on a chat asks for 16,000.",
     )
     tier = models.CharField(
         max_length=20,
@@ -197,6 +208,15 @@ class LLM(models.Model):
 
     class Meta:
         verbose_name_plural = "LLMs"
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(provider=Provider.LLAMA.value, supports_tools=True),
+                name="llama_without_tools",
+                violation_error_message=(
+                    "DARE passes no tools on to Llama models. Untick “Supports tools”."
+                ),
+            ),
+        ]
 
 
 class ModelGroup(models.Model):
@@ -596,7 +616,8 @@ class Conversation(BaseModel):
         default=False, help_text="Enable audio transcription for this conversation."
     )
     artifacts_enabled = models.BooleanField(
-        default=False, help_text="Enable artifact generation for long-form content."
+        default=False,
+        help_text="Let the model make visuals, pages, slides and documents.",
     )
     memory_enabled = models.BooleanField(
         default=False,
@@ -714,14 +735,6 @@ class Conversation(BaseModel):
         help_text="MCP servers enabled for this conversation (tools become available to the LLM).",
     )
 
-    # DARE Tools integration
-    selected_dare_tools = models.ManyToManyField(
-        "dare_tools.DareTool",
-        blank=True,
-        related_name="conversations",
-        help_text="DARE tools enabled for this conversation.",
-    )
-
     # Agent template integration
     selected_agent = models.ForeignKey(
         "agents.Agent",
@@ -833,6 +846,9 @@ class Conversation(BaseModel):
         Returns:
             Conversation: The cloned conversation instance
         """
+        # The artifacts app builds on these models, so it cannot be imported above.
+        from artifacts.services.artifact_service import copy_artifacts
+
         is_fork = user not in (None, self.user)
         with transaction.atomic():
             # Determine cloned title
@@ -906,12 +922,6 @@ class Conversation(BaseModel):
                     )
                 )
 
-            # Clone DARE tool selections
-            if self.selected_dare_tools.exists():
-                cloned_conversation.selected_dare_tools.set(
-                    self.selected_dare_tools.all()
-                )
-
             if include_messages:
                 # Clone messages
                 original_messages = Message.active_objects.filter(
@@ -931,6 +941,7 @@ class Conversation(BaseModel):
                             else original_message.sender
                         ),
                         message=original_message.message,
+                        skill=original_message.skill,
                         llm=original_message.llm,
                         feedback_type=original_message.feedback_type,
                         feedback_text=original_message.feedback_text,
@@ -972,6 +983,8 @@ class Conversation(BaseModel):
                             )
                             cloned_snippet.save()
 
+                copy_artifacts(message_mapping)
+
             return cloned_conversation
 
     class Meta:
@@ -997,6 +1010,12 @@ class Message(BaseModel):
         help_text="Name or identifier of the sender.",
     )
     message = models.TextField(help_text="Content of the message.")
+    skill = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        help_text="Name of the skill the user picked for this message.",
+    )
     llm = models.ForeignKey(
         "conversations.LLM",
         on_delete=models.SET_NULL,
@@ -1258,7 +1277,10 @@ class MessageToolCall(BaseModel):
         max_length=200, help_text="Name of the tool (e.g., 'channels_list')."
     )
     arguments = models.JSONField(
-        default=dict, help_text="Arguments passed to the tool."
+        default=dict,
+        null=True,
+        help_text="Arguments passed to the tool. Null when the call broke off, so that "
+        "nobody could read them.",
     )
     round_index = models.PositiveSmallIntegerField(
         default=0,
@@ -1461,291 +1483,6 @@ class LearningProgressAssessment(BaseModel):
 
     def __str__(self):
         return f"Progress Assessment for {self.conversation.conversation_id} at {self.created_at.strftime('%Y-%m-%d %H:%M')}"
-
-
-class ArtifactGroup(BaseModel):
-    """
-    Groups all versions of an artifact together.
-    Enables version history, diffing, and rollback capabilities.
-    """
-
-    conversation = models.ForeignKey(
-        Conversation,
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name="artifact_groups",
-        help_text="The conversation this artifact group belongs to.",
-    )
-    workflow_run_step = models.ForeignKey(
-        "workflows.WorkflowRunStep",
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name="artifact_groups",
-        help_text="The workflow run step this artifact group belongs to.",
-    )
-    base_title = models.CharField(
-        max_length=500, help_text="Original title of the artifact (from first version)."
-    )
-    latest_version = models.OneToOneField(
-        "Artifact",
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="is_latest_for",
-        help_text="The most recent version of this artifact.",
-    )
-
-    active_objects = ActiveObjectsManager()
-    # Declaring a custom manager suppresses Django's implicit ``objects`` —
-    # restore it (second, so active_objects stays the default manager).
-    objects = models.Manager()
-
-    class Meta:
-        ordering = ["-created_at"]
-        verbose_name = "Artifact Group"
-        verbose_name_plural = "Artifact Groups"
-
-    def __str__(self):
-        return f"ArtifactGroup: {self.base_title}"
-
-
-class Artifact(BaseModel):
-    """
-    Model for long-form generated content (documents, code, diagrams).
-    Supports section-by-section generation with pause/resume capability.
-    """
-
-    conversation = models.ForeignKey(
-        Conversation,
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name="artifacts",
-        help_text="The conversation this artifact belongs to.",
-    )
-    workflow_run_step = models.ForeignKey(
-        "workflows.WorkflowRunStep",
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name="artifacts",
-        help_text="The workflow run step this artifact belongs to.",
-    )
-    message = models.ForeignKey(
-        Message,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="artifacts",
-        help_text="The AI message associated with this artifact.",
-    )
-    artifact_group = models.ForeignKey(
-        "ArtifactGroup",
-        on_delete=models.CASCADE,
-        related_name="versions",
-        null=True,
-        blank=True,
-        help_text="The group containing all versions of this artifact.",
-    )
-    parent_artifact = models.ForeignKey(
-        "self",
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="child_versions",
-        help_text="The previous version this artifact was derived from.",
-    )
-
-    artifact_type = models.CharField(
-        max_length=20,
-        choices=ArtifactType.choices,
-        default=ArtifactType.DOCUMENT,
-        help_text="Type of artifact (document, code, diagram).",
-    )
-    title = models.CharField(max_length=500, help_text="Title of the artifact.")
-    language = models.CharField(
-        max_length=50,
-        blank=True,
-        null=True,
-        help_text="Programming language for code artifacts.",
-    )
-    outline = models.TextField(
-        blank=True, default="", help_text="Structured outline of the artifact sections."
-    )
-    content = models.TextField(
-        blank=True, default="", help_text="Generated content of the artifact."
-    )
-
-    estimated_sections = models.PositiveIntegerField(
-        default=10, help_text="Estimated number of sections in the artifact."
-    )
-    current_section = models.PositiveIntegerField(
-        default=0, help_text="Current section being generated (0 = not started)."
-    )
-
-    status = models.CharField(
-        max_length=20,
-        choices=ArtifactStatus.choices,
-        default=ArtifactStatus.PLANNING,
-        help_text="Current status of artifact generation.",
-    )
-
-    metadata = models.JSONField(
-        default=dict,
-        blank=True,
-        help_text="Additional metadata (LLM used, token counts, etc.).",
-    )
-
-    # Unified artifact system fields
-    filename = models.CharField(
-        max_length=255,
-        blank=True,
-        default="",
-        help_text="Filename with extension (e.g., 'chart.json', 'diagram.mmd') - determines renderer.",
-    )
-    content_type = models.CharField(
-        max_length=100,
-        blank=True,
-        default="",
-        help_text="MIME-like content type (e.g., 'application/vnd.dare.chart+json', 'text/mermaid').",
-    )
-    source_tool = models.CharField(
-        max_length=50,
-        blank=True,
-        default="",
-        help_text="DARE tool that created this artifact (e.g., 'create_chart', 'create_diagram').",
-    )
-
-    # Version tracking for modifications
-    version = models.PositiveIntegerField(
-        default=1, help_text="Version number, incremented on each modification."
-    )
-
-    active_objects = ActiveObjectsManager()
-
-    class Meta:
-        ordering = ["-created_at"]
-        verbose_name = "Artifact"
-        verbose_name_plural = "Artifacts"
-        indexes = [
-            models.Index(
-                fields=["conversation", "status"], name="artifact_conv_status_idx"
-            ),
-        ]
-
-    def __str__(self):
-        return f"{self.title} ({self.get_status_display()})"
-
-    @property
-    def owner(self):
-        """The user who owns this artifact, whichever host it lives on."""
-        if self.conversation_id:
-            return self.conversation.user
-        if self.workflow_run_step_id:
-            return self.workflow_run_step.workflow_run.workflow.user
-        return None
-
-    @property
-    def progress(self) -> float:
-        """Calculate generation progress as a percentage."""
-        if self.estimated_sections == 0:
-            return 0.0
-        return min(1.0, self.current_section / self.estimated_sections)
-
-    @property
-    def sections_remaining(self) -> int:
-        """Calculate remaining sections to generate."""
-        return max(0, self.estimated_sections - self.current_section)
-
-    @property
-    def word_count(self) -> int:
-        """Calculate word count of generated content."""
-        return len(self.content.split()) if self.content else 0
-
-    def increment_version(self):
-        """Increment version number on modification."""
-        self.version += 1
-        self.save(update_fields=["version", "updated_at"])
-
-    def create_new_version(self) -> "Artifact":
-        """
-        Create a new version based on this artifact.
-        Copies current content and increments version number.
-        The new artifact is linked as a child of this one.
-
-        Returns:
-            Artifact: The newly created version
-        """
-        new_artifact = Artifact(
-            conversation=self.conversation,
-            workflow_run_step=self.workflow_run_step,
-            artifact_group=self.artifact_group,
-            parent_artifact=self,
-            artifact_type=self.artifact_type,
-            title=self.title,
-            language=self.language,
-            outline=self.outline,
-            content=self.content,
-            filename=self.filename,
-            content_type=self.content_type,
-            source_tool=self.source_tool,
-            metadata=self.metadata,
-            estimated_sections=self.estimated_sections,
-            current_section=self.current_section,
-            status=ArtifactStatus.PLANNING,
-            version=self.version + 1,
-        )
-        new_artifact.save()
-
-        # Update group's latest_version
-        if self.artifact_group:
-            self.artifact_group.latest_version = new_artifact
-            self.artifact_group.save(update_fields=["latest_version", "updated_at"])
-
-        return new_artifact
-
-
-class ArtifactCheckpoint(BaseModel):
-    """
-    Model to store checkpoints for artifact generation.
-    Enables pause/resume functionality for long-form content.
-    """
-
-    artifact = models.ForeignKey(
-        Artifact,
-        on_delete=models.CASCADE,
-        related_name="checkpoints",
-        help_text="The artifact this checkpoint belongs to.",
-    )
-    content_snapshot = models.TextField(
-        help_text="Content snapshot at this checkpoint."
-    )
-    current_section = models.PositiveIntegerField(
-        help_text="Section number at this checkpoint."
-    )
-    iteration_count = models.PositiveIntegerField(
-        default=0, help_text="Number of generation iterations completed."
-    )
-    state_data = models.JSONField(
-        default=dict, help_text="Serialized state data for resuming generation."
-    )
-
-    active_objects = ActiveObjectsManager()
-
-    class Meta:
-        ordering = ["-created_at"]
-        verbose_name = "Artifact Checkpoint"
-        verbose_name_plural = "Artifact Checkpoints"
-        indexes = [
-            models.Index(
-                fields=["artifact", "created_at"], name="checkpoint_artifact_idx"
-            ),
-        ]
-
-    def __str__(self):
-        return f"Checkpoint for {self.artifact.title} at section {self.current_section}"
 
 
 class Feedback(BaseModel):

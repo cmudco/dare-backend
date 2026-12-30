@@ -352,7 +352,8 @@ The install is healthy when migrations are applied, Swagger loads and `rqstats` 
 `devops/deploy.sh` automates this sequence for the reference host. Review its paths and service
 names (`dare`, `rqworker1`–`rqworker4`, `rqscheduler`, `nginx`) before using it anywhere else.
 
-1. Announce the deployment window if users may be affected.
+1. Read [Releases with extra steps](#releases-with-extra-steps): some steps come before the pull. Announce the
+   deployment window if users may be affected.
 2. Pull the target commit or release tag and activate the virtual environment.
 3. On native Debian/Ubuntu API and RQ hosts, run `bash devops/install_document_runtime.sh`, then
    `pip install -r requirements/prod.txt`.
@@ -365,7 +366,8 @@ names (`dare`, `rqworker1`–`rqworker4`, `rqscheduler`, `nginx`) before using i
 
 ### Deploy order across repos
 
-Deploy a backend before any frontend that relies on its new API shape.
+Deploy a backend before any frontend that relies on its new API shape. A release listed under
+[Releases with extra steps](#releases-with-extra-steps) may need both at once.
 
 1. **dare-backend.** Everything else depends on it.
 2. **socraticbots-backend.** Depends on the DARE API.
@@ -374,13 +376,44 @@ Deploy a backend before any frontend that relies on its new API shape.
 
 ### Rollback
 
-1. Check out the previous known-good commit or release tag.
-2. Reinstall dependencies if the requirements changed.
-3. Restart the API and workers.
-4. Check the health endpoints and key user flows.
+1. Stop the RQ workers.
+2. If the release changed the schema, undo its migrations **while its code is still checked out**:
+   `python manage.py migrate <app> <last migration of the previous release>`. The previous code does
+   not have those migrations, so it cannot undo them.
+3. Check out the previous known-good commit or release tag.
+4. Reinstall dependencies if the requirements changed.
+5. Restart the API and workers.
+6. Check the health endpoints and key user flows.
 
 Database rollbacks depend on the migration. Prefer a forward-fix migration unless the migration
 was designed to reverse safely.
+
+### Releases with extra steps
+
+**Visuals, pages, slides and documents** (from `conversations.0130`)
+
+- Deploy `dare-frontend` together with this backend. The socket events and the REST shape of an artifact
+  changed, so neither works with the other's previous version. Open tabs need a reload.
+- Charts, diagrams, React components, Markdown, Word and PowerPoint files and SVG images that chats
+  made before this release no longer show. Their rows stay in the database (`ArtifactManager` leaves
+  them out), and whoever wants one asks for it again.
+- Stop the RQ workers before the pull. The old code cannot read the new tables, nor the new code the
+  old ones. On the reference host do it by hand; `devops/deploy.sh` starts them again at its end.
+- Restart right after `migrate`: until then no chat opens. If `collectstatic` fails, `devops/deploy.sh`
+  stops before the restart, so restart by hand.
+- If `artifacts.0003` stops at `unique_artifact_version`, a version was saved in between. Run
+  `python manage.py migrate artifacts 0001`, then `python manage.py migrate`.
+- Making things takes a model that can call tools. Go through the LLMs of provider `custom` in the
+  admin, untick **Supports tools** where the endpoint cannot, and set **Max output tokens** where the
+  model writes fewer than 16,000
+  ([adding a new model](administer-dare.md#adding-a-new-model)). Existing rows start ticked.
+- Ask DARE reads an uploaded copy of the user guide, and no command renews it. Join the pages of
+  `dare-frontend/docs/user-guide` into one Markdown file and upload it in the app with the account that owns
+  the current copy. When it is processed, add it in the admin under **Assistant knowledge sources** and
+  untick **Is active** on the old one. Until then Ask DARE does not know that DARE makes things.
+- To roll back, follow [Rollback](#rollback); in its step 2, `python manage.py migrate conversations 0129`
+  undoes the release in all apps. `dare-frontend` goes back too. Artifacts and their versions stay. Which
+  tools a chat or an agent had selected does not come back.
 
 ## Troubleshooting
 

@@ -67,6 +67,11 @@ class EditMessageTests(TransactionTestCase):
             )
         )
 
+    def _regenerate(self):
+        async_to_sync(self.coordinator.handle_regenerate_response)(
+            MessageValidationService.validate_and_parse({"message_id": self.reply.id})
+        )
+
     def _sent(self):
         return [
             json.loads(call.args[0])
@@ -93,6 +98,48 @@ class EditMessageTests(TransactionTestCase):
             [(event["type"], event["id"]) for event in self._sent()],
             [("edit_message", self.question.id), ("message", self.reply.id)],
         )
+
+    def _skills_answered_with(self, saved):
+        """What an edit and a regenerate use of the skill saved with the question."""
+        Message.active_objects.filter(pk=self.question.pk).update(skill=saved)
+        used = []
+        for answer_again in (
+            lambda: self._edit(self.question, "Capital of Utah?"),
+            self._regenerate,
+        ):
+            answer_again()
+            turn = self.coordinator.stream_ai_response.await_args.kwargs
+            used.append(turn["message_data"].get("skill"))
+        self.question.refresh_from_db()
+        self.assertEqual(self.question.skill, saved)
+        return used
+
+    def test_a_saved_question_is_answered_again_with_its_own_skill(self):
+        self.assertEqual(self._skills_answered_with("visual"), ["visual"] * 2)
+        # One that has left the library since.
+        self.assertEqual(self._skills_answered_with("poster"), [None] * 2)
+
+    def test_an_assessment_can_take_the_skill_out(self):
+        def without_artifacts(user, conversation, message_data):
+            del message_data["skill"]
+
+        with patch.object(message_coordinator, "gate_turn", without_artifacts):
+            self.assertEqual(self._skills_answered_with("visual"), [None] * 2)
+
+    def test_a_new_message_keeps_the_skill_it_was_sent_with(self):
+        async_to_sync(self.coordinator.handle_new_message)(
+            MessageValidationService.parse_new_message(
+                {
+                    "message": "Draw the states",
+                    "model_id": str(self.new_model.id),
+                    "skill": "visual",
+                }
+            )
+        )
+
+        question = self.conversation.messages.get(message="Draw the states")
+        self.assertEqual(question.skill, "visual")
+        self.assertEqual([event["skill"] for event in self._sent()], ["visual", None])
 
     def test_a_second_edit_keeps_the_first_version(self):
         self._edit(self.question, "Capital of Utah?")

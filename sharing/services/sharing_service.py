@@ -438,8 +438,10 @@ class SharingService:
             object_id: Primary key of the entity.
 
         Returns:
-            True if the item is shared with the user.
+            True if the item is shared with the user, which takes an account.
         """
+        if not user.is_authenticated:
+            return False
         try:
             content_type = SharingService._get_content_type(entity_type)
         except SharingValidationError:

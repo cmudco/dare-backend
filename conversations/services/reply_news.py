@@ -4,13 +4,14 @@ from typing import Iterable, List
 
 from django.utils.translation import gettext as _
 
+from artifacts.services.artifact_service import standing_versions
 from conversations.constants import (
     DEFAULT_CONVERSATION_TITLE,
     TOOL_APPROVAL_TIMEOUT_SECONDS,
     ConversationSource,
     ProviderTool,
 )
-from conversations.models import Artifact, Conversation, Message
+from conversations.models import Conversation, Message
 from conversations.socket_server import is_watched
 from core.services.tool_loop.policy import ProposedCall
 from mcp.models import MCPServer
@@ -55,10 +56,10 @@ def announce_finished_reply(message: Message) -> None:
     chat = _own_chat(message.conversation_id)
     if chat is None or is_watched(chat.conversation_id):
         return
-    made = Artifact.active_objects.filter(message=message).order_by("id").first()
+    made = standing_versions().filter(message=message).order_by("id").first()
     if made is not None:
         title = _("{kind} “{title}” is ready").format(
-            kind=made.get_artifact_type_display(), title=made.title
+            kind=made.get_kind_display(), title=made.title
         )
     elif message.deliberation is not None:
         title = _("Your {ensemble} has an answer").format(

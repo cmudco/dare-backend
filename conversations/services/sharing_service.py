@@ -133,12 +133,10 @@ class ConversationSharingService:
         Returns True if the user is the owner, the conversation is published,
         or the conversation has been directly shared with the user.
         """
-        is_owner = (
-            hasattr(user, 'is_authenticated')
-            and user.is_authenticated
-            and conversation.user == user
+        return (
+            conversation.user == user
+            or conversation.is_published
+            or SharingService.can_access(
+                user, "conversation", conversation.conversation_id
+            )
         )
-        if is_owner or conversation.is_published:
-            return True
-
-        return SharingService.can_access(user, "conversation", conversation.conversation_id)

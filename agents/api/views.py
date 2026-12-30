@@ -34,7 +34,6 @@ class AgentViewSet(viewsets.ModelViewSet):
                 "embedding_files",
                 "libraries",
                 "mcp_servers",
-                "dare_tools",
             )
             .order_by("-created_at")
         )

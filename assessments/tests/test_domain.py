@@ -58,6 +58,7 @@ class RouteTests(SimpleTestCase):
         for path in (
             "/api/artifacts/7/content/",
             "/api/conversations/ABC123/artifacts/",
+            "/api/skills/",
         ):
             self.assertFalse(is_route_open(path, NOTHING_EXTRA), path)
             self.assertTrue(is_route_open(path, allowed), path)
@@ -118,12 +119,12 @@ class RestrictTurnTests(SimpleTestCase):
             "embedding_ids": [4],
             "use_memory": True,
             "mcp_server_ids": [2],
-            "dare_tool_slugs": ["create_docx"],
             "ensemble": object(),
             "code_sandbox_enabled": True,
             "web_search_enabled": True,
             "web_fetch_enabled": True,
             "artifacts_enabled": True,
+            "skill": "page",
             "image_generation_enabled": True,
             "a_field_added_next_year": True,
         }
@@ -155,7 +156,20 @@ class RestrictTurnTests(SimpleTestCase):
         self.assertTrue(payload["web_search_enabled"])
         self.assertTrue(payload["web_fetch_enabled"])
         self.assertNotIn("artifacts_enabled", payload)
+        self.assertNotIn("skill", payload)
         self.assertNotIn("image_generation_enabled", payload)
+
+    def test_a_picked_skill_belongs_to_the_artifacts_feature(self):
+        payload = self.payload()
+
+        restrict_turn(
+            payload,
+            master_prompt="",
+            allowed_features=frozenset({AssessmentFeature.ARTIFACTS}),
+        )
+
+        self.assertTrue(payload["artifacts_enabled"])
+        self.assertEqual(payload["skill"], "page")
 
     def test_an_empty_master_prompt_still_replaces_the_students_prompt(self):
         payload = self.payload()

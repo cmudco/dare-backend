@@ -243,9 +243,15 @@ class BackgroundModelService:
         service = await self._service_for(route)
         try:
             text, usage = await self._collect_text(
-                service, messages, max_tokens, temperature
+                service, messages, max_tokens, temperature, description
             )
-            await self._record_usage(payer, route, usage, description)
+            # What was used is paid for, whether or not it left any text.
+            if any(usage.values()):
+                await self._record_usage(payer, route, usage, description)
+            if not text:
+                raise BackgroundModelUnavailable(
+                    "Background model returned no usable text"
+                )
             return BackgroundModelResult(
                 value=text,
                 route=route,
@@ -341,7 +347,7 @@ class BackgroundModelService:
             ) from error
 
     @staticmethod
-    async def _collect_text(service, messages, max_tokens, temperature):
+    async def _collect_text(service, messages, max_tokens, temperature, description):
         parts: list[str] = []
         usage = {"input_tokens": 0, "output_tokens": 0}
         stream = service.stream_chat_completion(
@@ -350,16 +356,20 @@ class BackgroundModelService:
             temperature=temperature,
         )
         async for event in stream:
+            if event.failure:
+                logger.warning("%s failed: %s", description, event.failure)
+                return "", usage
             if event.kind is StreamEventKind.TEXT_DELTA:
                 parts.append(event.text)
+            elif event.kind is StreamEventKind.OUT_OF_TOKENS:
+                logger.warning(
+                    "%s was cut short at %d output tokens", description, max_tokens
+                )
             elif event.kind is StreamEventKind.USAGE and event.usage:
                 usage["input_tokens"] = int(event.usage.get("input_tokens", 0) or 0)
                 usage["output_tokens"] = int(event.usage.get("output_tokens", 0) or 0)
 
-        text = "".join(parts).strip()
-        if not text or text.casefold().startswith("error:"):
-            raise BackgroundModelUnavailable("Background model returned no usable text")
-        return text, usage
+        return "".join(parts).strip(), usage
 
     async def _record_usage(self, user, route, usage, description):
         kwargs = {

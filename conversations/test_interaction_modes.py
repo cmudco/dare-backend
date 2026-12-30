@@ -1,6 +1,7 @@
 import asyncio
 import json
 import secrets
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -89,9 +90,10 @@ class _Scripted(_OneToolThenAnswer):
     """Makes these calls round by round while it may, then answers. The id of a
     call is c, its round and its place in it: c10 is the first call of round 1."""
 
-    def __init__(self, *script, held_tools=None):
+    def __init__(self, *script, held_tools=None, not_offered=()):
         super().__init__()
         self.script = script
+        self.not_offered = not_offered
         self.held_tools = held_tools or {}
 
     async def prepare_chat(self, request, messages=None):
@@ -101,6 +103,7 @@ class _Scripted(_OneToolThenAnswer):
             {"type": "function", "function": {"name": name}}
             for names in self.script
             for name in names
+            if name not in self.not_offered
         ]
         return prepared
 
@@ -117,6 +120,19 @@ class _Scripted(_OneToolThenAnswer):
                     id=f"c{number}{place}", name=name, arguments='{"query": "x"}'
                 )
             )
+
+
+class _BreaksOffOnce(_Scripted):
+    """Reaches its token limit inside the call of the first round."""
+
+    async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
+        stream = super().stream_round(prepared, messages, tools, allow_tool_calls)
+        async for event in stream:
+            if event.tool_call and len(self.seen) == 1:
+                call = replace(event.tool_call, arguments='{"query": "x')
+                yield LLMStreamEvent.out_of_tokens()
+                event = LLMStreamEvent.tool_call_ready(call)
+            yield event
 
 
 def _asks_for_web_search():
@@ -456,6 +472,16 @@ class InteractionModeTests(TransactionTestCase):
         refused = await MessageToolCall.objects.aget(tool_call_id="c20")
         self.assertEqual(refused.error, str(ToolRefusal.NEXT_STEP.label))
 
+    async def test_a_call_that_broke_off_asks_nobody_and_is_no_action(self):
+        await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
+        turn = await self.start(_BreaksOffOnce([TOOL], [TOOL]))
+        await self.approve_card("c20")
+        await turn
+        self.run_tool.assert_awaited_once()
+        self.assertEqual(
+            self.llm.seen[1][-1]["content"], REFUSAL_NOTES[ToolRefusal.CUT_OFF]
+        )
+
     async def test_manual_does_not_count_a_services_setup_tools(self):
         await MCPServer.all_objects.acreate(
             name="Slack", slug="slack", command="", setup_tools=["find_tools"]
@@ -470,6 +496,23 @@ class InteractionModeTests(TransactionTestCase):
         self.assertIn(
             "only prepare: slack__find_tools.", str(self.llm.seen[0][0]["content"])
         )
+        self.assertFalse(self.llm.may_call)
+
+    async def test_manual_does_not_count_a_call_to_a_tool_nobody_offered(self):
+        await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
+        turn = await self.start(
+            _Scripted(["create_chart"], [TOOL], not_offered=("create_chart",))
+        )
+        await self.approve_card("c20")
+        await turn
+        self.run_tool.assert_awaited_once()
+
+    async def test_manual_does_not_count_reading_a_skill(self):
+        await sync_to_async(self.set_mode)(chat=InteractionMode.MANUAL)
+        turn = await self.start(_Scripted(["use_skill"], ["make"], ["change"]))
+        await turn
+        called = MessageToolCall.objects.order_by("id").values_list("tool_name")
+        self.assertEqual([name async for name, in called], ["use_skill", "make"])
         self.assertFalse(self.llm.may_call)
 
     async def test_no_note_comes_between_our_results_and_claudes_waiting_call(self):

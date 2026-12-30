@@ -15,7 +15,7 @@ PROJECTS = {
                 "name": told("New name.", "New name"),
                 "description": told("New description.", "About"),
                 "web_search_enabled": told("New chats search the web.", "Web search"),
-                "artifacts_enabled": told("New chats make artifacts.", "Artifacts"),
+                "artifacts_enabled": told("New chats make artifacts.", "Visuals and files"),
                 "memory_enabled": told("New chats use memories.", "Memory"),
                 "memory_scope": told(
                     "Which memories its chats may use: all, or only this project's.",
