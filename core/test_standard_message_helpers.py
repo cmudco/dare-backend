@@ -15,6 +15,7 @@ from conversations.models import (
     MessageToolCall,
 )
 from core.services.dtos import ContextConfig, GenerationConfig, LLMQueryRequest
+from core.services.llm_helpers import history_helpers
 from core.services.llm_helpers.db_helpers import (
     get_audio_or_video_files,
     get_full_file_contents,
@@ -145,7 +146,9 @@ class RecentTurnsTests(SimpleTestCase):
         self.assertEqual(_recent_turns([asked, note]), ["user: How tall is it now?"])
 
     def test_a_long_reply_keeps_the_question_it_ends_with(self):
-        reply = {"role": "assistant", "content": "Well. " * 400 + "Tactile or visual?"}
+        said = "Well. " * 400 + "Tactile or visual?"
+        sources = f"{history_helpers.WEB_SOURCES_HISTORY_NOTE}\n- https://a.example"
+        reply = {"role": "assistant", "content": f"{said}\n\n{sources}"}
 
         (turn,) = _recent_turns([reply])
 
