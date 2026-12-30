@@ -329,6 +329,8 @@ When a new LLM is released:
    - Model identifier (for example `gpt-5`)
    - Pricing (`input_token_rate_per_million`, `output_token_rate_per_million`)
    - Display name and description
+   - **Supports tools**: untick it for `llama`, and for a `custom` endpoint that cannot call tools. Such an endpoint refuses every message that comes with tools
+   - **Max output tokens**: the longest reply the model can write, if that is less than 16,000 tokens. A chat with visuals and files on asks for that much, and a provider refuses what goes over its limit
 2. Add it to the right model groups.
 3. Check it appears in the user's model picker on the frontend.
 
@@ -357,10 +359,11 @@ Transactional emails (registration, password reset, confirmations) use django-al
 
 Feature flags live in the admin under **Feature flags** (`/admin/feature_flags/featureflag/`). Untick **Default enabled** to turn a feature off for everyone; group and user overrides on the same page take precedence over the default.
 
-Two flags cover the document features a deployment may not be able to run:
+These flags cover features a deployment may not want or be able to run:
 
 | Flag | When off |
 |---|---|
+| `enable_artifacts` | The model makes no visuals, pages, slides or documents, also in a chat whose own switch is on. |
 | `enable_rag` | Sources, Knowledge graphs and every source picker (chat, projects, agents, workflows) are hidden. Uploads are refused, and a message or workflow step runs without its attached documents. Existing files are kept. |
 | `enable_ocr` | Scanned pages are not transcribed and figures are not described. Documents are indexed from their readable text only, and the transcription request is refused. |
 
@@ -415,6 +418,8 @@ EOF
 
 With `SENTRY_DSN` set, errors and performance traces go to your Sentry project. Use Sentry for error rates, slow endpoints and release tracking.
 
+Reports leave out URL query strings, and log lines are attached to them, so never log prompts, replies or other user text.
+
 ## 7. Operational tasks
 
 ### Backups
@@ -438,8 +443,16 @@ When rotating any secret in `.env`:
 
 1. Update the value in `.env`.
 2. Restart `dare-api` and `dare-worker`.
-3. For `DJANGO_SECRET_KEY`: rotating invalidates existing sessions and password reset tokens, so tell users first.
+3. For `DJANGO_SECRET_KEY`: rotating invalidates existing sessions and password reset tokens, so tell users first. It also
+   opens saved API keys and connection credentials unless you moved them to `ENCRYPTION_KEYS` first (below).
 4. For `DARE_INTERNAL_KEY`: update the value on partner backends at the same time.
+
+To give saved secrets their own key, or to replace that key:
+
+1. Generate a key: `python -c 'import secrets; print(secrets.token_urlsafe(48))'`.
+2. Put it first in `ENCRYPTION_KEYS`, before any key already there, and restart the API and workers.
+3. Run `python manage.py reencrypt_secrets`. It lists any value that no key opens.
+4. Remove the old key from `ENCRYPTION_KEYS`. From here on `DJANGO_SECRET_KEY` can change safely too.
 
 ### Common shell commands
 
@@ -472,7 +485,6 @@ python manage.py shell
 
 For deeper issues, see [Deploy § Troubleshooting](deploy.md#troubleshooting).
 
-The new code-free approval gate applies to DARE registration. Socratic Bots retains
-its existing registration and response behavior; it is not enrolled into the DARE
-approval policy. Supplied invitation codes still receive validation and atomic
-consumption on either platform.
+The approval gate applies to every registration without an access code, whichever
+platform the request says it comes from. Socratic Bots signups always carry a code, so
+they are not reviewed. Codes are validated and consumed atomically on either platform.

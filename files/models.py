@@ -113,7 +113,7 @@ class File(BaseModel):
     processing_stage = models.CharField(
         max_length=20,
         choices=FileProcessingStage.choices,
-        default=FileProcessingStage.PARSING,
+        default=FileProcessingStage.QUEUED,
         help_text="Current ingestion phase shown while the background job runs",
     )
     processing_journey = models.JSONField(
@@ -148,6 +148,12 @@ class File(BaseModel):
         blank=True,
         editable=False,
         help_text="Lease start for recovering interrupted ingestion attempts.",
+    )
+
+    owner_awaits_result = models.BooleanField(
+        default=False,
+        editable=False,
+        help_text="The owner started this processing and was not told how it went yet.",
     )
 
     @property

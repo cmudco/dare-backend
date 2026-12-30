@@ -8,10 +8,17 @@ nothing about how DARE reaches the model, and reading it as a transport was
 a source of misrouting.
 """
 
+import logging
 from dataclasses import dataclass, field
 from typing import List
 
 import httpx
+from django.utils.translation import gettext as _
+
+from billing.litellm_transport import GatewayTransport
+from core.helpers.public_http import NonPublicAddress
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -41,21 +48,54 @@ def probe_litellm_connection(
     if not root.rstrip("/").endswith("/v1"):
         root = root + "/v1"
     url = root + "/models"
-    headers = {"Authorization": f"Bearer {api_key}"}
+    # Bytes, so a key pasted with a non-ASCII character is refused by the gateway.
+    headers = {"Authorization": f"Bearer {api_key}".encode()}
     try:
-        response = httpx.get(url, headers=headers, timeout=timeout)
-        response.raise_for_status()
-        payload = response.json()
-        entries = payload.get("data", []) if isinstance(payload, dict) else []
-        models = [
-            ProbedModel(name=str(entry.get("id")))
+        with httpx.Client(transport=GatewayTransport(), timeout=timeout) as client:
+            response = client.get(url, headers=headers)
+    except NonPublicAddress:
+        return _failed(
+            _(
+                "This address is not on the public internet. If it is your "
+                "organization's own gateway, ask your DARE administrator to allow it."
+            )
+        )
+    except httpx.HTTPError as error:
+        logger.info("LiteLLM gateway did not answer: %r", error)
+        return _failed(
+            _(
+                "DARE could not connect to the gateway. Check the base URL, and that "
+                "an https address has a valid certificate."
+            )
+        )
+
+    if response.status_code in (401, 403):
+        return _failed(
+            _("The gateway refused this API key (HTTP %(status)s).")
+            % {"status": response.status_code}
+        )
+    if response.status_code != 200:
+        return _failed(
+            _("The gateway answered with HTTP %(status)s. Check the base URL.")
+            % {"status": response.status_code}
+        )
+    try:
+        entries = response.json()["data"]
+    except (ValueError, KeyError, TypeError):
+        entries = None
+    if not isinstance(entries, list):
+        return _failed(
+            _("This address did not answer like a LiteLLM gateway. Check the base URL.")
+        )
+    return LiteLLMProbeResult(
+        ok=True,
+        models=[
+            ProbedModel(name=str(entry["id"]))
             for entry in entries
             if isinstance(entry, dict) and entry.get("id")
-        ]
-        return LiteLLMProbeResult(ok=True, models=models)
-    except httpx.HTTPStatusError as e:
-        return LiteLLMProbeResult(
-            ok=False, error=f"HTTP {e.response.status_code}: {e.response.text[:200]}"
-        )
-    except Exception as e:
-        return LiteLLMProbeResult(ok=False, error=f"{type(e).__name__}: {e}")
+        ],
+    )
+
+
+def _failed(error: str) -> LiteLLMProbeResult:
+    return LiteLLMProbeResult(ok=False, error=error)

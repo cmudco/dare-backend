@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from workflows.constants import RUN_STEP_NODE_TYPES
 from workflows.models import Workflow
 
 
-RUN_STEP_NODE_TYPES = {"step", "structuredOutput"}
 NON_EXECUTABLE_NODE_TYPES = {"notes"}
 NODE_TYPE_PRIORITY = {
     "start": 0,

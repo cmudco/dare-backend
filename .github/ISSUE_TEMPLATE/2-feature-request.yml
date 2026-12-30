@@ -6,6 +6,28 @@ body:
     attributes:
       value: |
         Start with the problem, not the solution. For a large change, add a short design sketch and wait for a reply before you write code.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: The part of DARE this belongs to. It matches the Area field on the [DARE Board](https://github.com/orgs/cmudco/projects/2).
+      options:
+        - "Chat"
+        - "Sources & RAG"
+        - "Memory"
+        - "Projects & sharing"
+        - "Workflows"
+        - "Tools & MCP"
+        - "Research"
+        - "Voice & Socratic Bots"
+        - "Models & providers"
+        - "Admin & sign-in"
+        - "Self-hosting"
+        - "Platform"
+        - "Docs"
+        - "Not sure"
+    validations:
+      required: true
   - type: textarea
     id: problem
     attributes:
@@ -30,3 +52,13 @@ body:
     attributes:
       label: Alternatives considered
       description: Workarounds you use today, or other approaches you ruled out.
+  - type: textarea
+    id: qa
+    attributes:
+      label: QA guide
+      description: "How a tester checks this in the app, without reading code. Leave it as it is if you are not sure: whoever builds it completes it before testing."
+      value: |
+        1. **Do this.**
+           - **Expect:**
+        2. **Then this.**
+           - **Expect:**

@@ -85,3 +85,13 @@ class EarlierCitationsTests(TestCase):
         self.assertEqual(blocks, ["report.md:\nPassage 0", "report.md:\nPassage 4"])
         source = f"file:{self.file.pk}"
         self.assertEqual(target.citations.tags, {(source, 0): 1, (source, 4): 2})
+
+    def test_a_copied_chat_keeps_its_tags(self):
+        self.reply((0, 1), (4, 2))
+
+        copy = self.conversation.clone()
+
+        tags = Snippet.active_objects.filter(message__conversation=copy)
+        self.assertEqual(
+            sorted(tags.values_list("chunk_index", "citation_tag")), [(0, 1), (4, 2)]
+        )

@@ -2,6 +2,16 @@
 Constants for MCP app.
 """
 
+from django.db import models
+from django.utils.translation import gettext_lazy as _
+
+
+class MCPServerReview(models.TextChoices):
+    """Whether a server is shown to everyone, or only to the person who added it."""
+
+    PENDING = "pending", _("Pending review")
+    APPROVED = "approved", _("Approved")
+
 
 class ExecutionStatus:
     """Status choices for MCPToolExecution"""

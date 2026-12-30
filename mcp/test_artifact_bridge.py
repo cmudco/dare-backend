@@ -1,17 +1,24 @@
 """Tests for the generic MCP-result to PDF-artifact bridge."""
 
-from asgiref.sync import async_to_sync
-from django.test import SimpleTestCase, TestCase
+from asgiref.sync import sync_to_async
+from django.contrib.auth import get_user_model
+from django.test import SimpleTestCase, TransactionTestCase
 
-from conversations.constants import ArtifactType
-from conversations.models import Artifact, Conversation, Message
+from artifacts.constants import ArtifactKind
+from artifacts.services.artifact_service import (
+    create_artifact,
+    create_artifact_version,
+    turn_into_drafts,
+)
+from conversations.constants import SenderType
+from conversations.models import Conversation, Message
+from core.services.tool_loop.binding import ArtifactHost
 from mcp.services.artifact_bridge import (
-    _create_version,
     _detect_pdf_url,
     _extract_document_meta,
+    _find_existing_artifact,
     _validate_artifact_url,
 )
-from users.models import User
 
 
 class DetectPdfUrlTests(SimpleTestCase):
@@ -57,6 +64,40 @@ class DetectPdfUrlTests(SimpleTestCase):
         )
 
 
+class ExistingDocumentTests(TransactionTestCase):
+    async def test_documents_rendered_anew_are_their_next_versions(self):
+        user = await get_user_model().objects.acreate(email="ranger@example.test")
+        chat = await Conversation.active_objects.acreate(user=user)
+        reply = await Message.active_objects.acreate(
+            conversation=chat, sender_type=SenderType.AI_ASSISTANT, message=""
+        )
+        host = ArtifactHost(message=reply, conversation=chat)
+        rendered = {
+            "message": reply,
+            "title": "Trail memo",
+            "content": "",
+            "kind": ArtifactKind.PDF,
+            "source_tool": "quillmark__create_document",
+            "metadata": {"quill": "memo"},
+        }
+
+        async def render():
+            earlier = await _find_existing_artifact(
+                host, rendered["source_tool"], "memo", rendered["title"]
+            )
+            if earlier:
+                return await create_artifact_version(earlier, **rendered)
+            return await create_artifact(conversation=chat, **rendered)
+
+        # Two documents of one answer are two, whatever they are called.
+        first = {(await render()).group_id for _ in range(2)}
+        self.assertEqual(len(first), 2)
+        await sync_to_async(turn_into_drafts)(reply)
+        anew = [await render() for _ in range(2)]
+        self.assertEqual({memo.group_id for memo in anew}, first)
+        self.assertEqual([memo.version for memo in anew], [2, 2])
+
+
 class ArtifactUrlValidationTests(SimpleTestCase):
     def test_same_origin_is_allowed(self):
         _validate_artifact_url(
@@ -75,31 +116,6 @@ class ArtifactUrlValidationTests(SimpleTestCase):
                 "file:///etc/passwd",
                 "http://quillmark-mcp:8080/mcp",
             )
-
-
-class CreateVersionTests(TestCase):
-    def setUp(self):
-        self.user = User.objects.create_user(
-            email="bridge-tester@example.com", password="password"
-        )
-        self.conversation = Conversation.active_objects.create(user=self.user)
-        self.message = Message.active_objects.create(
-            conversation=self.conversation, sender_type=1, message="hi"
-        )
-        self.original = Artifact.active_objects.create(
-            conversation=self.conversation,
-            message=self.message,
-            artifact_type=ArtifactType.PDF,
-            title="Memo",
-            content="data:application/pdf;base64,AA==",
-        )
-
-    def test_duplicate_renders_chain_versions(self):
-        make = async_to_sync(_create_version)
-        second = make(self.original, self.message, "data:2", "Memo", "memo.pdf", {})
-        third = make(self.original, self.message, "data:3", "Memo", "memo.pdf", {})
-        self.assertEqual(second.version, 2)
-        self.assertEqual(third.version, 3)
 
 
 class ExtractDocumentMetaTests(SimpleTestCase):

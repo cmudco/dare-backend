@@ -2,19 +2,28 @@ from django.db.models import Q, Case, When, CharField, Value, OuterRef, Subquery
 from django.utils import timezone
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 
 from common.pagination import CustomPageNumberPagination
 from notifications.models import Notification, UserNotificationReadStatus
-from notifications.constants import NotificationStatus
+from notifications.services import mark_read
+from notifications.constants import NotificationDeliveryType, NotificationStatus
 from users.utils import detect_platform_from_request
 from .serializers import (
     NotificationListSerializer,
     NotificationDetailSerializer,
     NotificationCreateSerializer,
+    NotificationIdsSerializer,
     NotificationUpdateSerializer,
 )
+
+
+class NotificationPagination(CustomPageNumberPagination):
+    """Everything a client counts and lists comes from the first page."""
+
+    page_size = 50
+    max_page_size = 50
 
 
 class NotificationViewSet(viewsets.ModelViewSet):
@@ -22,8 +31,15 @@ class NotificationViewSet(viewsets.ModelViewSet):
     ViewSet for managing notifications - supports CRUD operations
     Users can see their own notifications + system notifications
     """
-    pagination_class = CustomPageNumberPagination
+    pagination_class = NotificationPagination
     permission_classes = [IsAuthenticated]
+
+    def _visible(self):
+        """The user's own and everyone's, on the platform the request comes from."""
+        return Notification.active_objects.filter(
+            Q(user=self.request.user) | Q(user__isnull=True),
+            source=detect_platform_from_request(self.request),
+        )
 
     def get_queryset(self):
         """
@@ -32,13 +48,9 @@ class NotificationViewSet(viewsets.ModelViewSet):
         Filters by platform source (DARE/SocraticBots) based on request origin.
         """
         user = self.request.user
-        platform_source = detect_platform_from_request(self.request)
-        
-        # Base queryset: user's own notifications + global notifications, filtered by platform
-        queryset = Notification.active_objects.filter(
-            Q(user=user) | Q(user__isnull=True),
-            source=platform_source  # Filter by platform
-        ).select_related('user').prefetch_related('user_read_statuses')
+        queryset = self._visible().select_related('user').prefetch_related(
+            'user_read_statuses'
+        )
 
         user_read_status_subquery = UserNotificationReadStatus.objects.filter(
             user=user,
@@ -108,15 +120,18 @@ class NotificationViewSet(viewsets.ModelViewSet):
             return NotificationDetailSerializer
         return NotificationListSerializer
 
-    def perform_create(self, serializer):
-        """
-        Create notification - if no user specified, it becomes a system notification
-        Only allow admins to create system notifications
-        """
-        if not serializer.validated_data.get('user') and not self.request.user.is_staff:
-            serializer.validated_data['user'] = self.request.user
+    def get_permissions(self):
+        """Only staff send notifications, to one person or to everyone."""
+        if self.action == 'create':
+            return [IsAdminUser()]
+        return super().get_permissions()
 
-        serializer.save()
+    def perform_destroy(self, instance):
+        """A notice is shared, so deleting it only hides it for this person."""
+        if instance.user is None:
+            instance.archive_for_user(self.request.user)
+        else:
+            instance.delete()
 
     @action(detail=False, methods=['get'], url_path='stats')
     def get_stats(self, request):
@@ -125,13 +140,9 @@ class NotificationViewSet(viewsets.ModelViewSet):
         Filters by platform source.
         """
         user = request.user
-        platform_source = detect_platform_from_request(request)
-
-        # Get all notifications visible to user with effective status, filtered by platform
-        user_notifications = Notification.active_objects.filter(
-            Q(user=user) | Q(user__isnull=True),
-            source=platform_source
-        ).select_related('user').prefetch_related('user_read_statuses')
+        user_notifications = self._visible().select_related('user').prefetch_related(
+            'user_read_statuses'
+        )
 
         active_notifications = user_notifications.filter(
             Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())
@@ -190,23 +201,30 @@ class NotificationViewSet(viewsets.ModelViewSet):
 
         return Response(stats)
 
+    def _chosen(self, request):
+        """What the user can see, or of that only the ``ids`` the request names."""
+        serializer = NotificationIdsSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        notifications = self._visible()
+        if 'ids' in serializer.validated_data:
+            return notifications.filter(pk__in=serializer.validated_data['ids'])
+        return notifications
+
     @action(detail=False, methods=['post'], url_path='mark-all-read')
     def mark_all_as_read(self, request):
         """
-        Mark all unread notifications as read for the current user
+        Mark all unread notifications as read for the current user, or only those
+        named in ``ids``
         """
         user = request.user
         updated_count = 0
 
-        # Get all notifications visible to this user
-        notifications = Notification.active_objects.filter(
-            Q(user=user) | Q(user__isnull=True)
-        ).select_related('user').prefetch_related('user_read_statuses')
-
-        for notification in notifications:
+        for notification in self._chosen(request).select_related(
+            'user'
+        ).prefetch_related('user_read_statuses'):
             effective_status = notification.get_status_for_user(user)
             if effective_status == NotificationStatus.UNREAD:
-                notification.mark_as_read_for_user(user)
+                mark_read(user, notification)
                 updated_count += 1
 
         return Response({
@@ -217,13 +235,25 @@ class NotificationViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['delete'], url_path='clear-all')
     def clear_all_notifications(self, request):
         """
-        Soft delete all notifications visible to the current user (including system notifications)
+        Clear the current user's list, or only what is named in ``ids``. A system
+        notification is everyone's, so it is archived for this user only.
         """
         user = request.user
+        chosen = self._chosen(request).filter(
+            delivery_type=NotificationDeliveryType.PANEL
+        )
 
-        updated_count = Notification.active_objects.filter(
-            Q(user=user) | Q(user__isnull=True)
-        ).update(is_deleted=True, updated_at=timezone.now())
+        updated_count = chosen.filter(user=user).update(
+            is_deleted=True, updated_at=timezone.now()
+        )
+        archived = UserNotificationReadStatus.objects.filter(
+            user=user, status=NotificationStatus.ARCHIVED
+        )
+        for notification in chosen.filter(user=None).exclude(
+            pk__in=archived.values('notification')
+        ):
+            notification.archive_for_user(user)
+            updated_count += 1
 
         return Response({
             'message': f'Cleared {updated_count} notifications',

@@ -34,12 +34,16 @@ class _StructuredAnswer(BaseModel):
 
 
 class _TextService:
-    def __init__(self):
+    def __init__(self, *events):
         self.close = AsyncMock()
+        self.events = events or (
+            LLMStreamEvent.text_delta("Useful title"),
+            LLMStreamEvent.usage_frame({"input_tokens": 12, "output_tokens": 3}),
+        )
 
     async def stream_chat_completion(self, **_kwargs):
-        yield LLMStreamEvent.text_delta("Useful title")
-        yield LLMStreamEvent.usage_frame({"input_tokens": 12, "output_tokens": 3})
+        for event in self.events:
+            yield event
 
 
 @override_settings(
@@ -169,6 +173,31 @@ class BackgroundModelServiceTests(TestCase):
             allow_overdraft=True,
         )
         transport.close.assert_awaited_once()
+
+    def test_a_call_without_text_is_billed_unless_the_provider_refused_it(self):
+        Wallet.objects.update_or_create(user=self.user, defaults={"balance": 1})
+        usage = LLMStreamEvent.usage_frame({"input_tokens": 12, "output_tokens": 80})
+        for events, billed in (
+            # Thinking took all of it.
+            ((LLMStreamEvent.out_of_tokens(), usage), 1),
+            # It broke off midway.
+            ((usage, LLMStreamEvent.provider_failure("Overloaded")), 1),
+            ((LLMStreamEvent.provider_failure("Too many requests"),), 0),
+        ):
+            billing = MagicMock()
+            service = BackgroundModelService(billing)
+            with self.subTest(billed=billed), patch.object(
+                service, "_service_for", AsyncMock(return_value=_TextService(*events))
+            ):
+                with self.assertRaises(BackgroundModelUnavailable):
+                    async_to_sync(service.complete_text)(
+                        user=self.user,
+                        messages=[{"role": "user", "content": "Name this"}],
+                        description="Conversation title generation",
+                        max_tokens=80,
+                        task=BackgroundTask.TITLES,
+                    )
+                self.assertEqual(billing.record_service_usage.call_count, billed)
 
     def test_empty_dare_wallet_stops_the_call_before_dispatch(self):
         Wallet.objects.update_or_create(
@@ -452,7 +481,7 @@ class BackgroundModelServiceTests(TestCase):
         self.assertEqual(source, BackgroundModelSource.PLATFORM_DEFAULT)
 
     def test_models_without_structured_output_are_not_offered(self):
-        llama = self._model("test-llama", provider="llama")
+        llama = self._model("test-llama", provider="llama", supports_tools=False)
         self._choose(llama)
 
         with self.assertLogs("core.services.background_model_service", level="WARNING"):

@@ -3,7 +3,8 @@ import time
 from abc import ABC, abstractmethod
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
-from conversations.constants import Provider, SenderType
+from api_keys.constants import BillingModeChoice
+from conversations.constants import Provider, ProviderTool, SenderType
 from conversations.models import LLM, Conversation, Message
 from core.integrations import ToolFetcher
 from core.services.api_key_service import (
@@ -15,6 +16,7 @@ from core.services.code_sandbox import (
     ANTHROPIC_PROVIDER,
     OPENAI_PROVIDER,
     SandboxScope,
+    sandbox_note,
     sandbox_tool,
     with_sandbox_files,
 )
@@ -47,6 +49,12 @@ from core.services.openai_service import (
     GPT_IMAGE_SIZES,
     OpenAIService,
 )
+from core.services.provider_tool_requests import (
+    REQUEST_FUNCTIONS,
+    TOOL_RELEASE_ROLE,
+    HeldTool,
+    released_tools,
+)
 from files.models import File, Folder
 
 logger = logging.getLogger(__name__)
@@ -54,6 +62,9 @@ logger = logging.getLogger(__name__)
 
 class AIService(ABC):
     """Abstract base class for AI services."""
+
+    # Who pays for its calls; set from the credentials it was built with.
+    billing_mode: str = BillingModeChoice.WALLET
 
     @abstractmethod
     async def stream_chat_completion(
@@ -178,13 +189,11 @@ class LLMService:
             bot_id=request.bot_id,
             litellm_model_ref=request.litellm_model_ref,
         )
-        sandbox_scope = self._code_sandbox_scope(request, ai_service)
-        if sandbox_scope:
-            sandbox_scope = await with_sandbox_files(
-                sandbox_scope,
-                request.context.file_ids,
-                request.context.embedding_ids,
-            )
+        sandbox_scope = (
+            await self._sandbox_scope(request, ai_service)
+            if request.requires_code_sandbox()
+            else None
+        )
         self._pending_memory_context = []
         self._pending_context_trace = None
         if messages is None:
@@ -198,6 +207,9 @@ class LLMService:
 
         if all_images:
             messages = await add_video_transcriptions_to_messages(all_images, messages)
+            # Attached here, once: the loop adds notes as user turns, and an image
+            # that moved to one would change what Claude's thinking is bound to.
+            messages = ai_service.attach_images(messages, all_images)
         media_ms = int((time.monotonic() - media_start) * 1000)
 
         tools_start = time.monotonic()
@@ -208,6 +220,7 @@ class LLMService:
                 *(llm_tools or []),
                 sandbox_tool(sandbox_scope),
             ]
+        held_tools = await self._held_tools(request, llm, ai_service)
         tools_ms = int((time.monotonic() - tools_start) * 1000)
 
         # Media processing and tool resolution happen here rather than in the
@@ -225,8 +238,12 @@ class LLMService:
 
         return PreparedChat(
             messages=messages,
-            tools=llm_tools,
-            images=all_images,
+            tools=[
+                *(llm_tools or []),
+                *(REQUEST_FUNCTIONS[tool] for tool in held_tools),
+            ]
+            or None,
+            held_tools=held_tools,
             ai_service=ai_service,
             generation=request.generation,
             memory_context=self._pending_memory_context,
@@ -254,12 +271,14 @@ class LLMService:
         Yields:
             LLMStreamEvent
         """
+        messages, tools = self._offer_released_tools(
+            prepared.ai_service, messages, tools
+        )
         async for event in prepared.ai_service.stream_chat_completion(
             messages,
             prepared.generation.max_tokens,
             prepared.generation.temperature,
             effort=prepared.generation.effort,
-            images=prepared.images,
             tools=tools,
             allow_tool_calls=allow_tool_calls,
         ):
@@ -285,27 +304,29 @@ class LLMService:
         return llm
 
     @staticmethod
-    def _code_sandbox_scope(
+    async def _sandbox_scope(
         request: LLMQueryRequest, ai_service: Any
     ) -> Optional[SandboxScope]:
-        """The provider sandbox and the owners whose files may enter it, or
-        None when it is off.
+        """The provider sandbox and the chat's files that may enter it, or None
+        when this model has none.
 
         Only OpenAI and Anthropic called directly run one; a LiteLLM route is a
         CustomLLMService, and Claude on Vertex has no Files API to load it.
         """
-        if not request.requires_code_sandbox():
-            return None
         if isinstance(ai_service, OpenAIService) and ai_service.base_url is None:
             provider = OPENAI_PROVIDER
         elif isinstance(ai_service, ClaudeService) and ai_service.supports_code_sandbox:
             provider = ANTHROPIC_PROVIDER
         else:
             return None
-        owner_ids = [request.user.id if request.user else None]
-        owner_ids.append(request.context.file_owner_id)
-        owner_ids = [owner_id for owner_id in owner_ids if owner_id]
-        return SandboxScope(provider, owner_ids) if owner_ids else None
+        owner_ids = request.file_owner_ids
+        if not owner_ids:
+            return None
+        return await with_sandbox_files(
+            SandboxScope(provider, owner_ids),
+            request.context.file_ids,
+            request.context.embedding_ids,
+        )
 
     async def _build_messages_for_request(
         self,
@@ -440,6 +461,8 @@ class LLMService:
             quality=quality if quality in GPT_IMAGE_QUALITIES else "auto",
             images=images,
         ):
+            if usage:
+                usage["billing_mode"] = ai_service.billing_mode
             yield chunk, usage
 
     async def _execute_audio_transcription(
@@ -448,6 +471,7 @@ class LLMService:
         """Execute audio transcription with streaming support."""
         async for chunk, usage in execute_audio_transcription(
             request.context.media_ids,
+            request.file_owner_ids,
             llm.identifier,
             request.generation.audio_transcription_settings,
         ):
@@ -498,7 +522,7 @@ class LLMService:
                 structured_spec=request.generation.structured_spec,
             )
             logger.info(
-                f"[LLMService] Structured output response received: {text[:200]}..."
+                f"[LLMService] Structured output response received: {len(text)} chars"
             )
             yield text, None
         else:
@@ -512,12 +536,15 @@ class LLMService:
                 images=all_images,
                 tools=llm_tools,
             )
-            async for chunk, usage in self._stream_legacy_chunks(event_stream):
+            async for chunk, usage in self._stream_legacy_chunks(
+                event_stream, ai_service.billing_mode
+            ):
                 yield chunk, usage
 
     @staticmethod
     async def _stream_legacy_chunks(
         event_stream: AsyncGenerator[LLMStreamEvent, None],
+        billing_mode: str,
     ) -> AsyncGenerator[Tuple[str, Optional[Dict]], None]:
         """Downgrade a typed event stream to the legacy (chunk, usage) contract.
 
@@ -526,7 +553,8 @@ class LLMService:
         synthetic frame if no usage frame follows them) — exactly the shape
         pre-event consumers of ``query()`` were built against. Tool-call
         lifecycle events (start/args progress) have no legacy equivalent and
-        are dropped here; consumers that want them use ``stream_round()``.
+        are dropped here; consumers that want them use ``stream_round()``. A reply
+        that reached its token limit is only logged.
         """
         ready_tool_calls: List[Dict[str, str]] = []
         tool_calls_delivered = False
@@ -534,10 +562,12 @@ class LLMService:
         async for event in event_stream:
             if event.kind is StreamEventKind.TEXT_DELTA:
                 yield event.text, None
+            elif event.kind is StreamEventKind.OUT_OF_TOKENS:
+                logger.warning("[LLMService] A reply was cut short at its token limit")
             elif event.kind is StreamEventKind.TOOL_CALL_READY and event.tool_call:
                 ready_tool_calls.append(event.tool_call.to_payload_dict())
             elif event.kind is StreamEventKind.USAGE and event.usage is not None:
-                usage = dict(event.usage)
+                usage = {**event.usage, "billing_mode": billing_mode}
                 if ready_tool_calls:
                     usage["tool_calls"] = list(ready_tool_calls)
                     tool_calls_delivered = True
@@ -584,6 +614,12 @@ class LLMService:
                 api_key=await get_provider_api_key(llm.provider),
             )
 
+        service = self._service_for(llm, creds)
+        service.billing_mode = creds.billing_mode
+        return service
+
+    @staticmethod
+    def _service_for(llm: LLM, creds: ResolvedDispatchCredentials) -> AIService:
         # LITELLM short-circuit: the proxy is one OpenAI-compatible endpoint
         # whatever the underlying vendor, so dispatch goes to the transport
         # built for that — never to a provider-native service, whose dialect
@@ -611,6 +647,50 @@ class LLMService:
             return CustomLLMService(llm=llm, api_key=api_key)
         return ClaudeService(llm=llm, api_key=api_key)
 
+    async def _held_tools(
+        self, request: LLMQueryRequest, llm: LLM, ai_service: Any
+    ) -> Dict[str, HeldTool]:
+        """The provider tools the turn keeps back, as far as this model has them."""
+        held: Dict[str, HeldTool] = {}
+        for tool in request.generation.held_tools:
+            if tool == ProviderTool.CODE_SANDBOX:
+                if scope := await self._sandbox_scope(request, ai_service):
+                    held[tool] = HeldTool(
+                        sandbox_tool(scope),
+                        guidance=sandbox_note(scope.file_names, scope.provider),
+                    )
+            elif definitions := self._held_web_tools(tool, llm, ai_service):
+                held[tool] = HeldTool(definitions[0])
+        return held
+
+    def _held_web_tools(self, tool: str, llm: LLM, ai_service: Any) -> list:
+        """The model's own web search or web fetch. Through a gateway only some
+        models search, and none fetch."""
+        gateway = isinstance(ai_service, CustomLLMService)
+        if tool == ProviderTool.WEB_SEARCH:
+            searches = not gateway or ai_service.can_search_web
+            return self._get_web_search_tools(llm) if searches else []
+        return [] if gateway else self._get_web_fetch_tools(llm, ai_service)
+
+    @staticmethod
+    def _offer_released_tools(
+        ai_service: Any, messages: List[Dict], tools: Optional[List[Dict]]
+    ) -> Tuple[List[Dict], Optional[List[Dict]]]:
+        """Give the model the held tools released so far, as its provider takes them.
+
+        Claude ties its earlier thinking to the tool list, so there the release turn
+        itself brings the tool. The others get it added to their list.
+        """
+        released = released_tools(messages)
+        if not released or (
+            isinstance(ai_service, ClaudeService) and ai_service.takes_tool_releases
+        ):
+            return messages, tools
+        return (
+            [turn for turn in messages if turn["role"] != TOOL_RELEASE_ROLE],
+            [*(tools or []), *released.values()],
+        )
+
     def _append_web_tools(
         self,
         request: LLMQueryRequest,
@@ -629,11 +709,8 @@ class LLMService:
         combined = list(tools or [])
         if request.requires_web_search():
             combined += self._get_web_search_tools(llm)
-        fetch_unsupported = (
-            isinstance(ai_service, ClaudeService) and not ai_service.supports_web_fetch
-        )
-        if request.requires_web_fetch() and not fetch_unsupported:
-            combined += self._get_web_fetch_tools(llm)
+        if request.requires_web_fetch():
+            combined += self._get_web_fetch_tools(llm, ai_service)
         return combined or None
 
     def _get_web_search_tools(self, llm: LLM) -> list:
@@ -653,8 +730,10 @@ class LLMService:
         tool_func = provider_tools.get(llm.provider)
         return [tool_func()] if tool_func else []
 
-    def _get_web_fetch_tools(self, llm: LLM) -> list:
+    def _get_web_fetch_tools(self, llm: LLM, ai_service: Any) -> list:
         """Get provider-native web fetch tools based on the LLM provider."""
+        if isinstance(ai_service, ClaudeService) and not ai_service.supports_web_fetch:
+            return []
         provider_tools = {
             Provider.CLAUDE.value: ClaudeService.get_web_fetch_tool,
             Provider.GEMINI.value: GeminiService.get_web_fetch_tool,

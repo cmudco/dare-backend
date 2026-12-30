@@ -15,6 +15,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel
 
 from billing.gateway_report import parse_gateway_key_report, record_gateway_key_report
+from billing.litellm_transport import AsyncGatewayTransport
 from conversations.models import LLM
 from core.services.api_key_service import get_provider_api_key
 from core.services.dtos.stream_event_dto import LLMStreamEvent
@@ -78,7 +79,8 @@ class CustomLLMService:
             api_key: Optional API key override. If not provided, uses provider key resolution
             base_url: Endpoint override. LiteLLM dispatch passes the proxy URL
                 from the wallet, since a synthetic model carries no base_url
-                of its own.
+                of its own. A user may have typed it, so it is reached through
+                the gateway transport; an admin sets a model's own base_url.
             litellm_key_id: LiteLLM key this call bills to; the gateway's spend
                 report in each response is recorded against it.
             gateway_user: End-user id sent as the OpenAI ``user`` field so the
@@ -104,7 +106,7 @@ class CustomLLMService:
             api_key=api_key,
             base_url=endpoint,
             http_client=httpx.AsyncClient(
-                verify=False,  # bypass SSL verification
+                transport=AsyncGatewayTransport() if base_url else None,
                 event_hooks=event_hooks,
             ),
         )
@@ -139,7 +141,7 @@ class CustomLLMService:
             LLMStreamEvent
         """
         try:
-            prepared_messages = self._prepare_messages(messages, images)
+            prepared_messages = self.attach_images(messages, images)
             search = self._web_search_route(tools)
             function_tools = [t for t in tools or [] if t != WEB_SEARCH_TOOL] or None
 
@@ -170,7 +172,7 @@ class CustomLLMService:
         except Exception as e:
             logger.exception(f"Custom LLM streaming error for {self.base_url}")
             error_message = OpenAIErrorHandler.format_error(e)
-            yield LLMStreamEvent.text_delta(f"Error: {error_message}")
+            yield LLMStreamEvent.provider_failure(error_message)
 
     async def get_chat_completion(
         self,
@@ -308,7 +310,7 @@ class CustomLLMService:
                 "Could not record gateway spend for LiteLLM key %s", self.litellm_key_id
             )
 
-    def _prepare_messages(
+    def attach_images(
         self, messages: List[Dict], images: Optional[List[Dict]]
     ) -> List[Dict]:
         """
@@ -327,6 +329,10 @@ class CustomLLMService:
         # Vision support depends on the custom endpoint
         # Use OpenAI's vision handler format
         return OpenAIVisionHandler.add_images_to_messages(messages, images)
+
+    @property
+    def can_search_web(self) -> bool:
+        return self._web_search_route([WEB_SEARCH_TOOL]) is not None
 
     def _web_search_route(self, tools: Optional[List[Dict]]) -> Optional[str]:
         """How this turn searches, if it asked to; only LiteLLM gateways search."""

@@ -1,9 +1,9 @@
 """Typed data objects that flow through the RAG pipeline.
 
-Frozen dataclasses (rules.md §1) so stages can't mutate each other's data — a
+Frozen dataclasses (rules.md) so stages can't mutate each other's data — a
 stage that enriches a chunk (e.g. the reranker adding a score) returns a NEW
 instance via ``dataclasses.replace``. This replaces the old ``List[Dict[str, Any]]``
-candidate-passing (rules.md §8 "Dict[str, Any] everywhere").
+candidate-passing (rules.md "Dict[str, Any] everywhere").
 """
 
 from dataclasses import dataclass, field
@@ -262,7 +262,7 @@ class RetrievalTrace:
     stored_facts: int = 0  # connections handed to the model as context
 
     def to_payload(self) -> Dict[str, Any]:
-        """Camelized payload for the frontend (rules.md §11: typed, no FE parsing)."""
+        """Camelized payload for the frontend (rules.md: typed, no FE parsing)."""
         return {
             "query": self.query,
             "queryAnalysis": (

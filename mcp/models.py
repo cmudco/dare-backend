@@ -13,7 +13,7 @@ from django.db import models
 
 from common.managers import ActiveObjectsManager
 from common.models import BaseModel
-from mcp.constants import ExecutionStatus, MCPAuthType, MCPTransport
+from mcp.constants import ExecutionStatus, MCPAuthType, MCPServerReview, MCPTransport
 
 
 class MCPServer(BaseModel):
@@ -126,10 +126,51 @@ class MCPServer(BaseModel):
         """,
     )
 
+    read_only = models.BooleanField(
+        default=False,
+        help_text=(
+            "No tool on this server changes anything outside the chat, so a panel or "
+            "council may use it. Leave off unless that is certain."
+        ),
+    )
+
+    setup_tools = models.JSONField(
+        default=list,
+        blank=True,
+        help_text=(
+            "Names of the tools that only find or describe this server's other tools, "
+            'as a JSON array, such as ["monid_discover", "monid_inspect"]. In Manual '
+            "mode they do not use up the reply's one action."
+        ),
+    )
+
     # In-app setup guide (markdown)
     setup_guide = models.TextField(
         blank=True,
         help_text="Markdown-formatted setup instructions shown in the connection modal",
+    )
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="created_mcp_servers",
+        help_text="Who added this server in the app; empty for servers an admin set up",
+    )
+    review_status = models.CharField(
+        max_length=16,
+        choices=MCPServerReview.choices,
+        default=MCPServerReview.PENDING,
+        help_text="Pending servers are shown only to the person who added them",
+    )
+    public_network_only = models.BooleanField(
+        default=True,
+        help_text=(
+            "Refuse any request to this server or its OAuth endpoints that resolves "
+            "to a non-public address. Turn off only for a first-party server an "
+            "admin runs on DARE's own network."
+        ),
     )
 
     all_objects = models.Manager()

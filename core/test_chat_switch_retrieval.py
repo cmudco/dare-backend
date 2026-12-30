@@ -30,10 +30,16 @@ def fresh_processor():
 class ChatSwitchRetrievalTests(SimpleTestCase):
     def setUp(self):
         # Retrieval drops deleted files with a database lookup; these tests
-        # run without a database, so every id counts as live.
+        # run without a database, so every id counts as live,
+        # and as the shared owner's when there is one.
         live = patch(
-            "core.services.llm_helpers.semantic_context_helpers.get_live_file_ids",
-            new=AsyncMock(side_effect=lambda ids: list(ids or [])),
+            "core.services.llm_helpers.semantic_context_helpers"
+            ".get_live_file_ids_by_owner",
+            new=AsyncMock(
+                side_effect=lambda ids, owners: {
+                    [pk for pk in owners if pk][-1]: sorted(ids)
+                }
+            ),
         )
         live.start()
         self.addCleanup(live.stop)
@@ -71,7 +77,11 @@ class ChatSwitchRetrievalTests(SimpleTestCase):
                                 message=message,
                                 user=SimpleNamespace(id=7),
                                 platform=AuthSourceChoice.SOCRATIC_BOTS,
-                                llm=SimpleNamespace(provider="gemini"),
+                                llm=SimpleNamespace(
+                                    provider="gemini",
+                                    supports_tools=True,
+                                    max_output_tokens=None,
+                                ),
                                 message_data={
                                     "embedding_ids": [2452],
                                     "file_owner_id": 27,

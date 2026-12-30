@@ -34,6 +34,8 @@ class WorkerConnectionTests(SimpleTestCase):
                 return_value=SimpleNamespace(interrupted=[], retained=[]),
                 side_effect=error,
             ), patch("core.workers.IngestionReconciliationScheduler"), patch(
+                "core.workers.ExpiredTokenFlushScheduler"
+            ) as flush, patch(
                 "core.workers.connections.close_all",
                 side_effect=lambda: events.append("close"),
             ), patch.object(
@@ -41,6 +43,26 @@ class WorkerConnectionTests(SimpleTestCase):
             ):
                 worker.work()
             self.assertEqual(events, ["close", "work"])
+            flush.return_value.start.assert_called_once_with()
+
+    def test_a_failed_token_flush_is_named_and_does_not_stop_the_worker(self):
+        worker = object.__new__(InspectableWorker)
+        with patch(
+            "core.workers.reconcile_interrupted_ingestions",
+            return_value=SimpleNamespace(interrupted=[], retained=[]),
+        ), patch("core.workers.IngestionReconciliationScheduler"), patch(
+            "core.workers.ExpiredTokenFlushScheduler", side_effect=RuntimeError("redis")
+        ), patch(
+            "core.workers.connections.close_all"
+        ), patch.object(
+            Worker, "work"
+        ) as work, self.assertLogs(
+            "core.workers", "ERROR"
+        ) as logs:
+            worker.work()
+        work.assert_called_once_with()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("token flush failed", logs.output[0])
 
     def test_every_fork_closes_parent_connections(self):
         worker = object.__new__(InspectableWorker)

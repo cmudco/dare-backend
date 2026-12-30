@@ -1,44 +1,36 @@
 # fmt: off
-import base64
-import json
 import logging
-import os
-import tempfile
 from decimal import Decimal
-from urllib.parse import quote
 
 import markdown
-import weasyprint
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, OuterRef, Q, Subquery
+from django.db.models import OuterRef, Prefetch, Q, Subquery
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.template.loader import render_to_string
 from django.utils import timezone
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied
 from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
-from rest_framework.views import APIView
 
 from agents.services.agent_service import apply_agent
+from artifacts.api.views import ConversationArtifactsMixin
 from assessments.services.lock import scope_to_running_assessment
 from assessments.services.participation import running_assessment_for
-from conversations.api.content_negotiation import ArtifactDownloadContentNegotiation
+from conversations.api.ask_dare import CHATS
+from conversations.api.internal_views import HasInternalKey
 from conversations.api.mixins import ConversationSharingMixin
 from conversations.constants import (
     SOCRATIC_HISTORY_LIMIT,
-    ArtifactStatus,
-    ArtifactType,
     SharingErrorCode,
     SharingErrorMessage,
 )
 from conversations.exceptions import SharingAPIException
 from conversations.models import (
     LLM,
-    Artifact,
     Conversation,
     ConversationSummary,
     Feedback,
@@ -46,7 +38,6 @@ from conversations.models import (
     ModelCardData,
     Snippet,
 )
-from conversations.services.artifact_service import open_snippet_artifact
 from conversations.services.chat_attachment_service import (
     InvalidChatAttachment,
     attach_chat_files,
@@ -71,27 +62,23 @@ from conversations.services.message_query_service import (
     message_file_prefetches,
     messages_for_display,
 )
+from conversations.services.reply_news import chat_moves_on
 from conversations.services.sharing_service import (
     ConversationSharingService,
     SharingValidationError,
 )
+from conversations.services.turn_files import conversation_files
+from core.services.pdf_renderer import render_pdf
 from core.services.sb_client import SocraticBooksClient
-from dare_tools.services.artifact_pdf_generator import (
-    generate_docx_pdf_bytes,
-    generate_pptx_pdf_bytes,
-)
-from dare_tools.services.pptx_generator import generate_pptx_bytes
 from feature_flags.permissions import IsRagEnabled
+from notifications.services import announce
 from projects.services.project_service import start_chat_in_project
 from sharing.services.sharing_service import SharingService
 from users.constants import AuthSourceChoice
-from users.utils import detect_platform_from_request
+from users.utils import calling_platform, detect_platform_from_request
 
 from .serializers import (
     ApplyAgentSerializer,
-    ArtifactCheckpointSerializer,
-    ArtifactListSerializer,
-    ArtifactSerializer,
     ChatAttachmentRequestSerializer,
     ChatAttachmentResponseSerializer,
     ConversationSerializer,
@@ -102,23 +89,23 @@ from .serializers import (
     MessageSerializer,
     ModelCardDataListSerializer,
     ModelCardDataSerializer,
-    SnippetArtifactRequestSerializer,
 )
 
 # fmt: on
 
 logger = logging.getLogger(__name__)
 
-MESSAGE_REACTION_FIELDS = frozenset(
-    {"feedback_type", "feedback_text", "feedback_source"}
-)
+BOT_LINK_FIELDS = frozenset({"bot_id", "access_code"})
 
 
-class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
+class ConversationViewSet(
+    ConversationSharingMixin, ConversationArtifactsMixin, viewsets.ModelViewSet
+):
     """Endpoint for listing, retrieving, creating and updating chat conversations."""
 
     serializer_class = ConversationSerializer
     permission_classes = [AllowAny]  # Allow both authenticated and anonymous access
+    ask_dare = CHATS
     lookup_field = "conversation_id"
 
     @staticmethod
@@ -161,19 +148,19 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
         return queryset.select_related(
             "selected_model",
             "prompt",
-            "prompt__user",
             "prompt__published",
             "user",
             "selected_agent",
             "project",
-        ).prefetch_related("selected_mcp_servers", "selected_dare_tools")
+        ).prefetch_related("selected_mcp_servers")
 
     def get_queryset(self):
         platform_source = detect_platform_from_request(self.request)
 
-        # Shared conversations: published by other users
+        # The shared library is a list to browse. A single published chat is opened
+        # by `retrieve`, so every other action only finds the requester's own chats.
         shared = self.request.query_params.get("shared", None)
-        if shared == "true":
+        if shared == "true" and self.action == "list":
             if (
                 hasattr(self.request, "user")
                 and self.request.user
@@ -232,15 +219,58 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
             return queryset
         return scope_to_running_assessment(queryset, user)
 
+    def get_readable_conversation(self) -> Conversation:
+        """The chat of the URL, for everyone who may read it and not only its owner."""
+        conversation = (
+            self._within_assessment(Conversation.active_objects)
+            .filter(conversation_id=self.kwargs["conversation_id"])
+            .first()
+        )
+
+        if not conversation:
+            raise SharingAPIException(
+                SharingValidationError(
+                    SharingErrorMessage.CONVERSATION_NOT_FOUND,
+                    SharingErrorCode.NOT_FOUND,
+                )
+            )
+
+        if not ConversationSharingService.can_view_messages(
+            conversation, self.request.user
+        ):
+            raise SharingAPIException(
+                SharingValidationError(
+                    SharingErrorMessage.PERMISSION_DENIED,
+                    SharingErrorCode.PERMISSION_DENIED,
+                )
+            )
+
+        return conversation
+
     def perform_destroy(self, instance):
+        if instance.user_id:
+            announce(chat_moves_on, instance.user_id, instance.pk)
         # An assessment chat is its instructor's record: deleting only hides it.
         if instance.assessment_id:
             instance.soft_delete()
         else:
             instance.delete()
 
+    def _check_bot_link(self, serializer):
+        """Socratic Bots knows who may use a bot, so only it links a chat to one."""
+        if (
+            serializer.validated_data.keys() & BOT_LINK_FIELDS
+            and not HasInternalKey().has_permission(self.request, self)
+        ):
+            raise PermissionDenied("Open this bot in Socratic Bots to chat with it.")
+
+    def perform_update(self, serializer):
+        self._check_bot_link(serializer)
+        serializer.save()
+
     def perform_create(self, serializer):
-        platform_source = detect_platform_from_request(self.request)
+        self._check_bot_link(serializer)
+        platform_source = calling_platform(self.request)
         # For public bots, user can be null
         user = None
         if (
@@ -249,18 +279,22 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
             and self.request.user.is_authenticated
         ):
             user = self.request.user
+        if user is None and serializer.validated_data.get("bot_id") is None:
+            raise NotAuthenticated()
         extra = {}
         if platform_source == AuthSourceChoice.SOCRATIC_BOTS:
             extra["history_limit"] = SOCRATIC_HISTORY_LIMIT
         elif user:
             # Only DARE chats run under an assessment's rules, so only they join it.
             extra["assessment"] = running_assessment_for(user)
+        # Defaults fill in only what the caller did not choose.
+        chosen = frozenset(serializer.validated_data)
         serializer.save(user=user, source=platform_source, **extra)
-        if user and hasattr(user, "default_prompt") and user.default_prompt:
+        if user and user.default_prompt and "prompt" not in chosen:
             serializer.instance.prompt = user.default_prompt
             serializer.instance.save()
         if serializer.instance.project_id:
-            start_chat_in_project(serializer.instance)
+            start_chat_in_project(serializer.instance, chosen)
 
     @action(detail=False, methods=["patch"], url_path="update-sort-order")
     def update_sort_order(self, request):
@@ -444,7 +478,12 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
             )
         )
 
-    @action(detail=True, methods=["post"], url_path="fork")
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="fork",
+        permission_classes=[IsAuthenticated],
+    )
     def fork_conversation(self, request, conversation_id=None):
         """
         Fork a published conversation for the current user.
@@ -524,217 +563,13 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"], url_path="messages")
     def list_messages(self, request, conversation_id=None):
-        """
-        List messages for a conversation.
-        Allows access if user is the owner or the conversation is published.
-        Used for read-only message loading of shared conversations.
-        """
-        conversation = (
-            self._within_assessment(Conversation.active_objects)
-            .filter(conversation_id=conversation_id)
-            .first()
-        )
-
-        if not conversation:
-            raise SharingAPIException(
-                SharingValidationError(
-                    SharingErrorMessage.CONVERSATION_NOT_FOUND,
-                    SharingErrorCode.NOT_FOUND,
-                )
-            )
-
-        if not ConversationSharingService.can_view_messages(conversation, request.user):
-            raise SharingAPIException(
-                SharingValidationError(
-                    SharingErrorMessage.PERMISSION_DENIED,
-                    SharingErrorCode.PERMISSION_DENIED,
-                )
-            )
-
+        """List the messages of a chat, also of one that somebody else shared."""
+        conversation = self.get_readable_conversation()
         messages = messages_for_display(conversation).order_by("created_at")
 
         serializer = MessageSerializer(
             messages, many=True, context={"request": request}
         )
-        return Response(serializer.data)
-
-    @action(detail=True, methods=["get"], url_path="artifacts")
-    def list_artifacts(self, request, conversation_id=None):
-        """
-        List all artifacts for a conversation.
-
-        Query params:
-        - status: Filter by artifact status (planning, generating, paused, completed, error)
-        - artifact_type: Filter by type (document, code, diagram)
-        """
-        conversation = self.get_object()
-
-        queryset = (
-            Artifact.active_objects.filter(conversation=conversation)
-            .select_related("conversation", "message")
-            .order_by("-created_at")
-        )
-
-        # Optional status filter
-        status_filter = request.query_params.get("status")
-        if status_filter:
-            queryset = queryset.filter(status=status_filter)
-
-        # Optional type filter
-        type_filter = request.query_params.get("artifact_type")
-        if type_filter:
-            queryset = queryset.filter(artifact_type=type_filter)
-
-        serializer = ArtifactListSerializer(queryset, many=True)
-        return Response(serializer.data)
-
-    @list_artifacts.mapping.post
-    def create_snippet_artifact(self, request, conversation_id=None):
-        """Open a message code block as an artifact (idempotent per block)."""
-        conversation = self.get_object()
-        if conversation.user_id != request.user.id:
-            raise NotFound()
-
-        payload = SnippetArtifactRequestSerializer(data=request.data)
-        payload.is_valid(raise_exception=True)
-        data = payload.validated_data
-
-        message = get_object_or_404(
-            Message.active_objects, id=data["message_id"], conversation=conversation
-        )
-        artifact, created = open_snippet_artifact(
-            message=message,
-            language=data["language"],
-            content=data["content"],
-        )
-        return Response(
-            ArtifactSerializer(artifact).data,
-            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
-        )
-
-    @action(detail=True, methods=["get"], url_path="artifacts/(?P<artifact_id>[^/.]+)")
-    def artifact_detail(self, request, conversation_id=None, artifact_id=None):
-        """Get detailed information about a specific artifact."""
-        conversation = self.get_object()
-
-        try:
-            artifact = Artifact.active_objects.get(
-                id=artifact_id, conversation=conversation
-            )
-        except Artifact.DoesNotExist:
-            # Diagnose *why* the scoped lookup failed so 404s are not opaque.
-            # The UI is handed this id by MessageSerializer.get_artifactId, so a
-            # 404 here means the id exists somewhere the conversation-scoped query
-            # can't reach. Distinguish the cases for debugging.
-            row = Artifact._base_manager.filter(id=artifact_id).first()
-            if row is None:
-                reason = "no artifact row with this id exists"
-            elif row.conversation_id != conversation.id:
-                reason = (
-                    f"artifact belongs to conversation_id={row.conversation_id} "
-                    f"(conversation_code={getattr(row.conversation, 'conversation_id', '?')}), "
-                    f"but was requested under conversation_code={conversation.conversation_id} "
-                    f"(id={conversation.id}); "
-                    f"artifact_group_id={row.artifact_group_id}, version={row.version}, "
-                    f"message_id={row.message_id}, parent_artifact_id={row.parent_artifact_id}"
-                )
-            elif row.is_deleted or not row.is_active:
-                reason = (
-                    f"artifact is filtered out (is_active={row.is_active}, "
-                    f"is_deleted={row.is_deleted})"
-                )
-            else:
-                reason = "unknown (row matches scope but get() raised DoesNotExist)"
-            logger.warning(
-                "artifact_detail 404: artifact_id=%s conversation_code=%s "
-                "conversation_id=%s user_id=%s reason: %s",
-                artifact_id,
-                conversation.conversation_id,
-                conversation.id,
-                getattr(request.user, "id", None),
-                reason,
-            )
-            return Response(
-                {"error": "Artifact not found"}, status=status.HTTP_404_NOT_FOUND
-            )
-
-        serializer = ArtifactSerializer(artifact)
-        return Response(serializer.data)
-
-    @action(
-        detail=True,
-        methods=["get"],
-        url_path="artifacts/(?P<artifact_id>[^/.]+)/download",
-        content_negotiation_class=ArtifactDownloadContentNegotiation,
-    )
-    def artifact_download(self, request, conversation_id=None, artifact_id=None):
-        """Download a generated file for a specific artifact."""
-        conversation = self.get_object()
-
-        artifact = Artifact._base_manager.filter(
-            id=artifact_id, conversation=conversation
-        ).first()
-        if not artifact or not artifact.is_active or artifact.is_deleted:
-            return Response(
-                {"error": "Artifact not found"}, status=status.HTTP_404_NOT_FOUND
-            )
-
-        return _build_artifact_download_response(request, artifact, artifact_id)
-
-    @action(
-        detail=True,
-        methods=["get"],
-        url_path="artifacts/(?P<artifact_id>[^/.]+)/checkpoints",
-    )
-    def artifact_checkpoints(self, request, conversation_id=None, artifact_id=None):
-        """Get all checkpoints for an artifact."""
-        conversation = self.get_object()
-
-        try:
-            artifact = Artifact.active_objects.get(
-                id=artifact_id, conversation=conversation
-            )
-        except Artifact.DoesNotExist:
-            return Response(
-                {"error": "Artifact not found"}, status=status.HTTP_404_NOT_FOUND
-            )
-
-        checkpoints = artifact.checkpoints.order_by("-created_at")
-        serializer = ArtifactCheckpointSerializer(checkpoints, many=True)
-        return Response(serializer.data)
-
-    @action(
-        detail=True,
-        methods=["get"],
-        url_path="artifacts/(?P<artifact_id>[^/.]+)/versions",
-    )
-    def artifact_versions(self, request, conversation_id=None, artifact_id=None):
-        """
-        Get version history for an artifact.
-
-        Returns all versions in the artifact's group, ordered by version number.
-        """
-        conversation = self.get_object()
-
-        try:
-            artifact = Artifact.active_objects.get(
-                id=artifact_id, conversation=conversation
-            )
-        except Artifact.DoesNotExist:
-            return Response(
-                {"error": "Artifact not found"}, status=status.HTTP_404_NOT_FOUND
-            )
-
-        # Get all versions in this artifact's group
-        if not artifact.artifact_group:
-            # Single artifact with no group - just return itself
-            versions = [artifact]
-        else:
-            versions = artifact.artifact_group.versions.filter(is_active=True).order_by(
-                "version"
-            )
-
-        serializer = ArtifactListSerializer(versions, many=True)
         return Response(serializer.data)
 
     @action(detail=True, methods=["get"], url_path="export-pdf")
@@ -748,7 +583,15 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
                 conversation.messages.filter(is_active=True, is_deleted=False)
                 .select_related("llm")
                 .prefetch_related(
-                    "files__tags", "tags", "snippets__file", "web_search_sources"
+                    Prefetch(
+                        "files",
+                        queryset=conversation_files(conversation).prefetch_related(
+                            "tags"
+                        ),
+                    ),
+                    "tags",
+                    "snippets__file",
+                    "web_search_sources",
                 )
                 .order_by("created_at")
             )
@@ -836,18 +679,7 @@ class ConversationViewSet(ConversationSharingMixin, viewsets.ModelViewSet):
                 "conversations/conversation_export.html", context
             )
 
-            # Generate PDF
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-                weasyprint.HTML(
-                    string=html_content, base_url=request.build_absolute_uri("/")
-                ).write_pdf(tmp_file.name)
-
-                # Read PDF content
-                with open(tmp_file.name, "rb") as pdf_file:
-                    pdf_content = pdf_file.read()
-
-                # Clean up temporary file
-                os.unlink(tmp_file.name)
+            pdf_content = render_pdf(html_content)
 
             # Generate filename
             safe_title = "".join(
@@ -891,8 +723,14 @@ class ConversationSummaryViewSet(viewsets.ReadOnlyModelViewSet):
         )
 
 
-class MessageViewSet(viewsets.ModelViewSet):
-    """Endpoint for creating/retrieving messages within a conversation."""
+class MessageViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Read, react to and delete the user's messages. Only the chat writes them."""
 
     serializer_class = MessageSerializer
     permission_classes = [IsAuthenticated]
@@ -908,33 +746,26 @@ class MessageViewSet(viewsets.ModelViewSet):
             .prefetch_related(*message_file_prefetches(), "tags", "web_search_sources")
         )
 
-    def perform_create(self, serializer):
-        self._keep_assessment_record(
-            serializer.validated_data["conversation"], serializer.validated_data
-        )
-        serializer.save()
-
-    def perform_update(self, serializer):
-        self._keep_assessment_record(
-            serializer.instance.conversation, serializer.validated_data
-        )
-        serializer.save()
-
     def perform_destroy(self, instance):
+        self._settle_next_step(instance)
         if instance.conversation.assessment_id:
             instance.soft_delete()
         else:
             instance.delete()
 
-    @staticmethod
-    def _keep_assessment_record(conversation, changes) -> None:
-        """An assessment chat is its instructor's record.
+    def _settle_next_step(self, message):
+        """The button goes with its reply, so it no longer waits for the user."""
+        if message.next_action:
+            announce(chat_moves_on, self.request.user.id, message.conversation_id)
 
-        Only the chat itself writes its messages; over REST they take a
-        reaction and nothing else.
-        """
-        if conversation.assessment_id and changes.keys() - MESSAGE_REACTION_FIELDS:
-            raise PermissionDenied("Messages in an assessment chat can't be changed.")
+    @action(detail=True, methods=["delete"], url_path="next-action")
+    def dismiss_next_action(self, request, pk=None):
+        """The user is done here: take the button off the reply."""
+        message = self.get_object()
+        self._settle_next_step(message)
+        message.next_action = None
+        message.save(update_fields=["next_action", "updated_at"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=["post"], url_path="soft-delete")
     def soft_delete_message(self, request, pk=None):
@@ -942,267 +773,16 @@ class MessageViewSet(viewsets.ModelViewSet):
         Soft delete a message by setting is_deleted to True.
         This is a non-destructive operation that hides the message from conversation history.
         """
-        try:
-            message = self.get_object()
-
-            message.soft_delete()
-
-            return Response(
-                {
-                    "status": "Message soft deleted successfully",
-                    "message_id": str(message.id),
-                },
-                status=status.HTTP_200_OK,
-            )
-
-        except Message.DoesNotExist:
-            return Response(
-                {"error": "Message not found"}, status=status.HTTP_404_NOT_FOUND
-            )
-        except Exception as e:
-
-            logger.error(f"Error soft deleting message {pk}: {str(e)}")
-            return Response(
-                {"error": f"Failed to delete message: {str(e)}"},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
-
-
-class ArtifactStatusView(APIView):
-    """
-    Update artifact status via REST API.
-
-    Used for pause/resume when WebSocket is blocked by streaming.
-    The generation loop polls the database after each section and will
-    pick up the updated status.
-    """
-
-    permission_classes = [IsAuthenticated]
-
-    def patch(self, request, artifact_id):
-        """
-        Update artifact status.
-
-        Request body: {"status": "paused"|"generating"|"completed"|"error"}
-        """
-        new_status = request.data.get("status")
-
-        # Validate status
-        valid_statuses = [s.value for s in ArtifactStatus]
-        if new_status not in valid_statuses:
-            return Response(
-                {"error": f"Invalid status. Must be one of: {valid_statuses}"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        # Get artifact
-        artifact = get_object_or_404(Artifact.active_objects, id=artifact_id)
-
-        # Verify user owns this artifact's host (conversation or workflow)
-        if artifact.owner != request.user:
-            return Response(
-                {"error": "You do not have permission to modify this artifact"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        # Update status
-        artifact.status = new_status
-        artifact.save(update_fields=["status", "updated_at"])
-
-        logger.info(
-            f"Artifact {artifact_id} status updated to {new_status} via REST API"
-        )
-
+        message = self.get_object()
+        self._settle_next_step(message)
+        message.soft_delete()
         return Response(
             {
-                "id": artifact.id,
-                "status": artifact.status,
-                "currentSection": artifact.current_section,
-                "estimatedSections": artifact.estimated_sections,
-            }
-        )
-
-
-class ArtifactContentView(APIView):
-    """
-    Update artifact content via REST API.
-
-    Used for direct manual editing of artifact content.
-    Creates a new version to preserve history.
-    """
-
-    permission_classes = [IsAuthenticated]
-
-    def patch(self, request, artifact_id):
-        """
-        Update artifact content by creating a new version.
-
-        Request body: {"content": "new markdown content"}
-
-        Returns the newly created artifact version.
-        """
-
-        new_content = request.data.get("content")
-        if new_content is None:
-            return Response(
-                {"error": "Content field is required"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        # Get artifact
-        artifact = get_object_or_404(Artifact.active_objects, id=artifact_id)
-
-        # Verify user owns this artifact's host (conversation or workflow)
-        if artifact.owner != request.user:
-            return Response(
-                {"error": "You do not have permission to modify this artifact"},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-
-        # Branch from the newest version so editing an older one never
-        # produces a duplicate version number.
-        with transaction.atomic():
-            latest = (
-                Artifact.active_objects.select_for_update()
-                .filter(artifact_group=artifact.artifact_group)
-                .order_by("-version")
-                .first()
-                if artifact.artifact_group
-                else None
-            )
-            new_artifact = (latest or artifact).create_new_version()
-            new_artifact.content = new_content
-            new_artifact.status = ArtifactStatus.COMPLETED
-            new_artifact.save(update_fields=["content", "status", "updated_at"])
-
-        logger.info(
-            f"Artifact {artifact_id} content updated via manual edit, "
-            f"created new version {new_artifact.id} (v{new_artifact.version})"
-        )
-
-        # Return the new artifact using the serializer
-        serializer = ArtifactSerializer(new_artifact)
-        return Response(serializer.data, status=status.HTTP_200_OK)
-
-
-def _artifact_download_filename(artifact, extension: str) -> str:
-    base = artifact.filename or artifact.title or "artifact"
-    if "." in base:
-        base = base.rsplit(".", 1)[0]
-    safe_base = "".join(
-        char for char in base if char.isalnum() or char in (" ", "-", "_")
-    ).strip()
-    return f"{safe_base or 'artifact'}.{extension}"
-
-
-def _attachment_disposition(filename: str) -> str:
-    ascii_filename = "".join(
-        char if ord(char) < 128 and char not in {'"', "\\"} else "_"
-        for char in filename
-    )
-    encoded_filename = quote(filename)
-    return (
-        f'attachment; filename="{ascii_filename}"; '
-        f"filename*=UTF-8''{encoded_filename}"
-    )
-
-
-def _build_artifact_download_response(request, artifact, artifact_id):
-    requested_format = (request.query_params.get("format") or "").lower().strip()
-
-    if artifact.owner != request.user:
-        return Response(
-            {"error": "You do not have permission to download this artifact"},
-            status=status.HTTP_403_FORBIDDEN,
-        )
-
-    if not requested_format:
-        requested_format = (
-            "pptx" if artifact.artifact_type == ArtifactType.PPTX else "pdf"
-        )
-
-    supported_formats = {
-        ArtifactType.PPTX: {"pptx", "pdf"},
-        ArtifactType.DOCX: {"pdf"},
-        ArtifactType.PDF: {"pdf"},
-    }
-    allowed_formats = supported_formats.get(artifact.artifact_type, set())
-    if requested_format not in allowed_formats:
-        return Response(
-            {
-                "error": (
-                    f"{requested_format or 'download'} download is not "
-                    f"supported for {artifact.artifact_type}"
-                )
+                "status": "Message soft deleted successfully",
+                "message_id": str(message.id),
             },
-            status=status.HTTP_400_BAD_REQUEST,
+            status=status.HTTP_200_OK,
         )
-
-    try:
-        if artifact.artifact_type == ArtifactType.PDF:
-            # PDF artifacts (e.g. quillmark documents) store the finished file
-            # as a base64 data URI — decode, no regeneration step.
-            _, _, encoded = artifact.content.partition("base64,")
-            if not encoded:
-                raise ValueError("PDF artifact content is not a base64 data URI")
-            download_content = base64.b64decode(encoded)
-            content_type = "application/pdf"
-            filename = _artifact_download_filename(artifact, requested_format)
-            response = HttpResponse(download_content, content_type=content_type)
-            response["Content-Disposition"] = _attachment_disposition(filename)
-            response["Content-Length"] = len(download_content)
-            return response
-
-        config = json.loads(artifact.content)
-        if artifact.artifact_type == ArtifactType.PPTX and requested_format == "pptx":
-            download_content = generate_pptx_bytes(config)
-            content_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-        elif artifact.artifact_type == ArtifactType.PPTX:
-            download_content = generate_pptx_pdf_bytes(config)
-            content_type = "application/pdf"
-        else:
-            download_content = generate_docx_pdf_bytes(config)
-            content_type = "application/pdf"
-    except Exception as e:
-        logger.exception(
-            f"Error generating {requested_format} artifact {artifact_id}: {e}"
-        )
-        return Response(
-            {"error": f"Failed to generate {requested_format}: {str(e)}"},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
-
-    filename = _artifact_download_filename(artifact, requested_format)
-    response = HttpResponse(download_content, content_type=content_type)
-    response["Content-Disposition"] = _attachment_disposition(filename)
-    response["Content-Length"] = len(download_content)
-    return response
-
-
-class ArtifactDownloadView(APIView):
-    """Download generated binary files for artifact-backed formats."""
-
-    content_negotiation_class = ArtifactDownloadContentNegotiation
-    permission_classes = [IsAuthenticated]
-
-    def get(self, request, artifact_id):
-        artifact = Artifact._base_manager.filter(id=artifact_id).first()
-
-        if not artifact:
-            logger.warning(
-                f"Artifact download requested for missing artifact id={artifact_id}"
-            )
-            raise Http404
-
-        if not artifact.is_active or artifact.is_deleted:
-            logger.warning(
-                "Artifact download requested for inactive/deleted artifact "
-                f"id={artifact_id}, is_active={artifact.is_active}, "
-                f"is_deleted={artifact.is_deleted}"
-            )
-            raise Http404
-
-        return _build_artifact_download_response(request, artifact, artifact_id)
 
 
 class LLMViewSet(viewsets.ModelViewSet):
@@ -1382,71 +962,3 @@ class ModelCardDataViewSet(viewsets.ReadOnlyModelViewSet):
                 return cards.get(pk=card.pk)
 
         raise NotFound("Model card not found")
-
-
-class AnonymousConversationsView(APIView):
-    """
-    Endpoint to fetch anonymous conversations for a public bot.
-
-    Used by SocraticBots backend to display anonymous public bot conversations.
-    Requires JWT authentication (professor's token).
-
-    Query params:
-        bot_id (required): Socratic Bot ID to filter by
-
-    Returns:
-        List of anonymous conversations with conversationId, createdAt, messageCount, sessionId
-    """
-
-    permission_classes = [IsAuthenticated]
-
-    def get(self, request):
-        # Get required bot_id param
-        bot_id = request.query_params.get("bot_id")
-        if not bot_id:
-            return Response(
-                {"error": "bot_id query parameter is required"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        try:
-            bot_id = int(bot_id)
-        except ValueError:
-            return Response(
-                {"error": "bot_id must be an integer"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        # Build queryset for anonymous SocraticBots conversations
-        queryset = (
-            Conversation.active_objects.filter(
-                bot_id=bot_id,
-                source="SocraticBots",
-                user__isnull=True,  # Only anonymous conversations
-                anonymous_session_id__isnull=False,
-            )
-            .annotate(message_count=Count("messages"))
-            .order_by("-created_at")
-        )
-
-        # Build response data
-        conversations = []
-        for conv in queryset:
-            conversations.append(
-                {
-                    "conversation_id": conv.conversation_id,
-                    "title": conv.title
-                    or f"Anonymous Session {conv.anonymous_session_id[:8]}",
-                    "created_at": conv.created_at.isoformat(),
-                    "message_count": conv.message_count,
-                    "session_id": conv.anonymous_session_id,
-                    "bot_id": conv.bot_id,
-                }
-            )
-
-        return Response(
-            {
-                "conversations": conversations,
-                "total_count": len(conversations),
-            }
-        )

@@ -445,7 +445,7 @@ class SchemaTransformer:
                     return allowed
         except (json.JSONDecodeError, AttributeError):
             logger.warning(
-                f"Failed to parse JSON from {provider} response: {response[:100]}"
+                f"Failed to parse JSON from {provider} response ({len(response)} chars)"
             )
 
         # Fallback: normalize response with fuzzy matching
@@ -487,7 +487,7 @@ class SchemaTransformer:
         # Fallback to first value
         default_value = allowed_values[0]
         logger.warning(
-            f"Could not match '{cleaned}' to allowed values {allowed_values}; "
+            f"Could not match the response to allowed values {allowed_values}; "
             f"defaulting to '{default_value}'"
         )
         return default_value

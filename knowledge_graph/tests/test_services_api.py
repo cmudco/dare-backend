@@ -1,8 +1,9 @@
-from types import SimpleNamespace
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from core.services.decisions_service import Answer, DecisionBatch
@@ -19,6 +20,8 @@ from knowledge_graph.models import (
 )
 from knowledge_graph.services.cluster_service import EntityClusterService
 from knowledge_graph.services.fact_loader import load_facts
+from knowledge_graph.services.graph_jobs import close_interrupted_graphs
+from knowledge_graph.services.graph_news import announce_graph
 from knowledge_graph.services.ingest_hook import sync_clusters_after_ingest
 from knowledge_graph.services.relation_service import (
     LabelOperation,
@@ -26,13 +29,26 @@ from knowledge_graph.services.relation_service import (
     apply_label_operations,
 )
 from knowledge_graph.services.walk_loader import load_walk_graph, resolve_query_entities
+from notifications.constants import NotificationCategory
+from notifications.models import Notification
+from notifications.services import waiting_for
 
 User = get_user_model()
 
 
-def run_job_now(job_function, *args):
+def run_job_now(job_function, *args, job_id):
     job_function(*args)
-    return SimpleNamespace(id="inline")
+
+
+def run_jobs_at_once(test):
+    """A test's transaction never commits, so its jobs would never start."""
+    for name, stand_in in (
+        ("enqueue", run_job_now),
+        ("transaction.on_commit", lambda start, **_options: start()),
+    ):
+        starting = patch(f"knowledge_graph.api.views.{name}", stand_in)
+        starting.start()
+        test.addCleanup(starting.stop)
 
 
 def make_file(user, name, text, entities):
@@ -361,6 +377,63 @@ class RelationBuildTests(TestCase):
         self.assertEqual(self.graph.status, GraphStatus.FAILED)
         self.assertEqual(self.graph.relations.count(), before)
 
+    def test_the_owner_hears_how_each_job_ended(self):
+        with patch(
+            "knowledge_graph.services.relation_service.DecisionsService",
+            return_value=self.fake_client(),
+        ), self.captureOnCommitCallbacks(execute=True):
+            RelationBuildService.run_build(self.graph.pk)
+        with patch.object(
+            RelationBuildService, "discover_labels"
+        ), self.captureOnCommitCallbacks(execute=True):
+            RelationBuildService.run_discovery(self.graph.pk)
+        with self.captureOnCommitCallbacks(execute=True):
+            RelationBuildService.mark_failed(self.graph.pk, "The worker stopped.")
+        self.assertEqual(
+            list(Notification.objects.order_by("pk").values_list("title", "category")),
+            [
+                ("Your graph “g” is ready", NotificationCategory.SUCCESS),
+                ("Your graph “g” is waiting for you", NotificationCategory.INFO),
+                ("Your graph “g” stopped", NotificationCategory.WARNING),
+            ],
+        )
+
+    def test_only_a_graph_whose_job_is_gone_is_closed(self):
+        old = timezone.now() - timedelta(minutes=5)
+        gone, alive, just_started, done = (
+            KnowledgeGraph.objects.create(user=self.user, name=name, job_id=name)
+            for name in ("gone", "alive", "just started", "done")
+        )
+        KnowledgeGraph.objects.exclude(pk=done.pk).update(status=GraphStatus.BUILDING)
+        KnowledgeGraph.objects.exclude(pk=just_started.pk).update(updated_at=old)
+        with patch(
+            "knowledge_graph.services.graph_jobs.job_is_alive",
+            lambda graph: graph.name in ("alive", "g"),
+        ), self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(close_interrupted_graphs(), 1)
+        for graph, failed in (
+            (gone, True),
+            (alive, False),
+            (just_started, False),
+            (done, False),
+        ):
+            graph.refresh_from_db()
+            self.assertEqual(graph.status == GraphStatus.FAILED, failed, graph.name)
+        self.assertEqual(Notification.objects.get().title, "Your graph “gone” stopped")
+
+    def test_a_name_check_leaves_the_question_about_the_price(self):
+        for resting, still_asks in (
+            (GraphStatus.AWAITING_APPROVAL, True),
+            (GraphStatus.READY, False),
+        ):
+            Notification.objects.all().delete()
+            KnowledgeGraph.objects.update(status=GraphStatus.AWAITING_APPROVAL)
+            self.graph.refresh_from_db()
+            announce_graph(self.graph)
+            with self.captureOnCommitCallbacks(execute=True):
+                RelationBuildService.run_name_check(self.graph.pk, resting)
+            self.assertEqual(waiting_for(self.user).exists(), still_asks)
+
     def test_build_stores_only_stated_relations_with_direction(self):
         with patch(
             "knowledge_graph.services.relation_service.DecisionsService",
@@ -423,9 +496,7 @@ class TenantIsolationTests(TestCase):
             self.owner, "a.pdf", "MAPPA.", [("organization", "mappa", "MAPPA")]
         )
         self.api = APIClient()
-        starting = patch("knowledge_graph.api.views.enqueue", run_job_now)
-        starting.start()
-        self.addCleanup(starting.stop)
+        run_jobs_at_once(self)
 
     def test_create_and_read_own_graph(self):
         self.api.force_authenticate(self.owner)
@@ -580,9 +651,7 @@ class NameCheckTests(TestCase):
         self.graph.files.set([self.file])
         self.url = f"/api/knowledge-graphs/{self.graph.id}/recheck-names/"
         self.api = APIClient()
-        starting = patch("knowledge_graph.api.views.enqueue", run_job_now)
-        starting.start()
-        self.addCleanup(starting.stop)
+        run_jobs_at_once(self)
 
     def move(self, key, cluster):
         alias = ClusterAlias.objects.get(user=self.owner, key=key)

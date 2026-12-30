@@ -11,9 +11,28 @@ env = environ.Env()
 environ.Env.read_env(os.path.join(BASE_DIR, ".env"))
 
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY")
-SSO_JWT_KEY = os.getenv(
-    "SSO_JWT_KEY", ""
-)  # Signs the JWTs this project shares with Research Tools.
+# The first encrypts saved secrets; the others only open older ones.
+ENCRYPTION_KEYS = env.list("ENCRYPTION_KEYS", default=[])
+# Signs the JWTs this project shares with Research Tools and Socratic Bots. With
+# an empty key anyone can sign a token for any email, so a short one is refused.
+SSO_JWT_KEY = os.getenv("SSO_JWT_KEY", "")
+SSO_JWT_KEY_MIN_LENGTH = 32
+if len(SSO_JWT_KEY) < SSO_JWT_KEY_MIN_LENGTH:
+    raise ImproperlyConfigured(
+        f"SSO_JWT_KEY must be at least {SSO_JWT_KEY_MIN_LENGTH} characters. Generate "
+        "one with: python -c 'import secrets; print(secrets.token_urlsafe(48))'"
+    )
+# An access token cannot be revoked, so it is short-lived and the browser renews
+# it silently. Each renewal issues a new refresh token, so a session lasts until
+# it goes this many days unused.
+JWT_ACCESS_TOKEN_MINUTES = env.int("JWT_ACCESS_TOKEN_MINUTES", default=15)
+JWT_REFRESH_TOKEN_DAYS = env.int("JWT_REFRESH_TOKEN_DAYS", default=7)
+for _name, _value in (
+    ("JWT_ACCESS_TOKEN_MINUTES", JWT_ACCESS_TOKEN_MINUTES),
+    ("JWT_REFRESH_TOKEN_DAYS", JWT_REFRESH_TOKEN_DAYS),
+):
+    if _value < 1:
+        raise ImproperlyConfigured(f"{_name} must be at least 1, not {_value}.")
 DEBUG = os.getenv("DJANGO_DEBUG")
 DJANGO_SETTINGS_MODULE = os.getenv("DJANGO_SETTINGS_MODULE")
 ENVIRONMENT = os.getenv("ENVIRONMENT", "local")
@@ -57,6 +76,12 @@ ACCESS_REQUEST_THROTTLE_RATE = os.getenv("ACCESS_REQUEST_THROTTLE_RATE") or "300
 
 TRUSTED_PROXY_COUNT = int(os.getenv("TRUSTED_PROXY_COUNT") or 0)
 
+# Per signed-in user, or per address when signed out. Socratic Bots calls from one.
+API_THROTTLE_RATE = os.getenv("API_THROTTLE_RATE") or "1200/min"
+# Sign-ins, password resets and verification emails for one account, from one address.
+SIGN_IN_THROTTLE_RATE = os.getenv("SIGN_IN_THROTTLE_RATE") or "20/hour"
+SECURE_HSTS_SECONDS = env.int("SECURE_HSTS_SECONDS", default=31536000)
+
 # sentry
 SENTRY_DSN = os.getenv("SENTRY_DSN")
 # Tags every event so dev and production are separable in the Sentry UI.
@@ -94,6 +119,12 @@ BACKGROUND_MODEL = os.getenv("BACKGROUND_MODEL", "gpt-5.6-luna")
 CLAUDE_API_KEY = env("CLAUDE_API_KEY", default="")
 GEMINI_API_KEY = env("GEMINI_API_KEY", default="")
 OLLAMA_HOST = env("OLLAMA_HOST", default="http://localhost:11434")
+# LiteLLM gateways on a private network that users' keys may point at, each as it
+# appears in the base URL: host, or host:port.
+LITELLM_PRIVATE_GATEWAYS = [
+    gateway.strip().lower()
+    for gateway in env.list("LITELLM_PRIVATE_GATEWAYS", default=[])
+]
 
 # Embeddings: an OpenAI-compatible /v1/embeddings endpoint ("openai") or Vertex AI
 # ("vertexai"). Documents and queries must share one model, so changing these
@@ -248,8 +279,11 @@ DARE_MCP_GATEWAY_URL = os.getenv(
 # Database toggle for local development
 # Set to True to use PostgreSQL (same as staging/prod), False for SQLite
 USE_POSTGRES = os.getenv("USE_POSTGRES", "False").lower() in ("true", "1", "yes")
-# Internal API key for inter-service communication (SB backend -> DARE backend)
-DARE_INTERNAL_KEY = os.getenv("DARE_INTERNAL_KEY", "local-dev-internal-key")
+# Proves a call comes from Socratic Bots. The fallback is public, so it is for
+# debug mode only; internal endpoints refuse every call while the key is empty.
+DARE_INTERNAL_KEY = os.getenv(
+    "DARE_INTERNAL_KEY", "local-dev-internal-key" if DEBUG == "True" else ""
+)
 
 
 # SyftBox Configuration

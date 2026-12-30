@@ -19,6 +19,20 @@ def family_supports_temperature(
     return family.supports_temperature if family else True
 
 
+def can_use_tools(llm: Optional[Any]) -> bool:
+    """The one question before a model is offered tools. Without a model the default
+    one answers, and that has them."""
+    return llm is None or llm.supports_tools
+
+
+def reply_room(llm: Optional[Any], asked: int, floor: int = 0) -> int:
+    """How many tokens a reply may take: what was asked for, at least ``floor``, and
+    never more than the model can write, because a provider refuses that."""
+    room = max(asked, floor)
+    limit = llm.max_output_tokens if llm else None
+    return min(room, limit) if limit else room
+
+
 @dataclass(frozen=True)
 class ModelCapabilities:
     """Provider request capabilities for one resolved model."""

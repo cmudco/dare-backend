@@ -32,17 +32,23 @@ import asyncio
 import logging
 import os
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import count
 from typing import Any, Dict, List, Optional
 
-from conversations.constants import MAX_TOOL_ROUNDS
+from django.utils.translation import gettext_lazy as _
+
+from artifacts.constants import CHANGE, MAKE
+from conversations.constants import MAX_TOOL_ROUNDS, ProviderTool
 from conversations.services.message_helpers.usage_helpers import (
     UsageAccumulator,
     estimate_usage,
 )
+from conversations.services.next_step import take_next_step
 from conversations.services.tool_execution_service import (
     ToolExecutionContext,
     ToolExecutionService,
+    refusal_of,
     tool_execution_service,
 )
 from core.services.code_sandbox import SANDBOX_TOOL_TYPE, SandboxFile
@@ -52,17 +58,27 @@ from core.services.dtos import (
     ToolCallRequest,
     ToolLoopConfig,
 )
+from core.services.llm_helpers.standard_message_helpers import with_system_note
 from core.services.llm_helpers.tool_turn_helpers import (
     build_assistant_tool_call_turn,
     build_tool_budget_spent_turn,
     build_tool_result_turn,
     synthesize_tool_call_id,
 )
+from core.services.provider_tool_requests import (
+    REQUESTED_TOOLS,
+    build_tool_release_turn,
+    released_tools,
+)
 from core.services.tool_loop.binding import ToolLoopBinding
 from core.services.tool_loop.events import ToolEventEmitter
+from core.services.tool_loop.tool import tool_name
 from dare_tools.services.retrieval_tool_executor import RetrievalScope
 
 logger = logging.getLogger(__name__)
+
+# Usage keys that show the provider ran a tool of its own during a round.
+HOSTED_TOOL_SIGNS = ("hosted_tool_ran", "web_search_sources", "provider_tool_calls")
 
 
 def _cancel_requested() -> bool:
@@ -90,6 +106,27 @@ class ToolLoopResult:
     timed_out: bool = False
     cancelled: bool = False
     error_response: Optional[Dict[str, Any]] = None
+    # What the provider said when it failed, or that the reply was cut short; ``text``
+    # ends with it too.
+    provider_failure: Optional[str] = None
+    rounds_capped: bool = False
+
+
+EMPTY_REPLY_NOTE = (
+    "Important: return a substantive answer. Do not end the turn with empty content. "
+    "If the request is ambiguous, state your interpretation and answer it directly."
+)
+# The reply of a model that made something and had nothing to add. It needs some text:
+# an empty reply counts as one that died, and no provider takes one back as history.
+ONLY_WHAT_WAS_MADE = _("Here is what I made.")
+# Ends a reply that its token limit cut short.
+OUT_OF_TOKENS_NOTE = _(
+    "_The response stopped because the model ran out of output tokens. "
+    "Raise Max Tokens in this chat's settings and try again._"
+)
+OUT_OF_TOKENS_REASON = _(
+    "The model ran out of output tokens: the reply reached this chat's Max Tokens."
+)
 
 
 class ToolLoopService:
@@ -125,7 +162,8 @@ class ToolLoopService:
         ).__aiter__()
         idle_timeout = (
             self.sandbox_idle_timeout_seconds
-            if any(tool.get("type") == SANDBOX_TOOL_TYPE for tool in tools or [])
+            if ProviderTool.CODE_SANDBOX in released_tools(messages)
+            or any(tool.get("type") == SANDBOX_TOOL_TYPE for tool in tools or [])
             else self.stream_idle_timeout_seconds
         )
         while True:
@@ -177,6 +215,8 @@ class ToolLoopService:
             logger.info("[journey] mid=%s cancelled during prepare", turn_key)
             return ToolLoopResult(cancelled=True)
         messages = list(prepared.messages)
+        if note := await binding.policy.opening_note(prepared.tools or []):
+            messages = with_system_note(messages, note)
         logger.info(
             "[journey] mid=%s prepared: %d prompt turns, %d tools, regenerate=%s",
             turn_key,
@@ -191,7 +231,7 @@ class ToolLoopService:
             # trace is kept too: it records that the prompt carried no sources.
             await binding.store.save_context_trace(prepared.context_trace)
             await emitter.context_trace(prepared.context_trace)
-        usage = UsageAccumulator()
+        usage = UsageAccumulator(prepared.ai_service.billing_mode)
         ctx = ToolExecutionContext(
             message=binding.message,
             conversation=binding.conversation,
@@ -201,6 +241,8 @@ class ToolLoopService:
             store=binding.store,
             retrieval_scope=retrieval_scope,
             artifact_host=binding.artifact_host,
+            policy=binding.policy,
+            offered_tools=frozenset(map(tool_name, prepared.tools or [])),
         )
 
         result = ToolLoopResult()
@@ -216,6 +258,12 @@ class ToolLoopService:
         # recovery. ``round_index`` remains the logical tool round, so a
         # provider anomaly cannot consume the user's bounded tool budget.
         tools_open = True
+        hosted_tool_ran = False
+        called: List[str] = []
+        made_something = False
+        cut_short = False
+        notes_due: List[Dict[str, Any]] = []
+        held_tools = dict(prepared.held_tools)
         for stream_index in range(1, self.config.max_rounds + 3):
             round_index = stream_index - int(empty_stream_retried)
             if round_index > self.config.max_rounds + 1:
@@ -224,6 +272,7 @@ class ToolLoopService:
             tools = prepared.tools
             pending_calls: List[ToolCallRequest] = []
             synthesized_ids: deque = deque()
+            positions = count()
             round_has_text = False
             round_text = ""
             round_has_thinking = False
@@ -231,6 +280,8 @@ class ToolLoopService:
             round_thinking_blocks: List[Dict[str, str]] = []
             round_provider_content: Dict[int, Dict[str, Any]] = {}
             round_stop_reason = None
+            round_cut = False
+            server_call_waits = False
             logger.info(
                 "[journey] mid=%s round %d start (tools=%s)",
                 turn_key,
@@ -251,6 +302,8 @@ class ToolLoopService:
                         round_has_text = True
                         round_text += event.text
                         text_accum += event.text
+                        if event.failure:
+                            result.provider_failure = event.failure
                         await binding.sink.text(text_accum)
 
                     elif event.kind is StreamEventKind.THINKING_DELTA:
@@ -282,7 +335,7 @@ class ToolLoopService:
                             # Providers without call ids (Gemini): synthesize one
                             # and hand it to the matching READY via FIFO order.
                             call_id = synthesize_tool_call_id(
-                                turn_key, round_index, len(synthesized_ids)
+                                turn_key, round_index, next(positions)
                             )
                             synthesized_ids.append(call_id)
                         origin, server_slug, _ = ToolExecutionService._classify(
@@ -313,10 +366,13 @@ class ToolLoopService:
                                 synthesized_ids.popleft()
                                 if synthesized_ids
                                 else synthesize_tool_call_id(
-                                    turn_key, round_index, len(pending_calls)
+                                    turn_key, round_index, next(positions)
                                 )
                             )
                         pending_calls.append(call)
+
+                    elif event.kind is StreamEventKind.OUT_OF_TOKENS:
+                        round_cut = True
 
                     elif event.kind is StreamEventKind.USAGE and event.usage:
                         observed_usage = dict(event.usage)
@@ -330,7 +386,13 @@ class ToolLoopService:
                         round_stop_reason = (
                             observed_usage.get("stop_reason") or round_stop_reason
                         )
+                        server_call_waits = bool(
+                            observed_usage.pop("waiting_server_calls", None)
+                        )
                         usage.observe(round_index, observed_usage)
+                        hosted_tool_ran = hosted_tool_ran or any(
+                            event.usage.get(key) for key in HOSTED_TOOL_SIGNS
+                        )
                         if event.usage.get("web_search_sources"):
                             web_search_sources = event.usage["web_search_sources"]
                         sandbox_files.extend(event.usage.get("sandbox_files") or [])
@@ -406,6 +468,8 @@ class ToolLoopService:
             )
             if result.interrupted:
                 break
+            if round_cut and pending_calls:
+                pending_calls[-1] = replace(pending_calls[-1], cut_off=True)
             if pending_calls and not tools_open:
                 # The budget is spent; a call made anyway is not run.
                 logger.warning(
@@ -414,6 +478,9 @@ class ToolLoopService:
                     len(pending_calls),
                 )
                 pending_calls = []
+            # Silence changes nothing: the turn still ends where it was cut off.
+            if round_cut or round_text.strip() or pending_calls:
+                cut_short = round_cut
             if (
                 not pending_calls
                 and round_stop_reason == "pause_turn"
@@ -433,11 +500,17 @@ class ToolLoopService:
                 )
                 continue
             if not pending_calls:
-                if not round_has_text and not text_accum and not empty_stream_retried:
+                if made_something and not text_accum.strip():
+                    text_accum += str(ONLY_WHAT_WAS_MADE)
+                if cut_short:
+                    text_accum += "\n\n" if text_accum else ""
+                    text_accum += str(OUT_OF_TOKENS_NOTE)
+                    result.provider_failure = str(OUT_OF_TOKENS_REASON)
+                elif not text_accum and not empty_stream_retried:
                     # Anthropic can occasionally close a successful HTTP 200
                     # stream with usage but no content block. Retry once with
-                    # the identical prepared turn; this is safe because no
-                    # text was emitted and no tool was executed.
+                    # the same turn and a note; this is safe because no text was
+                    # emitted and the round called no tool.
                     empty_stream_retried = True
                     logger.warning(
                         "[ToolLoopService] Provider returned an empty stream; "
@@ -446,16 +519,15 @@ class ToolLoopService:
                     messages = [dict(message) for message in messages]
                     if messages and messages[-1].get("role") == "user":
                         prior_content = messages[-1].get("content") or ""
-                        if isinstance(prior_content, str):
-                            messages[-1]["content"] = (
-                                f"{prior_content}\n\n"
-                                "Important: return a substantive answer. Do not "
-                                "end the turn with empty content. If the request "
-                                "is ambiguous, state your interpretation and "
-                                "answer it directly."
-                            )
+                        messages[-1]["content"] = (
+                            [*prior_content, {"type": "text", "text": EMPTY_REPLY_NOTE}]
+                            if isinstance(prior_content, list)
+                            else f"{prior_content}\n\n{EMPTY_REPLY_NOTE}"
+                        )
+                    else:
+                        messages.append({"role": "user", "content": EMPTY_REPLY_NOTE})
                     continue
-                break  # The model answered in text — the turn is done.
+                break  # The turn is done.
 
             messages.append(
                 build_assistant_tool_call_turn(
@@ -468,9 +540,22 @@ class ToolLoopService:
                     ],
                 )
             )
+            # After the last round there is no other in which to use a released tool.
+            if round_index == self.config.max_rounds:
+                held_tools = {}
+            # A next step named before a tool runs is not shown, so it takes no place.
+            shown_text, _step = take_next_step(text_accum)
             try:
                 tool_results = await self.execution_service.execute_round(
-                    pending_calls, ctx, round_index
+                    pending_calls,
+                    replace(
+                        ctx,
+                        position=len(shown_text),
+                        after_hosted_tool=hosted_tool_ran,
+                        earlier_calls=tuple(called),
+                        held_tools=held_tools,
+                    ),
+                    round_index,
                 )
             except asyncio.CancelledError:
                 result.cancelled = True
@@ -483,7 +568,27 @@ class ToolLoopService:
             messages.extend(
                 build_tool_result_turn(tool_result) for tool_result in tool_results
             )
-            result.tool_calls_made += len(pending_calls)
+            # What could not run is no action either, so the model may try again.
+            called += [
+                call.name
+                for call in pending_calls
+                if not refusal_of(call, ctx.offered_tools)
+            ]
+            result.tool_calls_made = len(called)
+            # The latest attempt decides: after one that failed, silence is no answer.
+            for tool_result in tool_results:
+                if tool_result.made or tool_result.tool_name in (MAKE, CHANGE):
+                    made_something = tool_result.made
+            allowed = {
+                REQUESTED_TOOLS.get(tool_result.tool_name)
+                for tool_result in tool_results
+                if not tool_result.is_error
+            }
+            released = {
+                tool: held.definition
+                for tool, held in held_tools.items()
+                if tool in allowed
+            }
 
             budget_spent = (
                 self.config.max_tool_calls is not None
@@ -491,7 +596,11 @@ class ToolLoopService:
             )
             if round_index == self.config.max_rounds or budget_spent:
                 tools_open = False
-                messages.append(build_tool_budget_spent_turn())
+                result.rounds_capped = True
+                spent_turn = build_tool_budget_spent_turn()
+                if limit_note := await binding.policy.limit_note():
+                    spent_turn["content"] += f"\n\n{limit_note}"
+                notes_due.append(spent_turn)
                 logger.info(
                     "[journey] mid=%s tool cap hit (round %d, %d calls) — next "
                     "round forces a text answer",
@@ -500,6 +609,21 @@ class ToolLoopService:
                     result.tool_calls_made,
                 )
                 await emitter.rounds_capped(round_index)
+            elif released:
+                notes_due.append(build_tool_release_turn(released))
+                held_tools = {
+                    tool: held
+                    for tool, held in held_tools.items()
+                    if tool not in released
+                }
+            elif stop_note := await binding.policy.stop_note(called, hosted_tool_ran):
+                tools_open = False
+                notes_due.append({"role": "user", "content": stop_note})
+            # Claude runs a call to its own tool that it made beside ours only when
+            # it gets the results and nothing else; any note waits a round.
+            if not server_call_waits:
+                messages.extend(notes_due)
+                notes_due = []
 
         token_usage = usage.totals() if usage.has_usage() else {}
         if web_search_sources:

@@ -10,7 +10,7 @@ lives on the DTO.
 from dataclasses import dataclass
 from typing import Optional
 
-from billing.constants import UserWalletPreferenceTypeChoice
+from billing.constants import BILLING_MODE_BY_WALLET, UserWalletPreferenceTypeChoice
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,11 @@ class ResolvedDispatchCredentials:
     wallet_type: str = UserWalletPreferenceTypeChoice.DARE
     litellm_key_id: Optional[str] = None
     gateway_user: Optional[str] = None
+
+    @property
+    def billing_mode(self) -> str:
+        """How calls made with these credentials are billed."""
+        return BILLING_MODE_BY_WALLET[self.wallet_type]
 
     @property
     def use_litellm_proxy(self) -> bool:

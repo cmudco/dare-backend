@@ -14,7 +14,7 @@ from channels.db import database_sync_to_async
 
 from conversations.api.serializers import MessageSerializer
 from conversations.constants import SenderType
-from conversations.models import Artifact, Message
+from conversations.models import Message
 from conversations.services.message_query_service import message_file_prefetches
 
 logger = logging.getLogger(__name__)
@@ -84,7 +84,6 @@ class WebSocketResponseService:
                 "tags",
                 "snippets__library",
                 "web_search_sources",
-                "artifacts",
             ).get(id=message.id)
             return MessageSerializer(msg).data
 
@@ -115,31 +114,12 @@ class WebSocketResponseService:
             if detail.get("thinking_summary")
         )
 
-        # The serializer loaded a fresh Message row and resolved this relation;
-        # reuse it rather than issuing a third artifact query for the same payload.
-        artifact_ids = serialized_data.get("artifactIds", [])
-        artifact_id = str(artifact_ids[0]) if artifact_ids else None
-
-        # Debug log to trace artifact ID resolution
-        if artifact_id:
-            logger.info(
-                "format_message: message_id=%s, resolved artifact_id=%s",
-                message.id,
-                artifact_id,
-            )
-        else:
-            logger.debug(
-                "format_message: message_id=%s, no artifact found",
-                message.id,
-            )
-
         # Build response — field names match MessageSerializer (camelCase via DRF)
         response = {
             "type": message_type,
             "id": message.id,
             "message": message.message,
-            "artifactId": artifact_id,
-            "artifactIds": artifact_ids,
+            "skill": message.skill,
             "senderType": message.sender_type,
             "senderName": message.sender or "AI Assistant",
             "streaming": streaming,
@@ -174,6 +154,7 @@ class WebSocketResponseService:
             "retrievalTrace": serialized_data.get("retrieval_trace"),
             "contextTrace": serialized_data.get("context_trace"),
             "deliberation": serialized_data.get("deliberation"),
+            "nextAction": serialized_data.get("next_action"),
             "workflowRunId": serialized_data.get("workflow_run_id"),
         }
 
@@ -385,108 +366,6 @@ class WebSocketResponseService:
         }
 
         return cls._dict_to_camel_case(payload)
-
-    # ========== Artifact Response Formatters ==========
-
-    @classmethod
-    def format_artifact_init(
-        cls, artifact_id: str, title: str, outline: str, estimated_sections: int
-    ) -> Dict[str, Any]:
-        """
-        Format artifact initialization message for WebSocket transmission.
-
-        Sent when a new artifact is created and ready for section generation.
-
-        Args:
-            artifact_id: Unique identifier for the artifact
-            title: Title of the artifact
-            outline: Structured outline with section descriptions
-            estimated_sections: Expected number of sections
-
-        Returns:
-            Dictionary ready for JSON serialization
-        """
-        return {
-            "type": "artifact_init",
-            "artifactId": artifact_id,
-            "title": title,
-            "outline": outline,
-            "estimatedSections": estimated_sections,
-        }
-
-    @classmethod
-    def format_artifact_stream(
-        cls, artifact_id: str, chunk: str, section: int, progress: float
-    ) -> Dict[str, Any]:
-        """
-        Format artifact content streaming chunk for WebSocket transmission.
-
-        Sent during section-by-section content generation.
-
-        Args:
-            artifact_id: Unique identifier for the artifact
-            chunk: Content chunk being streamed
-            section: Current section number being generated
-            progress: Generation progress (0.0 to 1.0)
-
-        Returns:
-            Dictionary ready for JSON serialization
-        """
-        return {
-            "type": "artifact_stream",
-            "artifactId": artifact_id,
-            "chunk": chunk,
-            "section": section,
-            "progress": progress,
-        }
-
-    @classmethod
-    def format_artifact_pause(
-        cls, artifact_id: str, current_section: int, sections_remaining: int
-    ) -> Dict[str, Any]:
-        """
-        Format artifact pause message for WebSocket transmission.
-
-        Sent when artifact generation is paused awaiting user continuation.
-
-        Args:
-            artifact_id: Unique identifier for the artifact
-            current_section: Last completed section number
-            sections_remaining: Number of sections left to generate
-
-        Returns:
-            Dictionary ready for JSON serialization
-        """
-        return {
-            "type": "artifact_pause",
-            "artifactId": artifact_id,
-            "currentSection": current_section,
-            "sectionsRemaining": sections_remaining,
-        }
-
-    @classmethod
-    def format_artifact_complete(
-        cls, artifact_id: str, total_words: int, estimated_sections: int = 0
-    ) -> Dict[str, Any]:
-        """
-        Format artifact completion message for WebSocket transmission.
-
-        Sent when artifact generation is fully complete.
-
-        Args:
-            artifact_id: Unique identifier for the artifact
-            total_words: Total word count of the generated artifact
-            estimated_sections: Total number of sections (for frontend to mark all as complete)
-
-        Returns:
-            Dictionary ready for JSON serialization
-        """
-        return {
-            "type": "artifact_complete",
-            "artifactId": artifact_id,
-            "totalWords": total_words,
-            "estimatedSections": estimated_sections,
-        }
 
     # ========== Workflow Execution Response Formatters ==========
 

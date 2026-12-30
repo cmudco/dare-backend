@@ -466,41 +466,22 @@ class WalletService:
         return last + timedelta(days=policy.period_days)
 
     @staticmethod
-    def debit_wallet(
-        user,
-        amount,
-        message="",
-        llm=None,
-        input_tokens=0,
-        output_tokens=0,
-        billing_mode=None,
-        related_group=None,
+    def record_voice_usage(
+        user, amount, message, *, input_tokens=None, output_tokens=None, llm_name=""
     ):
-        """
-        Record a usage transaction for ``user``.
+        """Debit what a Socratic Bots voice session cost its agent's owner.
 
-        For ``billing_mode == WALLET`` (default) this debits the user's DARE
-        wallet — existing behaviour preserved.
-
-        For ``billing_mode == OWN_API`` (BYO) or ``LITELLM`` the transaction is
-        recorded for analytics but the DARE wallet balance is not touched
-        (external billing). The mode is propagated through ``Transaction.save``
-        which skips the wallet mutation in those cases.
+        The session already happened, so it is recorded even past zero balance.
         """
-        kwargs = dict(
+        txn = Transaction(
             user=user,
             amount=amount,
             type=TransactionTypeChoice.DEBIT,
+            source=TransactionSourceChoice.VOICE_USAGE,
             message=message,
-            llm=llm,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            source=TransactionSourceChoice.USAGE,
+            llm_name=llm_name,
         )
-        if billing_mode is not None:
-            kwargs["billing_mode"] = billing_mode
-        if related_group is not None:
-            kwargs["related_group"] = related_group
-
-        with transaction.atomic():
-            return Transaction.objects.create(**kwargs)
+        txn.save(force_insert=True, allow_overdraft=True)
+        return txn

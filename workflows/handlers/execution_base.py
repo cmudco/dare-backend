@@ -8,6 +8,7 @@ from typing import Dict, Optional
 
 from channels.db import database_sync_to_async
 from django.utils import timezone
+from django.utils.translation import gettext as _
 
 from billing.exceptions import PaymentRequiredError
 from conversations.models import LLM
@@ -37,7 +38,7 @@ class BaseExecutionHandler(BaseNodeHandler):
     - Workflow run step creation/retrieval
     - Status management (with RunStatusManager cascade)
     - Streaming with chunk persistence for reconnect resilience
-    - Billing processing (non-blocking — failures don't fail execution)
+    - Billing: credit is checked before the call, which is then charged in full
     - Standardized error result building
     """
 
@@ -156,47 +157,21 @@ class BaseExecutionHandler(BaseNodeHandler):
 
     # ==================== Billing ====================
 
+    async def _require_credit(self, user, llm: LLM) -> None:
+        """Refuse to run a node its user can't pay for."""
+        if not await database_sync_to_async(BillingService().can_pay_for)(user, llm):
+            raise PaymentRequiredError(
+                _("Insufficient wallet balance. Add credit and run it again.")
+            )
+
     async def _process_billing(
-        self,
-        token_usage: Dict,
-        llm: LLM,
-        user,
-        step_node_id: Optional[int] = None,
-    ) -> bool:
-        """Process billing for token usage. Returns False on failure (non-blocking)."""
-        if not token_usage or not token_usage.get('input_tokens') or not token_usage.get('output_tokens'):
-            return True
-
-        try:
-            billing_service = BillingService()
-            await database_sync_to_async(
-                billing_service.process_workflow_billing
-            )(
-                user=user,
-                llm=llm,
-                input_tokens=token_usage['input_tokens'],
-                output_tokens=token_usage['output_tokens'],
-                step_node_id=step_node_id,
+        self, token_usage: Optional[Dict], llm: LLM, user, node: ExecutionNode
+    ) -> None:
+        """Charge a node's model call."""
+        if token_usage:
+            await database_sync_to_async(BillingService().process_workflow_billing)(
+                user, llm, token_usage, node.db_node
             )
-            return True
-
-        except PaymentRequiredError as billing_error:
-            # Wallet didn't cover the workflow step. The LLM has already run
-            # (we have token counts), so the cost is unrecoverable — log
-            # loudly so audits can spot it. The step itself is reported as
-            # billing-failed; the workflow caller decides whether to halt.
-            logger.error(
-                "Workflow billing failed (unrecoverable): step_node_id=%s "
-                "code=%s details=%s",
-                step_node_id, billing_error.code, billing_error.details,
-            )
-            return False
-        except Exception as billing_error:
-            logger.error(
-                f"Billing error for step_node_id={step_node_id}: {billing_error}",
-                exc_info=True,
-            )
-            return False
 
     # ==================== Helpers ====================
 

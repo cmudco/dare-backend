@@ -1,4 +1,5 @@
 -r common.txt
+-c constraints.txt
 
 # linting/formatting etc
 black~=24.1.1

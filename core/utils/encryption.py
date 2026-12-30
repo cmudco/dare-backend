@@ -1,76 +1,45 @@
-"""
-Encryption utilities for sensitive data storage.
-
-Uses AES-256 encryption with Django's SECRET_KEY as the encryption key.
-"""
+"""AES-256-GCM encryption for secrets stored in the database, such as API keys."""
 
 import base64
-from Crypto.Cipher import AES
-from Crypto.Util.Padding import pad, unpad
-from Crypto.Random import get_random_bytes
-from django.conf import settings
 import hashlib
+import os
+from typing import List
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from django.conf import settings
+
+NONCE_SIZE = 12
 
 
-def get_encryption_key():
+def _ciphers() -> List[AESGCM]:
+    """The first encrypts; any of them may open a saved value.
+
+    ``SECRET_KEY`` stays last, so values saved before ``ENCRYPTION_KEYS`` was set
+    still open.
     """
-    Derive a 32-byte encryption key from Django's SECRET_KEY.
-    Uses SHA-256 to ensure consistent key length.
-    """
-    return hashlib.sha256(settings.SECRET_KEY.encode()).digest()
+    return [
+        AESGCM(hashlib.sha256(key.encode()).digest())
+        for key in (*settings.ENCRYPTION_KEYS, settings.SECRET_KEY)
+    ]
 
 
 def encrypt_value(plaintext: str) -> str:
-    """
-    Encrypt a plaintext string using AES-256-CBC.
-
-    Args:
-        plaintext: The string to encrypt
-
-    Returns:
-        Base64-encoded encrypted string with IV prepended
-    """
     if not plaintext:
         return ""
-
-    key = get_encryption_key()
-    iv = get_random_bytes(AES.block_size)
-    cipher = AES.new(key, AES.MODE_CBC, iv)
-
-    # Pad and encrypt
-    padded_data = pad(plaintext.encode('utf-8'), AES.block_size)
-    encrypted_data = cipher.encrypt(padded_data)
-
-    # Prepend IV to encrypted data and base64 encode
-    return base64.b64encode(iv + encrypted_data).decode('utf-8')
+    nonce = os.urandom(NONCE_SIZE)
+    sealed = _ciphers()[0].encrypt(nonce, plaintext.encode(), None)
+    return base64.b64encode(nonce + sealed).decode()
 
 
 def decrypt_value(encrypted_text: str) -> str:
-    """
-    Decrypt an AES-256-CBC encrypted string.
-
-    Args:
-        encrypted_text: Base64-encoded encrypted string with IV prepended
-
-    Returns:
-        Decrypted plaintext string
-    """
+    """The saved text. Raises ``InvalidTag`` if it was changed or no key fits."""
     if not encrypted_text:
         return ""
-
-    key = get_encryption_key()
-
-    # Base64 decode
-    encrypted_data = base64.b64decode(encrypted_text.encode('utf-8'))
-
-    # Extract IV and ciphertext
-    iv = encrypted_data[:AES.block_size]
-    ciphertext = encrypted_data[AES.block_size:]
-
-    # Decrypt
-    cipher = AES.new(key, AES.MODE_CBC, iv)
-    decrypted_padded = cipher.decrypt(ciphertext)
-
-    # Unpad and decode
-    decrypted_data = unpad(decrypted_padded, AES.block_size)
-    return decrypted_data.decode('utf-8')
+    raw = base64.b64decode(encrypted_text)
+    for cipher in _ciphers():
+        try:
+            return cipher.decrypt(raw[:NONCE_SIZE], raw[NONCE_SIZE:], None).decode()
+        except InvalidTag:
+            continue
+    raise InvalidTag

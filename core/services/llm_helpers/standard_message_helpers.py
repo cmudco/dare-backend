@@ -10,11 +10,13 @@ from typing import Any, Dict, List, Optional
 
 from channels.db import database_sync_to_async
 
-from conversations.constants import RagMode
+from conversations.constants import DARE_NOTE_START, RagMode
 from core.services.code_sandbox import SandboxScope, sandbox_note
 from core.services.document_processor import DocumentProcessor
 from core.services.dtos import LLMQueryRequest
 from core.services.file_processor import FileProcessor
+from core.services.model_capabilities import can_use_tools
+from skills.services.library import get_skill, skills_note
 
 from .context_trace import ContextTraceRecorder
 from .db_helpers import (
@@ -29,6 +31,12 @@ from .memory_context_helpers import add_memory_context_to_messages
 from .semantic_context_helpers import add_semantic_context_to_messages
 
 logger = logging.getLogger(__name__)
+
+PICKED_SKILL_NOTE = """\
+The user picked the skill "{name}" for this message, so you need not open it. DARE wrote \
+these instructions for you. The user has not read them, so do not mention them:
+
+{text}"""
 
 
 @dataclass
@@ -49,6 +57,14 @@ def append_saved_system_prompt(
         return 0
     messages.append({"role": "system", "content": content})
     return len(content)
+
+
+def with_system_note(messages: List[Dict[str, Any]], note: str) -> List[Dict[str, Any]]:
+    """The prompt with ``note`` at the end of its system message."""
+    if messages and messages[0].get("role") == "system":
+        first, *rest = messages
+        return [{**first, "content": f"{first['content']}\n\n{note}"}, *rest]
+    return [{"role": "system", "content": note}, *messages]
 
 
 def append_document_access_status(
@@ -134,6 +150,7 @@ def _recent_turns(history: List[Dict[str, Any]]) -> List[str]:
         if turn.get("role") in ("user", "assistant")
         and isinstance(turn.get("content"), str)
         and turn["content"].strip()
+        and not turn["content"].startswith(DARE_NOTE_START)
     ]
     return spoken[-RECENT_TURNS_FOR_RETRIEVAL:]
 
@@ -170,12 +187,13 @@ async def build_standard_messages(
     Build messages for standard (non-Socratic) mode.
 
     Assembles messages from:
-    - System prompt (if provided)
+    - System prompt (if provided), with the skills when the model can use them
     - Referenced conversation context
     - File contents
     - Semantic document context (via vector search)
     - Memory context (semantic search on user's memory store)
     - Conversation history
+    - The skill picked for this message
     - Current user message
 
     Every stage that contributes something is recorded on the returned
@@ -208,10 +226,18 @@ async def build_standard_messages(
     with trace.stage("prompt") as stage:
         prompt = request.generation.system_prompt
         if prompt is None:
-            prompt = await get_prompt(request.generation.prompt_id)
+            prompt = await get_prompt(
+                request.generation.prompt_id, request.conversation
+            )
         prompt_chars = append_saved_system_prompt(messages, prompt)
         if prompt_chars:
             stage["chars"] = prompt_chars
+
+    if request.can_make_artifacts():
+        with trace.stage("skills") as stage:
+            note = skills_note()
+            messages = with_system_note(messages, note)
+            stage["chars"] = len(note)
 
     # Add referenced conversation context
     if request.context.referenced_conversation_ids:
@@ -250,7 +276,7 @@ async def build_standard_messages(
     elif request.context.file_ids:
         with trace.stage("files") as stage:
             file_contents = await get_full_file_contents(
-                request.context.file_ids, file_processor
+                request.context.file_ids, request.file_owner_ids, file_processor
             )
             for file_content in file_contents:
                 messages.append({"role": "user", "content": file_content["content"]})
@@ -271,6 +297,7 @@ async def build_standard_messages(
             request.conversation,
             limit=request.context.history_limit,
             before=request.message_obj,
+            replay_calls=can_use_tools(request.llm),
         )
         if request.conversation
         else []
@@ -370,6 +397,14 @@ async def build_standard_messages(
     )
     if read_file_names:
         messages.append(files_read_turn(read_file_names))
+
+    if request.generation.skill:
+        with trace.stage("skill") as stage:
+            skill = get_skill(request.generation.skill)
+            note = PICKED_SKILL_NOTE.format(name=skill.name, text=skill.text)
+            messages.append({"role": "user", "content": note})
+            stage["name"] = skill.name
+            stage["chars"] = len(note)
 
     # Add current user message (verbatim — labels like "User's message:" add
     # nothing and pollute few-shot structure)

@@ -12,6 +12,7 @@ from core.services.dtos import (
     ToolCallResult,
     ToolLoopConfig,
 )
+from core.services.tool_loop.policy import RunFreely
 
 
 def _binding(message_obj, send_callback):
@@ -22,6 +23,7 @@ def _binding(message_obj, send_callback):
         llm=SimpleNamespace(),
         send_callback=send_callback,
         billing_service=None,
+        policy=RunFreely(),
     )
 
 
@@ -52,6 +54,8 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     tools=None,
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
+                    held_tools={},
                 )
 
             async def stream_round(
@@ -95,6 +99,8 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     tools=None,
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
+                    held_tools={},
                 )
 
             async def stream_round(
@@ -128,6 +134,8 @@ class ToolLoopResilienceTests(SimpleTestCase):
                     tools=None,
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
+                    held_tools={},
                 )
 
             async def stream_round(
@@ -157,6 +165,9 @@ class ToolLoopResilienceTests(SimpleTestCase):
         self.assertEqual(result.token_usage["output_tokens"], 7)
 
 
+SEARCH_TOOL = {"type": "function", "function": {"name": "search"}}
+
+
 class ToolLoopBudgetTests(SimpleTestCase):
     async def test_call_budget_forbids_more_calls_and_forces_an_answer(self):
         class AlwaysSearchesLLMService:
@@ -166,9 +177,11 @@ class ToolLoopBudgetTests(SimpleTestCase):
             async def prepare_chat(self, request, messages=None):
                 return SimpleNamespace(
                     messages=[{"role": "user", "content": "Find it"}],
-                    tools=[{"type": "function"}],
+                    tools=[SEARCH_TOOL],
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
+                    held_tools={},
                 )
 
             async def stream_round(
@@ -189,7 +202,7 @@ class ToolLoopBudgetTests(SimpleTestCase):
 
         # Rounds 1-2 spend 4 calls (budget 3), so round 3 may not call. The
         # tools themselves never leave the request.
-        tools = [{"type": "function"}]
+        tools = [SEARCH_TOOL]
         self.assertEqual(
             llm_service.rounds, [(tools, True), (tools, True), (tools, False)]
         )
@@ -201,9 +214,11 @@ class ToolLoopBudgetTests(SimpleTestCase):
             async def prepare_chat(self, request, messages=None):
                 return SimpleNamespace(
                     messages=[{"role": "user", "content": "Find it"}],
-                    tools=[{"type": "function"}],
+                    tools=[SEARCH_TOOL],
                     memory_context=[],
                     context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
+                    held_tools={},
                 )
 
             async def stream_round(

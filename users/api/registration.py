@@ -13,13 +13,12 @@ from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import serializers, status
 from rest_framework.response import Response
 
+from common.permissions import has_internal_key
 from users.api.access_requests import (
     AccessRequestResponseSerializer,
     AccessRequestThrottle,
 )
-from users.constants import AuthSourceChoice
 from users.services.access_request_service import registration_approval_enabled
-from users.utils import detect_platform_from_request
 
 
 class RegistrationResponseSerializer(serializers.Serializer):
@@ -38,17 +37,14 @@ class RegistrationResponseSerializer(serializers.Serializer):
 )
 class CustomRegisterView(RegisterView):
     def get_throttles(self):
-        if (
-            detect_platform_from_request(self.request) == AuthSourceChoice.DARE
-            and registration_approval_enabled()
-        ):
+        if registration_approval_enabled() and not has_internal_key(self.request):
             return [AccessRequestThrottle()]
         return super().get_throttles()
 
     def create(self, request, *args, **kwargs):
         if (
-            detect_platform_from_request(request) == AuthSourceChoice.DARE
-            and registration_approval_enabled()
+            registration_approval_enabled()
+            and not has_internal_key(request)
             and account_settings.EMAIL_VERIFICATION
             != account_settings.EmailVerificationMethod.MANDATORY
         ):

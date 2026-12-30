@@ -60,10 +60,13 @@ class ClaudeUsageObservabilityTests(SimpleTestCase):
 
         self.assertEqual(
             [event.kind for event in events],
-            [StreamEventKind.USAGE, StreamEventKind.TEXT_DELTA, StreamEventKind.USAGE],
+            [
+                StreamEventKind.USAGE,
+                StreamEventKind.OUT_OF_TOKENS,
+                StreamEventKind.USAGE,
+            ],
         )
         self.assertTrue(events[0].usage["provisional"])
-        self.assertIn("ran out of output tokens", events[1].text)
         self.assertEqual(events[2].usage["stop_reason"], "max_tokens")
         self.assertEqual(events[2].usage["thinking_tokens"], 312)
 

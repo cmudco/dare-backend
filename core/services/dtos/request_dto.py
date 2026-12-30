@@ -4,6 +4,8 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Optional
 
+from artifacts.constants import ARTIFACT_TOOL_NAMES
+
 from .context_dto import ContextConfig
 from .generation_dto import GenerationConfig
 from .llm_descriptor_dto import litellm_picker_id
@@ -59,7 +61,7 @@ class LLMQueryRequest:
     # DARE native tools integration
     dare_tool_slugs: tuple[str, ...] = field(
         default_factory=tuple
-    )  # Selected DARE tool slugs
+    )  # The DARE tools the model gets
 
     def __post_init__(self):
         """Validate request data."""
@@ -81,6 +83,12 @@ class LLMQueryRequest:
     def bot_id(self) -> Optional[int]:
         """Socratic bot this turn belongs to, if any."""
         return self.conversation.bot_id if self.conversation is not None else None
+
+    @property
+    def file_owner_ids(self) -> list[int]:
+        """Whose files the turn may read: its user's and its fork's or bot's owner's."""
+        owner_ids = (self.user.id if self.user else None, self.context.file_owner_id)
+        return [owner_id for owner_id in owner_ids if owner_id]
 
     @property
     def litellm_model_ref(self) -> Optional[str]:
@@ -122,10 +130,6 @@ class LLMQueryRequest:
         """Check if audio transcription is enabled."""
         return self.generation.audio_transcription_enabled
 
-    def requires_artifact_generation(self) -> bool:
-        """Check if artifact generation is enabled."""
-        return self.generation.artifacts_enabled
-
     def requires_mcp_tools(self) -> bool:
         """Check if MCP tools should be loaded."""
         return len(self.mcp_server_ids) > 0
@@ -133,6 +137,10 @@ class LLMQueryRequest:
     def requires_dare_tools(self) -> bool:
         """Check if DARE tools should be loaded."""
         return len(self.dare_tool_slugs) > 0
+
+    def can_make_artifacts(self) -> bool:
+        """Check if the model gets the tools to make things."""
+        return ARTIFACT_TOOL_NAMES.issubset(self.dare_tool_slugs)
 
     def with_conversation_defaults(self, conversation: Any) -> "LLMQueryRequest":
         """Apply conversation-level defaults for generation settings.

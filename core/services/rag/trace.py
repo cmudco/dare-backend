@@ -1,6 +1,6 @@
 """Builds a RetrievalTrace from the pipeline's per-stage outputs.
 
-Kept out of the pipeline so the orchestrator stays thin (rules.md §2/§8): the
+Kept out of the pipeline so the orchestrator stays thin (rules.md): the
 pipeline just hands over the stage lists, this turns them into the UI payload —
 including each reranked chunk's rank movement vs. the hybrid stage.
 """

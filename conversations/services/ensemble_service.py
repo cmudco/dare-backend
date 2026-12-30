@@ -25,19 +25,27 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from channels.db import database_sync_to_async
 
+from api_keys.constants import BillingModeChoice
 from conversations.models import Message
 from conversations.services.tool_loop_binding import ChatStreamSink
 from conversations.services.tool_loop_service import ToolLoopResult
 from core.services.billing_service import BillingService
-from core.services.dtos.builder import ARTIFACT_TOOL_SLUGS
 from core.services.dtos.ensemble_dto import EnsembleBriefs, EnsembleRequest
 from core.services.workflow_execution_service import WorkflowExecutionService
 from feature_flags.services import is_flag_enabled_for_user
 from workflows.services.ensemble_workflow_builder import (
-    CHAIRMAN_NODE_ID, DEPTH_COUNCIL, ROLE_CHAIRMAN, ROLE_EVALUATOR,
-    ROLE_RESPONDER, ensemble_role, evaluator_node_id,
-    get_or_create_ensemble_workflow, responder_node_id, responder_seat,
-    role_prompt_content)
+    CHAIRMAN_NODE_ID,
+    DEPTH_COUNCIL,
+    ROLE_CHAIRMAN,
+    ROLE_EVALUATOR,
+    ROLE_RESPONDER,
+    ensemble_role,
+    evaluator_node_id,
+    get_or_create_ensemble_workflow,
+    responder_node_id,
+    responder_seat,
+    role_prompt_content,
+)
 from workflows.services.workflow_run_repository import WorkflowRunRepository
 
 logger = logging.getLogger(__name__)
@@ -116,25 +124,24 @@ class EnsembleTurn:
         data = dict(self.message_data)
         data.pop("ensemble", None)
         role = ensemble_role(node_id)
-        slugs = list(data.get("dare_tool_slugs") or [])
         if role == ROLE_RESPONDER:
-            data["artifacts_enabled"] = False
-            data["dare_tool_slugs"] = [s for s in slugs if s not in ARTIFACT_TOOL_SLUGS]
+            data.update(artifacts_enabled=False, skill=None)
         elif role == ROLE_EVALUATOR:
             data.update(
                 web_search_enabled=False,
                 web_fetch_enabled=False,
                 code_sandbox_enabled=False,
                 mcp_server_ids=[],
-                dare_tool_slugs=[],
                 artifacts_enabled=False,
+                skill=None,
                 use_memory=False,
             )
         elif role == ROLE_CHAIRMAN:
             data.update(
-                web_search_enabled=False, web_fetch_enabled=False, mcp_server_ids=[]
+                web_search_enabled=False,
+                web_fetch_enabled=False,
+                mcp_server_ids=[],
             )
-            data["dare_tool_slugs"] = [s for s in slugs if s in ARTIFACT_TOOL_SLUGS]
         return data
 
 
@@ -149,6 +156,7 @@ class Participant:
     ms: Optional[int] = None
     input_tokens: int = 0
     output_tokens: int = 0
+    billing_mode: Optional[str] = None
     angle: str = ""
 
     def snapshot(self, cost: Optional[str]) -> Dict[str, Any]:
@@ -248,6 +256,7 @@ class DeliberationTracker:
             tokens = payload.get("tokens") or {}
             participant.input_tokens = int(tokens.get("input") or 0)
             participant.output_tokens = int(tokens.get("output") or 0)
+            participant.billing_mode = tokens.get("billingMode")
             if participant.role == ROLE_EVALUATOR:
                 ranking, notes = _parse_evaluation(participant.text)
                 self.evaluations.append(
@@ -359,13 +368,24 @@ class DeliberationTracker:
         return " · ".join(parts) or None
 
     def usage_totals(self) -> Dict[str, Any]:
+        """The turn's usage; only seats answered on DARE's key are charged."""
+        charged = [
+            p
+            for p in self.participants.values()
+            if p.billing_mode != BillingModeChoice.OWN_API
+        ]
         input_tokens = sum(p.input_tokens for p in self.participants.values())
         output_tokens = sum(p.output_tokens for p in self.participants.values())
         totals: Dict[str, Any] = {
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "total_tokens": input_tokens + output_tokens,
-            "cost": float(self.total_cost()),
+            "cost": float(
+                sum(map(self._cost, charged)) if charged else self.total_cost()
+            ),
+            "billing_mode": (
+                BillingModeChoice.WALLET if charged else BillingModeChoice.OWN_API
+            ),
         }
         if self.web_search_sources:
             totals["web_search_sources"] = list(self.web_search_sources)

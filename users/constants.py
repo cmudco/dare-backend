@@ -14,6 +14,22 @@ class AuthSourceChoice(models.TextChoices):
     SOCRATIC_BOTS = "SocraticBots", _("SocraticBots")
 
 
+class InteractionMode(models.TextChoices):
+    """How much the AI may do on its own in a chat."""
+
+    MANUAL = "manual", _("Manual")
+    AUGMENTED = "augmented", _("Augmented")
+    AUTOMATED = "automated", _("Automated")
+
+
+class ProactiveHelp(models.TextChoices):
+    """How Ask DARE raises what it noticed without being asked."""
+
+    SUGGEST = "suggest", _("Suggest")
+    QUIET = "quiet", _("Quiet")
+    OFF = "off", _("Off")
+
+
 class AvatarTypeChoice(models.TextChoices):
     INITIALS = "initials", _("Initials")
     PRESET = "preset", _("Preset Avatar")
@@ -65,6 +81,5 @@ PRESET_AVATARS = [
 ]
 
 # Avatar upload constraints
-AVATAR_ALLOWED_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"]
 AVATAR_MAX_SIZE_BYTES = 5 * 1024 * 1024  # 5MB
 
