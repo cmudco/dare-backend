@@ -8,13 +8,14 @@ from notifications.constants import NotificationCategory
 from notifications.services import notify, notify_problem, occurrence, settle
 
 
-def _name(graph: KnowledgeGraph) -> str:
-    return f"graph:{graph.pk}"
+def _name(graph_id: int) -> str:
+    return f"graph:{graph_id}"
 
 
-def graph_moves_on(graph: KnowledgeGraph) -> None:
-    """Work on it starts again, so what it last asked or said is over."""
-    settle(graph.user_id, _name(graph))
+def graph_moves_on(user_id: int, graph_id: int) -> None:
+    """Work on it starts again or it is deleted, so what it last asked or said is
+    over."""
+    settle(user_id, _name(graph_id))
 
 
 def announce_graph(graph: KnowledgeGraph) -> None:
@@ -22,7 +23,7 @@ def announce_graph(graph: KnowledgeGraph) -> None:
     path = f"/knowledge-graphs/{graph.pk}"
     if graph.status == GraphStatus.FAILED:
         title = _("Your graph “{name}” stopped").format(name=graph.name)
-        notify_problem(graph.user_id, title, path=path, key=occurrence(_name(graph)))
+        notify_problem(graph.user_id, title, path=path, key=occurrence(_name(graph.pk)))
         return
     action_label = ""
     if graph.status == GraphStatus.AWAITING_APPROVAL:
@@ -45,5 +46,5 @@ def announce_graph(graph: KnowledgeGraph) -> None:
         category=category,
         path=path,
         action_label=action_label,
-        key=occurrence(_name(graph)),
+        key=occurrence(_name(graph.pk)),
     )

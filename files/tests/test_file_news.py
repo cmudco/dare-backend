@@ -9,8 +9,9 @@ from rest_framework.test import APITestCase
 from files.constants import FileStatus
 from files.models import DocumentOcrRequest, File
 from files.services.file_news import announce_file_results
+from files.services.trash_service import move_to_trash
 from files.tasks import refresh_file_embeddings
-from notifications.constants import NotificationCategory
+from notifications.constants import NotificationCategory, NotificationStatus
 from notifications.models import Notification
 from projects.models import PersonalProject
 from users.constants import AuthSourceChoice
@@ -71,6 +72,26 @@ class FileNewsTests(APITestCase):
             (question.action_label, question.project), ("Review cost", project)
         )
         self.assertEqual((rest.title, rest.project), ("“notes.txt” is ready", None))
+
+    def test_dare_stops_asking_once_no_file_failed_and_no_scan_waits(self):
+        failed = self.file("a.pdf", FileStatus.FAILED)
+        scan = self.file("scan.pdf", FileStatus.NEEDS_OCR)
+        DocumentOcrRequest.objects.create(file=scan, detected_pages=2)
+        announce_file_results(self.user.pk)
+        unread = Notification.objects.filter(status=NotificationStatus.UNREAD)
+        self.assertEqual(unread.count(), 2)
+
+        File.active_objects.filter(pk=failed.pk).update(
+            status=FileStatus.PROCESSED, owner_awaits_result=True
+        )
+        announce_file_results(self.user.pk)
+        self.assertEqual(
+            {news.title for news in unread},
+            {"“scan.pdf” is a scan", "“a.pdf” is ready"},
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            move_to_trash(self.user, [scan.pk])
+        self.assertEqual(unread.get().title, "“a.pdf” is ready")
 
     def test_a_kept_earlier_version_is_a_problem_too(self):
         self.file("a.pdf", error_message="Reprocessing failed; the previous was kept.")

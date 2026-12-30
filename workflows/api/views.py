@@ -16,6 +16,7 @@ from rest_framework.permissions import IsAuthenticated
 
 from common.permissions import IsOwner
 from core.services.pdf_renderer import render_pdf
+from notifications.services import announce
 from workflows.api.ask_dare import RUNS, WORKFLOWS
 from workflows.api.serializers import (
     WorkflowRunV2Serializer, WorkflowSerializer,
@@ -29,6 +30,7 @@ from workflows.handlers.utils.constants import NodeType
 from workflows.constants import SharingErrorCode
 from workflows.services import WorkflowCloningService, WorkflowSharingService, SharingValidationError
 from workflows.services.export_workflow import WorkflowExportService
+from workflows.services.run_news import workflow_deleted
 from workflows.services.workflow_graph_service import WorkflowGraphService
 
 
@@ -134,6 +136,10 @@ class WorkflowViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         serializer.save(user=self.request.user)
+
+    def perform_destroy(self, instance):
+        announce(workflow_deleted, instance.user_id, instance.pk)
+        super().perform_destroy(instance)
 
     @action(detail=True, methods=['post'], url_path='clone')
     def clone_workflow(self, request, pk=None):

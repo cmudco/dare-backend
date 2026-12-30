@@ -49,6 +49,12 @@ async def live_ids(conversation_id: str, message_ids: Iterable[int]) -> Set[int]
     return {keys[key] for key, conv in found.items() if conv == str(conversation_id)}
 
 
+def running(message_ids: Iterable[int]) -> Set[int]:
+    """The subset still generating, for a caller outside the web server."""
+    keys = {_live_key(mid): mid for mid in message_ids}
+    return {keys[key] for key in cache.get_many(list(keys))}
+
+
 async def request_stop(conversation_id: str, message_id: int) -> bool:
     """Ask the worker running ``message_id`` to stop it; False when nothing runs."""
     if not await live_ids(conversation_id, [message_id]):
@@ -59,8 +65,3 @@ async def request_stop(conversation_id: str, message_id: int) -> bool:
 
 async def stop_requested(message_id: int) -> bool:
     return bool(await _cache_get(_stop_key(message_id)))
-
-
-def is_interrupted(text: str, has_files: bool) -> bool:
-    """A reply with no running turn that never got content: its turn died."""
-    return not text.strip() and not has_files

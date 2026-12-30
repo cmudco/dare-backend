@@ -43,7 +43,10 @@ AGENTS = {
             ),
             "enable_web_search": told("It searches the web.", "Web search"),
             "web_fetch_enabled": told("It opens web pages.", "Read web pages"),
-            "artifacts_enabled": told("It makes artifacts.", "Visuals and files"),
+            "artifacts_enabled": told(
+                "It draws and makes visuals, pages, slides and documents.",
+                "Visuals and files",
+            ),
             "code_sandbox_enabled": told("It runs code.", "Run code"),
             "memory_enabled": told("It uses memories.", "Memory"),
             "temperature": number(

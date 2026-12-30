@@ -12,6 +12,7 @@ from redis.exceptions import RedisError
 from agents.models import Agent
 from artifacts.constants import ArtifactKind
 from artifacts.services.artifact_service import create_artifact_sync
+from conversations.constants import RagMode
 from conversations.models import LLM, Conversation, EnsemblePreset, Message
 from feature_flags.models import FeatureFlag
 from files.constants import FileStatus
@@ -20,7 +21,6 @@ from knowledge_graph.constants import GraphStatus
 from knowledge_graph.models import KnowledgeGraph, RelationLabel
 from libraries.models import SharedLibrary
 from mcp.domain.action_search import best_matches
-from mcp.domain.ask_dare import Effect
 from mcp.domain.dare_actions import LeftOut
 from mcp.services import dare_actions
 from mcp.services.action_catalog import catalog
@@ -28,41 +28,10 @@ from mcp.services.dare_actions import ActionInvalid
 from mcp.services.dare_api import ApiRefused
 from projects.models import PersonalProject
 from prompts.models import Prompt, PublishedPrompt
-from workflows.constants import WorkflowKind
 from workflows.models import Workflow, WorkflowRun
 
 User = get_user_model()
 
-MAY_RUN_UNASKED = {
-    # Makes something new.
-    "start_chat",
-    "copy_chat",
-    "restore_files",
-    "create_folder",
-    "create_tag",
-    "create_graph",
-    "add_graph_relationship_type",
-    "copy_project",
-    "create_prompt",
-    "copy_prompt",
-    "add_prompt_from_library",
-    "copy_agent",
-    "copy_workflow",
-    "create_panel_brief",
-    "add_shared_library",
-    # Undo puts back what was there.
-    "change_chat",
-    "set_chat_favorite",
-    "rename_file",
-    "rename_folder",
-    "rename_tag",
-    "change_graph",
-    "change_project",
-    "edit_prompt",
-    "change_agent",
-    "set_workflow_manual_mode",
-    "change_panel_brief",
-}
 NEVER = ("billing", "/users/", "api-keys", "purge", "delete", "trash", "clear")
 
 
@@ -89,17 +58,6 @@ class CatalogTests(SimpleTestCase):
                 with self.subTest(action.name):
                     shown = dict.fromkeys(action.inputs, "x")
                     self.assertTrue(action.title.format_map(shown))
-
-    def test_what_may_run_unasked_is_decided_here_by_hand(self):
-        """Add a name only after reading what its endpoint really does: it must
-        be free, private, and undoable or purely additive."""
-        unasked = {
-            name for name, a in self.actions.items() if not (a.reads or a.asks_first)
-        }
-        self.assertEqual(unasked, MAY_RUN_UNASKED)
-        for name in unasked:
-            action = self.actions[name]
-            self.assertTrue(action.can_undo or action.effect == Effect.ADDS, name)
 
     def test_no_action_touches_how_much_the_assistant_may_do(self):
         inputs = {name for action in self.actions.values() for name in action.inputs}
@@ -330,7 +288,7 @@ class CareTests(ActionTestCase):
         prompt = prompts.get()
         self.assertEqual((prompt.title, prompt.content), ("Tutor", "By hand"))
 
-    def test_changing_what_others_can_see_asks_first(self):
+    def test_a_card_knows_whether_others_see_the_change(self):
         chat, prompt = self.mine["chat"], self.mine["prompt"]
         chat_change = ("change_chat", {"conversation_id": chat, "title": "New"})
         prompt_change = ("edit_prompt", {"prompt_id": prompt, "title": "New"})
@@ -340,7 +298,7 @@ class CareTests(ActionTestCase):
         )
 
         def asks(change):
-            return dare_actions.prepare(self.user, *change).asks_first
+            return dare_actions.prepare(self.user, *change).seen_by_others
 
         self.assertFalse(asks(chat_change) or asks(prompt_change))
         self.assertTrue(asks(public_change))
@@ -484,6 +442,33 @@ class RunTests(ActionTestCase):
         self.assertNotIn("Model", details(project=self.mine["project"]))
         LLM.objects.filter(pk=model.pk).update(is_active=False)
         self.assertEqual(details(), {})
+
+    def test_a_chat_searches_the_way_that_was_asked_for(self):
+        inputs = {"title": "A", "rag_mode": "agentic"}
+        prepared = dare_actions.prepare(self.user, "start_chat", inputs)
+        shown = {detail.label: detail.value for detail in prepared.details}
+        self.assertEqual(shown["How it searches"], "Autonomous")
+        page = dare_actions.run(self.user, "start_chat", inputs).page
+        chat = Conversation.active_objects.get(conversation_id=page.split("/")[-1])
+        self.assertEqual(chat.rag_mode, RagMode.AGENTIC)
+
+        # Taking its graph away would set the usual search; the user named another.
+        inputs = {
+            "conversation_id": chat.conversation_id,
+            "selected_graph_ids": [],
+            "rag_mode": "naive",
+        }
+        dare_actions.run(self.user, "change_chat", inputs)
+        chat.refresh_from_db()
+        self.assertEqual(chat.rag_mode, RagMode.NAIVE)
+
+    def test_a_question_alone_leaves_nothing_to_undo(self):
+        inputs = {"conversation_id": self.mine["chat"], "question": "Make slides"}
+        asked = dare_actions.prepare(self.user, "change_chat", inputs)
+        self.assertFalse(asked.can_undo)
+        self.assertEqual(asked.effect, "adds")
+        inputs["artifacts_enabled"] = True
+        self.assertTrue(dare_actions.prepare(self.user, "change_chat", inputs).can_undo)
 
     def test_inputs_are_checked_before_anything_is_offered(self):
         for inputs, problem in (

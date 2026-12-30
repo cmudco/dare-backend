@@ -7,10 +7,10 @@ from django.conf import settings
 from django.db import connections
 from rq import Worker
 
+from core.scheduler import InterruptedWorkScheduler
 from core.services.ingestion_reconciliation import reconcile_interrupted_ingestions
 from files.scheduler import IngestionReconciliationScheduler
 from users.scheduler import ExpiredTokenFlushScheduler
-from workflows.scheduler import InterruptedRunScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -55,12 +55,12 @@ class InspectableWorker(Worker):
             )
         try:
             logger.info(
-                "Interrupted workflow run schedule: %s",
-                InterruptedRunScheduler().start(),
+                "Interrupted work schedule: %s",
+                InterruptedWorkScheduler().start(),
             )
         except Exception:
             logger.exception(
-                "Scheduling the workflow run sweep failed; worker continues"
+                "Scheduling the interrupted work sweep failed; worker continues"
             )
         return super().work(*args, **kwargs)
 

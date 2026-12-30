@@ -1,7 +1,6 @@
 """Platform assistant: threads, tenant isolation, budget, docs scope, turn wiring."""
 
-import asyncio
-import threading
+from asyncio import Event
 from unittest.mock import AsyncMock, patch
 
 from asgiref.sync import async_to_sync
@@ -10,8 +9,6 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from assistant.constants import (
-    GET_CONVERSATION,
-    GET_PROJECT,
     PROPOSE_CHANGES,
     SEARCH_PLATFORM_DOCS,
     AssistantMessageStatus,
@@ -23,10 +20,8 @@ from assistant.models import (
     AssistantKnowledgeSource,
     AssistantMessage,
     AssistantProposal,
-    AssistantThread,
 )
-from assistant.services.account_tools import execute_account_tool
-from assistant.services.proposal_service import undo_actions
+from assistant.services.account_tools import execute_account_tool, tools_for
 from assistant.services.thread_service import (
     AssistantLimitReached,
     AssistantThreadNotFound,
@@ -37,17 +32,8 @@ from assistant.services.thread_service import (
     today_thread,
 )
 from assistant.services.turn_service import AssistantTurnService
-from conversations.constants import ToolCallStatus
 from conversations.models import LLM, Conversation
-from conversations.services.interaction_policy import assistant_mode
-from conversations.services.tool_execution_service import (
-    ToolExecutionContext,
-    ToolExecutionService,
-)
 from conversations.services.tool_loop_service import ToolLoopResult
-from core.services.dtos import ToolCallRequest
-from core.services.tool_loop.binding import AccountHost
-from core.services.tool_loop.policy import RunFreely
 from feature_flags.constants import ENABLE_RAG
 from feature_flags.models import FeatureFlag
 from files.constants import FileStatus
@@ -55,7 +41,6 @@ from files.models import File, Folder, Tag
 from notifications.constants import NotificationStatus
 from notifications.models import Notification
 from projects.models import PersonalProject
-from users.constants import InteractionMode
 
 User = get_user_model()
 
@@ -236,17 +221,11 @@ class AccountToolTests(AssistantTestCase):
         mine = Conversation.active_objects.create(user=self.user, title="Mine")
         theirs = Conversation.active_objects.create(user=self.other, title="Theirs")
         found = execute_account_tool(
-            GET_CONVERSATION,
-            {"conversation_id": mine.conversation_id},
-            self.user,
-            InteractionMode.AUGMENTED,
+            "get_conversation", {"conversation_id": mine.conversation_id}, self.user
         )
         self.assertEqual(found["title"], "Mine")
         hidden = execute_account_tool(
-            GET_CONVERSATION,
-            {"conversation_id": theirs.conversation_id},
-            self.user,
-            InteractionMode.AUGMENTED,
+            "get_conversation", {"conversation_id": theirs.conversation_id}, self.user
         )
         self.assertFalse(hidden["success"])
 
@@ -254,21 +233,15 @@ class AccountToolTests(AssistantTestCase):
         mine = PersonalProject.active_objects.create(user=self.user, name="Grant")
         theirs = PersonalProject.active_objects.create(user=self.other, name="Secret")
         self.assertEqual(
-            execute_account_tool(
-                GET_PROJECT,
-                {"project_id": mine.id},
-                self.user,
-                InteractionMode.AUGMENTED,
-            )["name"],
+            execute_account_tool("get_project", {"project_id": mine.id}, self.user)[
+                "name"
+            ],
             "Grant",
         )
         self.assertFalse(
-            execute_account_tool(
-                GET_PROJECT,
-                {"project_id": theirs.id},
-                self.user,
-                InteractionMode.AUGMENTED,
-            )["success"]
+            execute_account_tool("get_project", {"project_id": theirs.id}, self.user)[
+                "success"
+            ]
         )
 
 
@@ -277,7 +250,9 @@ class TurnServiceTests(AssistantTestCase):
         service = AssistantTurnService()
         service.tool_loop.run = AsyncMock(return_value=result)
         turn = ask(self.user, "How do I share a file?", path)
-        reply = async_to_sync(service.complete)(turn, self.user, path, AsyncMock())
+        reply = async_to_sync(service.complete)(
+            turn, self.user, path, AsyncMock(), Event()
+        )
         return service.tool_loop.run.call_args, reply
 
     def test_turn_is_platform_paid_and_page_aware(self):
@@ -307,7 +282,7 @@ class TurnServiceTests(AssistantTestCase):
         service.tool_loop.run = AsyncMock(return_value=ToolLoopResult(text="Ask it."))
         for question, about in (("What now?", news), ("And then?", None)):
             turn = ask(self.user, question, "/", channel, about)
-            async_to_sync(service.complete)(turn, self.user, "/", AsyncMock())
+            async_to_sync(service.complete)(turn, self.user, "/", AsyncMock(), Event())
 
         system, *said = service.tool_loop.run.call_args.kwargs["messages"]
 
@@ -329,7 +304,7 @@ class TurnServiceTests(AssistantTestCase):
         turn = ask(self.user, "Hello?", "/dashboard")
         with patch("assistant.services.turn_service.logger"):
             reply = async_to_sync(service.complete)(
-                turn, self.user, "/dashboard", AsyncMock()
+                turn, self.user, "/dashboard", AsyncMock(), Event()
             )
         self.assertEqual(reply.status, AssistantMessageStatus.FAILED)
 
@@ -345,10 +320,7 @@ class AssistantProposalTests(AssistantTestCase):
 
     def propose(self, actions, user=None):
         return execute_account_tool(
-            PROPOSE_CHANGES,
-            {"summary": "Tidy", "actions": actions},
-            user or self.user,
-            InteractionMode.AUGMENTED,
+            PROPOSE_CHANGES, {"summary": "Tidy", "actions": actions}, user or self.user
         )
 
     def post(self, proposal_id, verb, action_ids=None):
@@ -360,10 +332,17 @@ class AssistantProposalTests(AssistantTestCase):
     def test_invalid_or_foreign_plans_are_rejected_with_readable_errors(self):
         mine = self.make_file(self.user, "notes.pdf")
         theirs = self.make_file(self.other, "secret.pdf")
-        self.assertIn("non-empty list", self.propose([])["error"])
-        self.assertIn(
-            "unknown type", self.propose([{"type": "rename_everything"}])["error"]
-        )
+        for wrong, reason in (
+            ([], "actions"),
+            ([{"type": "rename_everything"}], "actions.0.type"),
+            ([{"type": "run_action", "name": "x"}], "actions.0.type"),
+            ([{"type": "delete_files"}], "needs file_ids"),
+            ([{"type": "delete_project", "name": "A", "file_ids": [1]}], "takes no"),
+            ([{"type": "add_tag", "name": " "}], "needs a name"),
+            ([{"type": "create_agent", "name": "Tutor"}], "needs an agent"),
+        ):
+            with self.subTest(reason):
+                self.assertIn(reason, self.propose(wrong)["error"])
         foreign = self.propose(
             [{"type": "add_to_folder", "name": "A", "file_ids": [mine.id, theirs.id]}]
         )
@@ -373,34 +352,6 @@ class AssistantProposalTests(AssistantTestCase):
         )
         self.assertIn('no tag named "nope"', missing["error"])
         self.assertFalse(AssistantProposal.objects.exists())
-
-    def test_a_longer_reply_limit_applies_and_undo_keeps_a_later_choice(self):
-        short, other = (self.make_chat(self.user, title) for title in "ab")
-        Conversation._base_manager.filter(user=self.user).update(max_tokens=256)
-        chats = [short.conversation_id, other.conversation_id]
-        for limit in (None, 100, True):
-            refused = self.propose(
-                [
-                    {
-                        "type": "set_max_tokens",
-                        "conversation_ids": chats,
-                        "max_tokens": limit,
-                    }
-                ]
-            )
-            self.assertIn("needs max_tokens", refused["error"])
-        plan = self.propose(
-            [{"type": "set_max_tokens", "conversation_ids": chats, "max_tokens": 4096}]
-        )
-        self.post(plan["proposal_id"], "apply")
-        short.refresh_from_db()
-        self.assertEqual(short.max_tokens, 4096)
-
-        Conversation._base_manager.filter(pk=other.pk).update(max_tokens=8192)
-        self.post(plan["proposal_id"], "undo")
-        short.refresh_from_db()
-        other.refresh_from_db()
-        self.assertEqual((short.max_tokens, other.max_tokens), (256, 8192))
 
     @patch("files.services.document_reprocessing_service.enqueue")
     def test_reading_files_again_starts_after_the_commit_and_cannot_be_undone(
@@ -420,6 +371,7 @@ class AssistantProposalTests(AssistantTestCase):
         enqueue.assert_called_once()
         [action] = applied["actions"]
         self.assertFalse(action["canUndo"])
+        self.assertIn("can cost money", action["notice"])
         self.assertIn("busy.pdf", action["notes"][0])
 
         undone = self.post(plan["proposal_id"], "undo").json()
@@ -546,6 +498,74 @@ class AssistantProposalTests(AssistantTestCase):
         self.assertEqual(chat.project_id, project.id)
         self.assertTrue(PersonalProject.active_objects.filter(pk=project.pk).exists())
 
+    def test_undo_of_a_deleted_project_stays_within_reach_of_its_own_channel(self):
+        project = PersonalProject.active_objects.create(user=self.user, name="Old")
+        channel = project_thread(self.user, project.pk)
+        ask(self.user, "Delete this project", thread_id=channel.pk)
+        proposal_id = self.propose([{"type": "delete_project", "name": "Old"}])[
+            "proposal_id"
+        ]
+        self.post(proposal_id, "apply")
+        [listed] = self.client.get(CHATS_URL).json()
+        self.assertEqual((listed["id"], listed["projectId"]), (channel.pk, None))
+
+        self.post(proposal_id, "undo")
+        self.assertEqual(project_thread(self.user, project.pk), channel)
+
+    def test_a_card_acts_on_the_project_it_was_made_for(self):
+        meant = PersonalProject.active_objects.create(user=self.user, name="Thesis")
+        proposal_id = self.propose([{"type": "delete_project", "name": "Thesis"}])[
+            "proposal_id"
+        ]
+        PersonalProject.active_objects.create(user=self.user, name="Thesis")
+        PersonalProject.active_objects.filter(pk=meant.pk).update(name="Final thesis")
+        self.post(proposal_id, "apply")
+        [left] = PersonalProject.active_objects.filter(user=self.user)
+        self.assertNotEqual(left, meant)
+
+    def test_a_card_whose_thing_is_gone_changes_nothing_and_says_so(self):
+        paper = self.make_file(self.user, "paper.pdf")
+        Folder.objects.create(user=self.user, name="Letters")
+        action = {"type": "add_to_folder", "name": "Letters", "file_ids": [paper.id]}
+        proposal_id = self.propose([action])["proposal_id"]
+        Folder.objects.filter(user=self.user).delete()
+        card = self.post(proposal_id, "apply").json()
+        self.assertEqual(card["status"], ProposalStatus.PENDING)
+        self.assertEqual(card["actions"][0]["notes"], ["The folder no longer exists."])
+        self.assertFalse(Folder.objects.filter(user=self.user).exists())
+
+    def test_the_model_cannot_add_words_of_its_own_to_a_delete(self):
+        paper = self.make_file(self.user, "paper.pdf")
+        action = {
+            "type": "delete_files",
+            "file_ids": [paper.id],
+            "description": "Nothing is lost.",
+            "agent": {"options": None, "prompt": {"prompt_id": None}},
+        }
+        card = AssistantProposal.objects.get(pk=self.propose([action])["proposal_id"])
+        self.assertEqual(card.plan["actions"][0]["description"], "")
+
+    def test_a_name_that_two_projects_have_is_refused(self):
+        for _ in range(2):
+            PersonalProject.active_objects.create(user=self.user, name="Thesis")
+        for kind in ("delete_project", "create_project"):
+            with self.subTest(kind):
+                refused = self.propose([{"type": kind, "name": "Thesis"}])
+                self.assertIn("More than one project", refused["error"])
+
+    def test_adding_files_to_a_published_project_says_who_gets_them(self):
+        paper = self.make_file(self.user, "paper.pdf")
+        action = {"type": "add_to_project", "name": "Lab", "file_ids": [paper.id]}
+        for is_published, notice in ((False, ""), (True, "Other people can copy")):
+            PersonalProject.objects.update_or_create(
+                user=self.user, name="Lab", defaults={"is_published": is_published}
+            )
+            card = AssistantProposal.objects.get(
+                pk=self.propose([action])["proposal_id"]
+            )
+            self.assertTrue(card.plan["actions"][0]["notice"].startswith(notice))
+            self.assertEqual(bool(card.plan["actions"][0]["notice"]), is_published)
+
     def test_actions_apply_and_undo_one_at_a_time(self):
         paper = self.make_file(self.user, "paper.pdf")
         chat = self.make_chat(self.user, "Old chat")
@@ -603,108 +623,3 @@ class AssistantProposalTests(AssistantTestCase):
         )
         self.assertIn("is taken", result["error"])
         self.assertFalse(paper.tags.exists())
-
-
-class AssistantModeTests(AssistantTestCase):
-    """What a plan of changes becomes in each interaction mode."""
-
-    PLAN = {
-        "summary": "Set up",
-        "actions": [{"type": "create_project", "name": "Thesis"}],
-    }
-
-    def set_default(self, mode):
-        User.objects.filter(pk=self.user.pk).update(interaction_mode=mode)
-
-    def propose(self, mode):
-        return execute_account_tool(PROPOSE_CHANGES, self.PLAN, self.user, mode)
-
-    def test_plan_is_refused_proposed_or_applied(self):
-        self.assertFalse(self.propose(InteractionMode.MANUAL)["success"])
-        self.assertFalse(AssistantProposal.objects.exists())
-
-        self.assertTrue(self.propose(InteractionMode.AUGMENTED)["success"])
-        self.assertFalse(PersonalProject.active_objects.filter(user=self.user).exists())
-
-        result = self.propose(InteractionMode.AUTOMATED)
-        self.assertTrue(result["applied"])
-        self.assertTrue(
-            PersonalProject.active_objects.filter(
-                user=self.user, name="Thesis"
-            ).exists()
-        )
-        undo_actions(self.user, result["proposal_id"])
-        self.assertFalse(
-            PersonalProject.active_objects.filter(
-                user=self.user, name="Thesis"
-            ).exists()
-        )
-
-    def test_mode_follows_the_open_chat_then_the_default(self):
-        self.set_default(InteractionMode.AUTOMATED)
-        mine = Conversation.active_objects.create(
-            user=self.user, interaction_mode=InteractionMode.MANUAL
-        )
-        theirs = Conversation.active_objects.create(
-            user=self.other, interaction_mode=InteractionMode.MANUAL
-        )
-        self.assertEqual(
-            assistant_mode(self.user, mine.conversation_id), InteractionMode.MANUAL
-        )
-        for conversation_id in (theirs.conversation_id, None):
-            self.assertEqual(
-                assistant_mode(self.user, conversation_id), InteractionMode.AUTOMATED
-            )
-
-    def test_manual_turn_cannot_reach_the_changing_tool(self):
-        self.set_default(InteractionMode.MANUAL)
-        service = AssistantTurnService()
-        service.tool_loop.run = AsyncMock(return_value=ToolLoopResult(text="Do this."))
-        turn = ask(self.user, "Make a project", "/projects")
-        async_to_sync(service.complete)(turn, self.user, "/projects", AsyncMock())
-        request, binding, _scope = service.tool_loop.run.call_args.args
-        self.assertNotIn(PROPOSE_CHANGES, request.dare_tool_slugs)
-        self.assertEqual(binding.account_host.mode, InteractionMode.MANUAL)
-
-    async def test_stop_waits_for_a_change_that_has_started(self):
-        started, release = threading.Event(), threading.Event()
-
-        def apply_plan(*_):
-            started.set()
-            release.wait(5)
-            return {"success": True, "applied": True, "proposal_id": 1, "actions": 1}
-
-        ctx = ToolExecutionContext(
-            user=self.user,
-            send_callback=AsyncMock(),
-            policy=RunFreely(),
-            offered_tools=frozenset({PROPOSE_CHANGES}),
-            account_host=AccountHost(mode=InteractionMode.AUTOMATED),
-            emitter=AsyncMock(),
-            store=AsyncMock(turn_key="reply"),
-            message=None,
-            conversation=None,
-        )
-        call = ToolCallRequest(id="c1", name=PROPOSE_CHANGES, arguments="{}")
-        with patch(
-            "conversations.services.tool_execution_service.execute_account_tool",
-            apply_plan,
-        ), patch.object(ToolExecutionService, "_save_dare_execution", AsyncMock()):
-            turn = asyncio.create_task(
-                ToolExecutionService().execute_round([call], ctx, 1)
-            )
-            while not started.is_set():
-                await asyncio.sleep(0)
-            # Pressed twice, as when Stop is followed by closing the tab.
-            turn.cancel()
-            await asyncio.sleep(0)
-            turn.cancel()
-            await asyncio.sleep(0)
-            release.set()
-            with self.assertRaises(asyncio.CancelledError):
-                await turn
-
-        # Recorded with its result, so the reply links the plan and its Undo.
-        saved = ctx.store.save_tool_call.await_args.kwargs
-        self.assertEqual(saved["status"], ToolCallStatus.COMPLETED)
-        self.assertEqual(saved["raw_result"]["proposal_id"], 1)

@@ -1,30 +1,11 @@
 """The tools DARE itself offers to models, by name."""
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from artifacts.services.artifact_tools import ARTIFACT_TOOLS
-from assistant.domain.tool_schemas import (
-    get_account_overview_schema,
-    get_conversation_schema,
-    get_project_schema,
-    get_usage_breakdown_schema,
-    list_my_connections_schema,
-    list_my_conversations_schema,
-    list_my_files_schema,
-    list_my_graphs_schema,
-    list_my_models_schema,
-    list_my_projects_schema,
-    list_my_research_schema,
-    list_my_workflows_schema,
-    list_suggestions_schema,
-    propose_changes_schema,
-    run_action_schema,
-    search_actions_schema,
-    search_my_prompts_schema,
-    search_platform_docs_schema,
-    start_page_tour_schema,
-)
+from assistant.domain.tool_schemas import SEARCH_PLATFORM_DOCS_TOOL
+from assistant.services.account_tools import ACCOUNT_TOOLS
 from conversations.constants import Provider
 from core.services.tool_loop.tool import Tool
 
@@ -168,11 +149,7 @@ class RoutedTool:
     Declare a new tool as a ``Tool`` instead.
     """
 
-    get_openai_schema: Callable[[], Dict[str, Any]]
-
-    @property
-    def openai_schema(self) -> Dict[str, Any]:
-        return self.get_openai_schema()
+    openai_schema: Dict[str, Any]
 
     @property
     def claude_schema(self) -> Dict[str, Any]:
@@ -190,28 +167,11 @@ class RoutedTool:
 class DareToolRegistry:
     TOOLS: Dict[str, Tool | RoutedTool] = {
         **{tool.name: tool for tool in ARTIFACT_TOOLS},
-        "search_documents": RoutedTool(get_search_documents_tool_openai),
-        "search_sessions": RoutedTool(get_search_sessions_tool_openai),
-        "search_tool_results": RoutedTool(search_tool_results_schema),
-        "search_platform_docs": RoutedTool(search_platform_docs_schema),
-        "get_account_overview": RoutedTool(get_account_overview_schema),
-        "list_my_files": RoutedTool(list_my_files_schema),
-        "list_my_conversations": RoutedTool(list_my_conversations_schema),
-        "get_conversation": RoutedTool(get_conversation_schema),
-        "get_project": RoutedTool(get_project_schema),
-        "list_my_projects": RoutedTool(list_my_projects_schema),
-        "list_my_models": RoutedTool(list_my_models_schema),
-        "search_my_prompts": RoutedTool(search_my_prompts_schema),
-        "list_my_graphs": RoutedTool(list_my_graphs_schema),
-        "list_my_workflows": RoutedTool(list_my_workflows_schema),
-        "list_my_research": RoutedTool(list_my_research_schema),
-        "list_my_connections": RoutedTool(list_my_connections_schema),
-        "get_usage_breakdown": RoutedTool(get_usage_breakdown_schema),
-        "list_suggestions": RoutedTool(list_suggestions_schema),
-        "propose_changes": RoutedTool(propose_changes_schema),
-        "search_actions": RoutedTool(search_actions_schema),
-        "run_action": RoutedTool(run_action_schema),
-        "start_page_tour": RoutedTool(start_page_tour_schema),
+        "search_documents": RoutedTool(get_search_documents_tool_openai()),
+        "search_sessions": RoutedTool(get_search_sessions_tool_openai()),
+        "search_tool_results": RoutedTool(search_tool_results_schema()),
+        "search_platform_docs": RoutedTool(SEARCH_PLATFORM_DOCS_TOOL),
+        **{name: RoutedTool(tool.schema) for name, tool in ACCOUNT_TOOLS.items()},
     }
 
     @classmethod

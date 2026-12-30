@@ -4,6 +4,11 @@ from mcp.domain.ask_dare import NOT_OFFERED, Effect, Note, told
 
 _SHOWN = ("id", "name")
 
+PROJECT_COPIES = (
+    "A copy brings the project's files, instructions and workflows. Your chats and "
+    "memories stay yours."
+)
+
 PROJECTS = {
     "partial_update": (
         Note(
@@ -15,7 +20,10 @@ PROJECTS = {
                 "name": told("New name.", "New name"),
                 "description": told("New description.", "About"),
                 "web_search_enabled": told("New chats search the web.", "Web search"),
-                "artifacts_enabled": told("New chats make artifacts.", "Visuals and files"),
+                "artifacts_enabled": told(
+                    "New chats draw and make visuals, pages, slides and documents.",
+                    "Visuals and files",
+                ),
                 "memory_enabled": told("New chats use memories.", "Memory"),
                 "memory_scope": told(
                     "Which memories its chats may use: all, or only this project's.",
@@ -49,6 +57,7 @@ PROJECTS = {
             words="public share unpublish private",
             effect=Effect.SHARES,
             title="Change who can copy “{project_id}”",
+            notice=PROJECT_COPIES,
             inputs={
                 "is_published": told(
                     "True to publish, false to make it private.",

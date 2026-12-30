@@ -29,6 +29,16 @@ def _has_title(chat: Conversation) -> bool:
     return bool(chat.title) and chat.title != DEFAULT_CONVERSATION_TITLE
 
 
+def _name(conversation_pk: int) -> str:
+    return f"chat:{conversation_pk}"
+
+
+def chat_moves_on(user_id: int, *conversation_pks: int) -> None:
+    """The user goes on in them or deleted them, so what they last asked or said is
+    over."""
+    settle(user_id, *map(_name, conversation_pks))
+
+
 def _place(chat: Conversation) -> dict:
     return {
         "path": f"/conversation/{chat.conversation_id}",
@@ -47,14 +57,37 @@ def announce_failed_reply(conversation_pk: int) -> None:
             if _has_title(chat)
             else _("Your reply didn't finish")
         ),
+        key=occurrence(_name(chat.pk)),
+        **_place(chat),
+    )
+
+
+def _announce_next_step(chat: Conversation, step: str) -> None:
+    notify(
+        chat.user_id,
+        title=(
+            _("“{title}” waits for your next step").format(title=chat.title)
+            if _has_title(chat)
+            else _("Your chat waits for your next step")
+        ),
+        message=step,
+        category=NotificationCategory.INFO,
+        action_label=_("Review it"),
+        key=occurrence(_name(chat.pk)),
         **_place(chat),
     )
 
 
 def announce_finished_reply(message: Message) -> None:
-    """Only to a user who is not looking at the chat."""
+    """Good news only to a user who is not looking at the chat; a reply that waits
+    for a next step is told in any case, because they may leave without taking it."""
     chat = _own_chat(message.conversation_id)
-    if chat is None or is_watched(chat.conversation_id):
+    if chat is None:
+        return
+    # Ask DARE is away during an assessment, and its chats close with it.
+    if message.next_action and chat.assessment_id is None:
+        return _announce_next_step(chat, message.next_action["step"])
+    if is_watched(chat.conversation_id):
         return
     made = standing_versions().filter(message=message).order_by("id").first()
     if made is not None:
@@ -105,9 +138,7 @@ def _tools(calls: List[ProposedCall]) -> str:
 def announce_approval_needed(
     chat: Conversation, message_id: int, calls: List[ProposedCall]
 ) -> None:
-    """Only to a user who is not looking at the chat, where the card is."""
-    if is_watched(chat.conversation_id):
-        return
+    """Also while the chat is open: the user may leave it without an answer."""
     notify(
         chat.user_id,
         title=_("OK to use {tools}?").format(tools=_tools(calls)),

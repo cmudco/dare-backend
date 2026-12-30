@@ -8,10 +8,8 @@ from django.test import TransactionTestCase, override_settings
 from conversations.constants import SenderType, ToolCallStatus
 from conversations.models import Conversation, Message, MessageToolCall
 from conversations.services import generation_registry
-from conversations.services.message_coordinator import (
-    INTERRUPTED_REPLY,
-    MessageCoordinator,
-)
+from conversations.services.interrupted_replies import INTERRUPTED_REPLY
+from conversations.services.message_coordinator import MessageCoordinator
 from users.models import User
 
 

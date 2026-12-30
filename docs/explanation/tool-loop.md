@@ -100,7 +100,7 @@ The loop asks its host's **policy** (`core/services/tool_loop/policy.py`) five t
 - **Switching** takes effect at the next call, because the mode is read before each one, also within a round. A card already on screen still needs its answer.
 - **Panel and council** run only tools known to change nothing, in every mode: the server declares the tool `readOnlyHint: true`, or an admin marked the server **Read only**. Each model runs its own tools, so a change would happen once per model. Other calls are refused with a pointer to use a single model.
 - **No card, no asking.** Workflows, Socratic Bots and public chats use `RunFreely`.
-- **Ask DARE** follows the open chat's mode, else the default: Manual only explains, Augmented proposes changes to apply, Automated applies them and leaves an Undo.
+- **Ask DARE** has no modes: whatever it prepares waits on a card ([Ask DARE](ask-dare.md)).
 
 Automated adds no tool, data or spending permission; it only removes the question.
 

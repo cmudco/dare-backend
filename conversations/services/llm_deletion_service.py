@@ -10,6 +10,7 @@ from django.utils import formats
 from django.utils.translation import gettext as _
 
 from agents.models import Agent, AgentNodeData
+from agents.services.agent_service import model_missing as agent_model_missing
 from conversations.models import LLM
 from core.services.sb_client import (
     SocraticBooksClient,
@@ -22,7 +23,7 @@ from notifications.constants import (
     NotificationDeliveryType,
 )
 from notifications.models import Notification
-from notifications.services import push
+from notifications.services import occurrence, push, settle
 from users.constants import AuthSourceChoice
 from users.models import User
 from workflows.models import (
@@ -31,6 +32,7 @@ from workflows.models import (
     Workflow,
     WorkflowNode,
 )
+from workflows.services.run_news import model_missing
 
 
 class LLMDeletionError(RuntimeError):
@@ -167,6 +169,8 @@ class LLMDeletionService:
         workflows = cls._get_affected_workflows(model.pk)
         agents = tuple(
             Agent.active_objects.filter(llm_id=model.pk)
+            # Only the latest version of an agent can be edited.
+            .exclude(pk__in=Agent.active_objects.exclude(parent=None).values("parent"))
             .select_related("user")
             .order_by("user_id", "name", "pk")
         )
@@ -187,7 +191,7 @@ class LLMDeletionService:
         snapshot = cls.preview(model)
         notified = cls._create_advance_warning_notifications(
             snapshot=snapshot,
-            model_name=model.name,
+            model=model,
             options=options,
         )
         return LLMNotificationResult(
@@ -215,6 +219,7 @@ class LLMDeletionService:
                 # Complete every local write before the external mutation. This
                 # guarantees an FK or notification failure cannot alter Socratic Bots.
                 locked_model.delete()
+                cls._end_warnings(snapshot, model_id)
 
                 notified = (0, 0, 0)
                 if options.send_notifications:
@@ -283,6 +288,14 @@ class LLMDeletionService:
             raise LLMDeletionIntegrationError(str(exc)) from exc
 
     @staticmethod
+    def _end_warnings(snapshot: LLMDeletionSnapshot, model_id: int) -> None:
+        """What was announced has happened, which is news of its own."""
+        for workflow in snapshot.workflows:
+            settle(workflow.user_id, model_missing(workflow.pk, model_id))
+        for agent in snapshot.agents:
+            settle(agent.user_id, agent_model_missing(agent))
+
+    @staticmethod
     def _send(notifications: list[Notification]) -> None:
         for notification in Notification.objects.bulk_create(notifications):
             # Socratic Bots has no live connection to its users.
@@ -319,6 +332,7 @@ class LLMDeletionService:
                     action_type=NotificationAction.NAVIGATE,
                     action_url=f"/workflows/{workflow.pk}/edit",
                     action_label=_("Choose a model"),
+                    key=occurrence(model_missing(workflow.pk, None)),
                     source=AuthSourceChoice.DARE,
                 )
             )
@@ -341,6 +355,7 @@ class LLMDeletionService:
                     action_type=NotificationAction.NAVIGATE,
                     action_url="/templates/agents",
                     action_label=_("Choose a model"),
+                    key=occurrence(agent_model_missing(agent)),
                     source=AuthSourceChoice.DARE,
                 )
             )
@@ -391,7 +406,7 @@ class LLMDeletionService:
     def _create_advance_warning_notifications(
         cls,
         snapshot: LLMDeletionSnapshot,
-        model_name: str,
+        model: LLM,
         options: LLMAdvanceWarningOptions,
     ) -> tuple[int, int, int]:
         if options.planned_deletion_date:
@@ -421,7 +436,7 @@ class LLMDeletionService:
                             "Please select a replacement%(deadline)s."
                         )
                         % {
-                            "model": model_name,
+                            "model": model.name,
                             "workflow": workflow_title,
                             "schedule": schedule,
                             "deadline": deadline,
@@ -433,6 +448,7 @@ class LLMDeletionService:
                     action_type=NotificationAction.NAVIGATE,
                     action_url=f"/workflows/{workflow.pk}/edit",
                     action_label=_("Choose a model"),
+                    key=occurrence(model_missing(workflow.pk, model.pk)),
                     source=AuthSourceChoice.DARE,
                 )
             )
@@ -449,7 +465,7 @@ class LLMDeletionService:
                             "replacement%(deadline)s."
                         )
                         % {
-                            "model": model_name,
+                            "model": model.name,
                             "agent": agent.name,
                             "schedule": schedule,
                             "deadline": deadline,
@@ -461,6 +477,7 @@ class LLMDeletionService:
                     action_type=NotificationAction.NAVIGATE,
                     action_url="/templates/agents",
                     action_label=_("Choose a model"),
+                    key=occurrence(agent_model_missing(agent)),
                     source=AuthSourceChoice.DARE,
                 )
             )
@@ -487,7 +504,7 @@ class LLMDeletionService:
                             "replacement%(deadline)s."
                         )
                         % {
-                            "model": model_name,
+                            "model": model.name,
                             "bot": bot.bot_title,
                             "schedule": schedule,
                             "deadline": deadline,

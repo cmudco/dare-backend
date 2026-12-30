@@ -4,6 +4,7 @@ from typing import Tuple
 
 from mcp.domain.ask_dare import Effect, Input, Kind, Note, choice, one, text
 from mcp.domain.resources import SHARED_AS
+from projects.api.ask_dare import PROJECT_COPIES
 
 _MESSAGE = text("Note to send along.", "Message", max_length=500)
 _EMAILS = Input(
@@ -18,6 +19,10 @@ _EMAILS = Input(
     "With",
     required=True,
 )
+_ALSO_PASSED_ON = {
+    Kind.CHAT: "They can ask about its files too.",
+    Kind.PROJECT: PROJECT_COPIES,
+}
 _TYPE = {"type": choice("Only this type.", "", tuple(SHARED_AS.values()))}
 
 
@@ -30,6 +35,7 @@ def _with_people(kind: Kind) -> Note:
         effect=Effect.SHARES,
         title=f"Share the {kind.value} “{{object_id}}”",
         button="Share",
+        notice=_ALSO_PASSED_ON.get(kind, ""),
         inputs={"object_id": one(kind), "emails": _EMAILS, "message": _MESSAGE},
         sends={"content_type": SHARED_AS[kind]},
         shows=(),
@@ -44,6 +50,7 @@ def _with_group(kind: Kind) -> Note:
         effect=Effect.SHARES,
         title=f"Share the {kind.value} “{{object_id}}” with your whole group",
         button="Share",
+        notice=_ALSO_PASSED_ON.get(kind, ""),
         inputs={"object_id": one(kind), "message": _MESSAGE},
         sends={"content_type": SHARED_AS[kind]},
         shows=(),

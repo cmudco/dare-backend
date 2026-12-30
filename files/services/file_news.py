@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Sequence
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
 
@@ -16,6 +17,11 @@ from users.models import User
 
 FILES_PATH = "/files"
 SCANS = "scans"
+PROBLEMS = "files-failed"
+_WENT_WRONG = Q(status__in=(FileStatus.FAILED, FileStatus.NEEDS_OCR)) | Q(
+    error_message__gt=""
+)
+_WAITS_FOR_APPROVAL = Q(ocr_request__status=DocumentOcrStatus.AWAITING_APPROVAL)
 
 
 def announce_file_results(user_id: int) -> None:
@@ -32,6 +38,7 @@ def announce_file_results(user_id: int) -> None:
         File.active_objects.filter(pk__in=[file.pk for file in files]).update(
             owner_awaits_result=False
         )
+        files_move_on(user_id)
         requests = {
             request.file_id: request
             for request in DocumentOcrRequest.objects.filter(
@@ -83,23 +90,21 @@ def _ask_about_scans(
     )
 
 
-def scan_answered(user_id: int) -> None:
-    waiting = DocumentOcrRequest.objects.filter(
-        file__user=user_id,
-        file__is_deleted=False,
-        status=DocumentOcrStatus.AWAITING_APPROVAL,
-    )
-    if not waiting.exists():
+def files_move_on(user_id: int) -> None:
+    """Files were read, approved or deleted: once none of a kind is left, DARE stops
+    asking about it."""
+    files = File.active_objects.filter(user_id=user_id)
+    if not files.filter(_WAITS_FOR_APPROVAL).exists():
         settle(user_id, SCANS)
+    if not files.filter(_WENT_WRONG).exclude(_WAITS_FOR_APPROVAL).exists():
+        settle(user_id, PROBLEMS)
 
 
 def _announce_read(user_id: int, files: Sequence[File]) -> None:
     project_id = _project_of(user_id, files)
-    problems = [
-        file
-        for file in files
-        if file.status != FileStatus.PROCESSED or file.error_message
-    ]
+    problems = File.active_objects.filter(
+        _WENT_WRONG, pk__in=[file.pk for file in files]
+    ).only("name")
     if problems:
         title = (
             _("“{name}” isn't ready").format(name=problems[0].name)
@@ -108,7 +113,13 @@ def _announce_read(user_id: int, files: Sequence[File]) -> None:
                 problems=len(problems), total=len(files)
             )
         )
-        notify_problem(user_id, title, path=FILES_PATH, project_id=project_id)
+        notify_problem(
+            user_id,
+            title,
+            path=FILES_PATH,
+            key=occurrence(PROBLEMS),
+            project_id=project_id,
+        )
         return
     notify(
         user_id,

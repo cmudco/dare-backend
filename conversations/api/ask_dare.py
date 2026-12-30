@@ -1,5 +1,6 @@
 """What Ask DARE is told about chats and panel briefs beyond their API."""
 
+from conversations.constants import RAG_MODE_NAMES, RagMode
 from mcp.domain.ask_dare import (
     NOT_OFFERED,
     Effect,
@@ -31,6 +32,15 @@ _SOURCES = {
     "selected_graph_ids": many(
         Kind.GRAPH, "Knowledge graphs the chat searches.", "Uses graph", limit=5
     ),
+    "rag_mode": choice(
+        "How it searches the files in selected_embedding_ids. naive is Fast: one "
+        "lookup. advanced is Thorough: looks wider, keeps the best; the usual one. "
+        "agentic is Autonomous: the model searches again until it has enough. A "
+        "knowledge graph brings a search of its own, so leave this out with one.",
+        "How it searches",
+        (RagMode.NAIVE, RagMode.ADVANCED, RagMode.AGENTIC),
+        names=RAG_MODE_NAMES,
+    ),
 }
 # A chat searches by graph exactly while it has one, as the source picker does.
 _GRAPH_SEARCH = {
@@ -39,9 +49,22 @@ _GRAPH_SEARCH = {
 _TOOLS = {
     "web_search_enabled": told("Let the model search the web.", "Web search"),
     "web_fetch_enabled": told("Let the model open web pages.", "Read web pages"),
-    "artifacts_enabled": told("Let the model make artifacts.", "Visuals and files"),
+    "artifacts_enabled": told(
+        "Lets the model draw and make things: diagrams, charts, timelines, pages, "
+        "slides, documents. Off, it can only write text.",
+        "Visuals and files",
+    ),
     "code_sandbox_enabled": told("Let the model run code.", "Run code"),
     "image_generation_enabled": told("Let the model make images.", "Images"),
+}
+_QUESTION = {
+    "question": text(
+        "What the user wants to ask or have made, in their own words. It waits in the "
+        "chat's message box for them to review and send.",
+        "Your question",
+        max_length=4000,
+        for_page=True,
+    )
 }
 _PROMPT = {
     "prompt_id": told("Prompt the chat follows, from search_my_prompts.", "Prompt")
@@ -59,12 +82,7 @@ CHATS = {
         button="Start chat",
         inputs={
             "title": told("Short title for the chat.", required=True),
-            "question": text(
-                "The user's question in their own words, for them to review and send.",
-                "Your question",
-                max_length=4000,
-                for_page=True,
-            ),
+            **_QUESTION,
             **_SOURCES,
             **_PROMPT,
             "selected_model": Input(
@@ -84,12 +102,16 @@ CHATS = {
         goes_there=True,
     ),
     "partial_update": Note(
-        does="Change one chat's title, prompt, sources, tools or model settings. Send "
-        "only what should change; a list of sources replaces the one it has.",
-        words="rename title conversation settings temperature web search tools turn on",
-        title="Change the chat “{conversation_id}”",
+        does="Set up a chat the user already has: its title, prompt, sources, tools or "
+        "model settings, and a question for its message box. Use it for the open chat, "
+        "also to have something drawn or made from what it says. Send only what should "
+        "change; a list of sources replaces the one it has.",
+        words="change rename title conversation settings temperature web search tools "
+        "turn on ask question this chat draw make slides",
+        title="Set up the chat “{conversation_id}”",
         inputs={
-            "title": told("New title.", "New title"),
+            **_QUESTION,
+            "title": told("New title, only when they ask to rename it.", "New title"),
             **_PROMPT,
             **_SOURCES,
             **_TOOLS,
@@ -145,8 +167,10 @@ CHATS = {
     ),
     "publish_conversation": Note(
         name="publish_chat",
-        does="Publish a chat, so that anyone with its link can read it, or take it "
-        "back to private.",
+        does="Publish a chat, so that everyone on DARE can find, read and copy it, or "
+        "take it back to private.",
+        notice="Everyone on DARE can find, read and copy a public chat, and ask about "
+        "its files.",
         words="public link share unpublish private conversation",
         effect=Effect.SHARES,
         title="Change who can read “{conversation_id}”",
@@ -168,9 +192,10 @@ CHATS = {
     ),
     "list_artifacts": Note(
         name="list_chat_artifacts",
-        does="The documents, charts and apps made in one chat.",
+        does="The visuals, pages, slides and documents made in one chat. Rows with "
+        "the same title are versions of one thing.",
         words="conversation artifact files created output",
-        shows=("id", "title", "kind", "created_at"),
+        shows=("id", "title", "kind", "version", "created_at"),
     ),
     # list_my_conversations and get_conversation answer the first two.
     "list": NOT_OFFERED,

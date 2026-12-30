@@ -1,4 +1,4 @@
-"""Ask DARE setting up agents: suggesting a model and web search, never a prompt."""
+"""Ask DARE setting up agents: the models it offers, web search and a saved prompt."""
 
 from decimal import Decimal
 from unittest.mock import patch
@@ -8,12 +8,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from agents.models import Agent
-from assistant.constants import (
-    LIST_MY_MODELS,
-    PROPOSE_CHANGES,
-    SEARCH_MY_PROMPTS,
-    ProposalStatus,
-)
+from assistant.constants import PROPOSE_CHANGES, ProposalStatus
 from assistant.models import AssistantProposal
 from assistant.services.account_tools import execute_account_tool
 from billing.constants import LiteLLMKeySourceChoice, UserWalletPreferenceTypeChoice
@@ -22,7 +17,6 @@ from conversations.models import LLM
 from conversations.services.llm_filter_service import WalletMeta, _litellm_entry
 from core.services.reference_pricing import ReferenceRates
 from prompts.models import Prompt
-from users.constants import InteractionMode
 
 # Gateway models with registry output prices (USD per million tokens).
 GATEWAY_PRICES = {
@@ -88,7 +82,6 @@ class AgentBuilderTestCase(TestCase):
                 "actions": [{"type": "create_agent", "name": name, "agent": agent}],
             },
             self.user,
-            InteractionMode.AUGMENTED,
         )
 
     def post(self, proposal_id, verb, body=None):
@@ -101,9 +94,7 @@ class AgentBuilderTestCase(TestCase):
 
 class ListModelsTests(AgentBuilderTestCase):
     def test_chat_models_with_quality_balanced_and_budget_picks_first(self):
-        models = execute_account_tool(
-            LIST_MY_MODELS, {}, self.user, InteractionMode.AUGMENTED
-        )["models"]
+        models = execute_account_tool("list_my_models", {}, self.user)["models"]
 
         self.assertEqual(
             [(m["name"], m["recommended_as"]) for m in models[:3]],
@@ -119,12 +110,11 @@ class ListModelsTests(AgentBuilderTestCase):
         self.assertNotIn("gpt-4o-transcribe", names)
         self.assertEqual(models[0]["output_usd_per_million_tokens"], "10")
         self.assertTrue(models[0]["accepts_images"] and models[0]["web_search"])
+        self.assertEqual(models[0]["tools"], ["artifacts_enabled"])
 
     @override_settings(ASSISTANT_AGENT_MAX_OUTPUT_RATE=Decimal("5"))
     def test_a_lower_ceiling_drops_the_quality_pick(self):
-        models = execute_account_tool(
-            LIST_MY_MODELS, {}, self.user, InteractionMode.AUGMENTED
-        )["models"]
+        models = execute_account_tool("list_my_models", {}, self.user)["models"]
 
         roles = [m["recommended_as"] for m in models if m["recommended_as"]]
         self.assertEqual(roles, ["balanced", "budget"])
@@ -144,6 +134,7 @@ class CreateAgentTests(AgentBuilderTestCase):
                 ],
                 "enable_web_search": True,
                 "web_search_why": "Looks up the official Grasshopper docs.",
+                "tools": ["artifacts_enabled", "artifacts_enabled"],
                 "description": "GHPython help for A2.",
             }
         )["proposal_id"]
@@ -181,7 +172,9 @@ class CreateAgentTests(AgentBuilderTestCase):
         agent = Agent.active_objects.get(user=self.user)
         self.assertEqual(agent.litellm_model_name, "gpt-6-luna")
         self.assertIsNone(agent.prompt_id)
-        self.assertTrue(agent.enable_web_search)
+        self.assertTrue(agent.enable_web_search and agent.artifacts_enabled)
+        self.assertFalse(agent.code_sandbox_enabled)
+        self.assertEqual(applied["actions"][0]["agent"]["tools"], ["artifacts_enabled"])
 
         undone = self.post(proposal_id, "undo").json()
         self.assertFalse(Agent.active_objects.exists())
@@ -220,8 +213,13 @@ class CreateAgentTests(AgentBuilderTestCase):
                 ],
                 "enable_web_search": True,
             },
-            "needs agent.options": {"options": [], "enable_web_search": False},
-            "one-sentence `why`": {
+            "cannot use code_sandbox_enabled": {
+                "options": [{"model_ref": self.ref("gpt-6-luna"), "why": "x"}],
+                "enable_web_search": False,
+                "tools": ["code_sandbox_enabled"],
+            },
+            "agent.options": {"options": [], "enable_web_search": False},
+            "options.0.why": {
                 "options": [{"model_ref": self.ref("gpt-6-luna"), "why": ""}],
                 "enable_web_search": False,
             },
@@ -229,7 +227,7 @@ class CreateAgentTests(AgentBuilderTestCase):
         for expected, agent in cases.items():
             with self.subTest(expected):
                 self.assertIn(expected, self.propose_agent(agent)["error"])
-        self.assertIn("needs an `agent`", self.propose_agent(None)["error"])
+        self.assertIn("needs an agent", self.propose_agent(None)["error"])
         self.assertFalse(AssistantProposal.objects.exists())
 
 
@@ -250,9 +248,7 @@ class PromptSuggestionTests(AgentBuilderTestCase):
         )
 
     def search(self, query):
-        return execute_account_tool(
-            SEARCH_MY_PROMPTS, {"query": query}, self.user, InteractionMode.AUGMENTED
-        )
+        return execute_account_tool("search_my_prompts", {"query": query}, self.user)
 
     def test_title_matches_rank_first_and_other_users_prompts_never_appear(self):
         prompts = self.search("A2 Parametric Span Grasshopper")["prompts"]
@@ -337,9 +333,7 @@ class DareWalletTests(TestCase):
             output_token_rate_per_million=Decimal("60"),
         )
 
-        models = execute_account_tool(
-            LIST_MY_MODELS, {}, user, InteractionMode.AUGMENTED
-        )["models"]
+        models = execute_account_tool("list_my_models", {}, user)["models"]
 
         self.assertEqual(
             [

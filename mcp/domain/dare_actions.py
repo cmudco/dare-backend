@@ -85,6 +85,7 @@ class Action:
     does: str
     title: str
     button: str
+    notice: str
     inputs: Mapping[str, Input]
     words: str
     shows: Tuple[str, ...]
@@ -95,6 +96,7 @@ class Action:
     puts_back: bool
     # Nobody has noted what the API cannot say, such as a price.
     is_noted: bool
+    needs_one_of: Tuple[str, ...] = ()
     sends: Mapping[str, Any] = field(default_factory=dict)
     implies: Mapping[str, Tuple[Mapping[str, Any], Mapping[str, Any]]] = field(
         default_factory=dict
@@ -116,15 +118,6 @@ class Action:
     @property
     def can_undo(self) -> bool:
         return bool(self.puts_back or self.flips or self.undone_by)
-
-    @property
-    def asks_first(self) -> bool:
-        """Never run on the assistant's word alone, whatever the mode."""
-        if self.reads:
-            return False
-        if self.effect in (Effect.SPENDS, Effect.SHARES) or not self.is_noted:
-            return True
-        return self.effect == Effect.CHANGES and not self.can_undo
 
     @property
     def path_inputs(self) -> FrozenSet[str]:
@@ -160,6 +153,8 @@ _TAKES_AWAY = re.compile(
     r"|eras\w+|expir\w+|forget\w*|permanent\w*|purg\w+|remov\w+|resets?|revok\w+"
     r"|trash\w*|wip(e|es|ed|ing))\b"
 )
+# The card's notice for an endpoint nobody has noted; the API does not tell.
+NOT_KNOWN = "DARE can't tell whether this costs money or reaches other people."
 # What only a note may offer: it reaches other people or how much Ask DARE may do.
 _ONLY_NOTED = frozenset(
     "approved_tools interaction_mode is_active is_deleted is_public is_published "
@@ -229,6 +224,7 @@ def to_action(endpoint: Endpoint, note: Optional[Note] = None) -> Action:
         does=note.does or endpoint.about or does,
         title=note.title or _title(endpoint, inputs),
         button=note.button,
+        notice=note.notice if is_noted else NOT_KNOWN,
         inputs=inputs,
         words=note.words,
         shows=shows if note.shows is None else note.shows,
@@ -241,6 +237,7 @@ def to_action(endpoint: Endpoint, note: Optional[Note] = None) -> Action:
             else note.puts_back
         ),
         is_noted=is_noted,
+        needs_one_of=note.needs_one_of,
         sends=note.sends,
         implies=note.implies,
         newest_last=note.newest_last,

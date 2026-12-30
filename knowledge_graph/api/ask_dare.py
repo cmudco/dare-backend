@@ -17,6 +17,7 @@ GRAPHS = {
             "file_ids": told("Processed files to read.", "Files"),
             "folder_ids": told("Folders to read.", "Folders"),
         },
+        needs_one_of=("file_ids", "folder_ids"),
     ),
     "retrieve": Note(
         name="get_graph",

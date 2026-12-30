@@ -48,6 +48,8 @@ class ProposalAgentSerializer(serializers.Serializer):
     options = ProposalModelOptionSerializer(many=True)
     enable_web_search = serializers.BooleanField()
     web_search_why = serializers.CharField(allow_blank=True)
+    # Cards from before agents could have other tools hold none.
+    tools = serializers.ListField(child=serializers.CharField(), default=list)
     selected_model_ref = serializers.CharField(allow_null=True)
 
 
@@ -82,12 +84,12 @@ class ProposalActionSerializer(serializers.Serializer):
     description = serializers.CharField(allow_blank=True)
     files = ProposalFileSerializer(many=True)
     conversations = ProposalConversationSerializer(many=True)
-    # Plans recorded before agents could be proposed have no `agent` key.
+    # Plans recorded before these were added lack them.
     agent = ProposalAgentSerializer(allow_null=True, default=None)
-    # Nor do plans from before these two were added.
-    max_tokens = serializers.IntegerField(allow_null=True, default=None)
-    can_undo = serializers.BooleanField(default=True)
     run = ProposalRunSerializer(allow_null=True, default=None)
+    can_undo = serializers.BooleanField(default=True)
+    # What it leads to that its name does not say.
+    notice = serializers.CharField(allow_blank=True, default="")
     status = serializers.ChoiceField(choices=ProposalActionStatus.choices)
     notes = serializers.ListField(child=serializers.CharField())
 
@@ -114,6 +116,11 @@ class ProposalActionIdsSerializer(serializers.Serializer):
         required=False,
         help_text="Apply only: create_agent action id -> the offered model picked.",
     )
+    price_usd = serializers.FloatField(
+        required=False,
+        allow_null=True,
+        help_text="Apply only: the price the card showed.",
+    )
 
 
 class QuotedNewsSerializer(serializers.Serializer):
@@ -133,6 +140,7 @@ class AssistantMessageSerializer(serializers.ModelSerializer):
             "id",
             "thread_id",
             "news",
+            "page_path",
             "role",
             "content",
             "status",
@@ -184,7 +192,7 @@ class SuggestionActionSerializer(serializers.Serializer):
 
     type = serializers.ChoiceField(choices=SuggestionActionType.choices)
     label = serializers.CharField()
-    target = serializers.CharField()
+    target = serializers.CharField(allow_blank=True)
 
 
 class SuggestionSerializer(serializers.Serializer):

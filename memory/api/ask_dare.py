@@ -5,10 +5,12 @@ from mcp.domain.ask_dare import NOT_OFFERED, Effect, Kind, Note, one, text
 MEMORIES = {
     "search": Note(
         name="search_memories",
-        does="What DARE remembers about the user on a topic.",
+        does="What DARE remembers about the user on a topic. held is how many more "
+        "are on hold, which Settings → Memory shows and nobody may read out.",
         words="facts know about me remembered",
         effect=Effect.READS,
         inputs={"query": text("The topic.", max_length=500, required=True)},
+        shows=("held", "items"),
     ),
     "document": Note(
         name="read_memory_summary",

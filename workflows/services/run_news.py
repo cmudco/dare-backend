@@ -22,8 +22,30 @@ def _place(workflow: Workflow) -> dict:
     }
 
 
-def _name(workflow: Workflow) -> str:
+def _title(workflow: Workflow) -> str:
     return workflow.title or DEFAULT_FORK_TITLE
+
+
+def _name(workflow_id: int) -> str:
+    return f"workflow:{workflow_id}"
+
+
+def _result(workflow_id: int) -> str:
+    return f"{_name(workflow_id)}:result"
+
+
+def _waiting(run: WorkflowRun) -> str:
+    return f"{_name(run.workflow_id)}:waiting:{run.pk}"
+
+
+def model_missing(workflow_id: int, llm_id: int | None) -> str:
+    """The name of the news that a workflow needs another model than this one, which is
+    None once it was removed."""
+    return f"{_name(workflow_id)}:model:{llm_id}"
+
+
+def workflow_deleted(user_id: int, workflow_id: int) -> None:
+    settle(user_id, _name(workflow_id))
 
 
 def _own_run(run_id: int) -> WorkflowRun | None:
@@ -45,11 +67,13 @@ def announce_end(run_id: int) -> None:
     run = _own_run(run_id)
     if run is None:
         return
-    place, title = _place(run.workflow), _name(run.workflow)
+    place, title = _place(run.workflow), _title(run.workflow)
+    settle(run.user_id, _result(run.workflow_id))
     if run.status == WorkflowRunStepStatus.FAILED:
         notify_problem(
             run.user_id,
             _("Your workflow “{title}” stopped").format(title=title),
+            key=occurrence(_result(run.workflow_id)),
             **place,
         )
         return
@@ -69,30 +93,29 @@ def announce_waiting(run_id: int) -> None:
     notify(
         run.user_id,
         title=_("Your workflow “{title}” is waiting for you").format(
-            title=_name(run.workflow)
+            title=_title(run.workflow)
         ),
         message=_("Choose how it should go on."),
         category=NotificationCategory.INFO,
         action_label=_("Choose"),
-        key=occurrence(_waiting(run_id)),
+        key=occurrence(_waiting(run)),
         **_place(run.workflow),
     )
 
 
-def _waiting(run_id: int) -> str:
-    return f"run-waiting:{run_id}"
-
-
 def waiting_over(run_id: int) -> None:
-    user_id = WorkflowRun.objects.values_list("user_id", flat=True).get(pk=run_id)
-    settle(user_id, _waiting(run_id))
+    run = WorkflowRun.objects.only("user_id", "workflow_id").get(pk=run_id)
+    settle(run.user_id, _waiting(run))
 
 
 def announce_batch(batch: BatchRun) -> None:
     """One notification for the whole batch, brought up to date as files finish."""
-    title, total = _name(batch.workflow), batch.total_files
+    title, total = _title(batch.workflow), batch.total_files
     done = batch.completed_count + batch.failed_count
-    place = {**_place(batch.workflow), "key": f"batch:{batch.pk}"}
+    place = {
+        **_place(batch.workflow),
+        "key": f"{_result(batch.workflow_id)}:{batch.pk}",
+    }
     if batch.status == BatchRunStatus.RUNNING:
         notify(
             batch.user_id,
@@ -102,7 +125,9 @@ def announce_batch(batch: BatchRun) -> None:
             progress=100 * done // total,
             **place,
         )
-    elif batch.failed_count:
+        return
+    settle(batch.user_id, _result(batch.workflow_id))
+    if batch.failed_count:
         notify_problem(
             batch.user_id,
             _("Your workflow “{title}” didn't finish {failed} of {total} files").format(

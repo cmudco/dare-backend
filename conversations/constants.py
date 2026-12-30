@@ -69,6 +69,15 @@ class RagMode(models.TextChoices):
     GRAPH = "graph", "Graph RAG"
 
 
+# What the source picker calls each mode.
+RAG_MODE_NAMES = {
+    RagMode.NAIVE: "Fast",
+    RagMode.ADVANCED: "Thorough",
+    RagMode.AGENTIC: "Autonomous",
+    RagMode.GRAPH: "Graph",
+}
+
+
 class ToolCallStatus(models.TextChoices):
     """Status of a tool call execution."""
 
@@ -212,7 +221,9 @@ class ErrorCode:
 
 
 # An answer that ran and failed; a refused send has its own alert in the chat.
-ANSWER_ERROR_CODES = frozenset({ErrorCode.AI_RESPONSE_ERROR, ErrorCode.STREAM_ERROR})
+ANSWER_ERROR_CODES = frozenset(
+    {ErrorCode.AI_RESPONSE_ERROR, ErrorCode.STREAM_ERROR, ErrorCode.FINALIZE_ERROR}
+)
 
 
 class ErrorMessage:

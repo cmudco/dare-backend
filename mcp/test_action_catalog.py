@@ -15,17 +15,10 @@ from rest_framework.views import APIView
 
 from files.models import Tag
 from mcp.domain.ask_dare import Effect, Note, told
-from mcp.domain.dare_actions import LeftOut
+from mcp.domain.dare_actions import NOT_KNOWN, LeftOut
 from mcp.domain.resources import RESOURCES, Resource
 from mcp.services.action_catalog import catalog
-from mcp.services.dare_actions import (
-    NOT_KNOWN,
-    ActionInvalid,
-    Detail,
-    prepare,
-    run,
-    undo,
-)
+from mcp.services.dare_actions import ActionInvalid, Detail, prepare, run, undo
 from mcp.services.dare_api import ApiRefused
 
 
@@ -254,10 +247,9 @@ class NewEndpointTests(TestCase):
         card = prepare(self.user, "shuffle_flashcard", {"flashcard_id": self.card.pk})
         self.assertEqual(card.title, "Shuffle: flashcard “Capital of Ohio”")
         self.assertEqual(
-            card.details,
-            [Detail("What it does", "Mix the answers of a card."), NOT_KNOWN],
+            card.details, [Detail("What it does", "Mix the answers of a card.")]
         )
-        self.assertTrue(card.asks_first)
+        self.assertEqual(card.action.notice, NOT_KNOWN)
         self.assertFalse(card.action.can_undo)
 
         deck = prepare(self.user, "shuffle_deck_flashcard", {})
@@ -296,7 +288,7 @@ class NewEndpointTests(TestCase):
         with patch.object(FlashcardViewSet, "ask_dare", notes, create=True):
             actions = catalog().actions
         self.assertEqual(actions["mix_card"].does, "Mix one.")
-        self.assertFalse(actions["mix_card"].asks_first)
+        self.assertEqual(actions["mix_card"].notice, "")
         self.assertFalse({"delete_card", "start_again"} & actions.keys())
 
     def test_a_wrong_note_takes_nothing_else_away(self):

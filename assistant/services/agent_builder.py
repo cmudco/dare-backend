@@ -13,13 +13,14 @@ from django.conf import settings
 from django.db.models import Q
 
 from agents.models import Agent
-from assistant.constants import PROMPT_PREVIEW_LENGTH, PROMPT_SEARCH_RESULTS
+from assistant.constants import PROMPT_PREVIEW_LENGTH, PROMPT_SEARCH_RESULTS, AgentTool
 from assistant.domain.agent_draft import AgentDraft
 from billing.litellm_model_policy import (
     PricedModel,
     is_text_model,
     recommend_agent_models,
 )
+from conversations.constants import Provider
 from conversations.models import LLM
 from conversations.services.llm_filter_service import filter_for_active_wallet
 from core.services.model_identity import supports_vision
@@ -28,6 +29,13 @@ from core.services.reference_pricing import reference_rates
 from prompts.models import Prompt
 
 Roster = Dict[str, Dict[str, Any]]
+
+# Who runs these tools; the others work with every model. A model behind a gateway
+# counts as custom, and no gateway passes them on.
+_TOOL_PROVIDERS = {
+    AgentTool.WEB_FETCH: (Provider.CLAUDE.value, Provider.GEMINI.value),
+    AgentTool.CODE_SANDBOX: (Provider.OPENAI.value, Provider.CLAUDE.value),
+}
 
 
 class ModelChoiceInvalid(ValueError):
@@ -73,6 +81,14 @@ def model_roster(user) -> Roster:
     }
 
 
+def usable_tools(entry: Dict[str, Any]) -> List[str]:
+    return [
+        tool.value
+        for tool in AgentTool
+        if tool not in _TOOL_PROVIDERS or entry["provider"] in _TOOL_PROVIDERS[tool]
+    ]
+
+
 Rates = Tuple[Optional[Decimal], Optional[Decimal]]
 
 
@@ -96,7 +112,7 @@ def _price(rate: Optional[Decimal]) -> Optional[str]:
     return None if rate is None else format(rate.normalize(), "f")
 
 
-def list_my_models(user) -> Dict[str, Any]:
+def list_my_models(user, _) -> Dict[str, Any]:
     return {
         "success": True,
         "models": [
@@ -108,6 +124,7 @@ def list_my_models(user) -> Dict[str, Any]:
                 "output_usd_per_million_tokens": _price(entry["output_rate"]),
                 "accepts_images": entry["accepts_images"],
                 "web_search": entry.get("supports_web_search", True),
+                "tools": usable_tools(entry),
             }
             for ref, entry in model_roster(user).items()
         ],
@@ -125,11 +142,7 @@ def latest_prompts(user):
 def search_my_prompts(user, arguments: Dict[str, Any]) -> Dict[str, Any]:
     """The user's prompts whose title or text share words with the query,
     best match first (a title hit counts double)."""
-    words = {
-        word.lower()
-        for word in str(arguments.get("query") or "").split()
-        if len(word) >= 3
-    }
+    words = {word.lower() for word in arguments["query"].split() if len(word) >= 3}
     if not words:
         return {"success": False, "error": "Give a query of a few keywords."}
     matches = Q()
@@ -178,6 +191,17 @@ def draft_errors(draft: AgentDraft, roster: Roster, user) -> List[str]:
                 f"{', '.join(offline)} cannot search the web; offer models that "
                 "can, or leave enable_web_search off."
             ]
+    for tool in draft.tools:
+        without = [
+            roster[ref]["name"]
+            for ref in draft.model_refs
+            if tool not in usable_tools(roster[ref])
+        ]
+        if without:
+            return [
+                f"{', '.join(without)} cannot use {tool}; offer models that list it, "
+                "or leave it out and tell the user."
+            ]
     return []
 
 
@@ -209,6 +233,7 @@ def stored_agent(draft: AgentDraft, roster: Roster, user) -> Dict[str, Any]:
         ],
         "enable_web_search": draft.enable_web_search,
         "web_search_why": draft.web_search_why,
+        "tools": list(draft.tools),
         "selected_model_ref": None,
     }
 
@@ -246,6 +271,7 @@ def create_agent(
         litellm_key=choice.litellm_key,
         litellm_model_name=choice.litellm_model_name,
         enable_web_search=spec["enable_web_search"],
+        **{tool: True for tool in spec.get("tools", ())},
     )
     return {"agent_id": agent.id}, notes
 

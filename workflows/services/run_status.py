@@ -4,6 +4,7 @@ from typing import Iterable
 
 from django.utils import timezone
 
+from notifications.services import announce
 from workflows.constants import BatchRunStatus, WorkflowRunStepStatus
 from workflows.models import BatchRun, WorkflowRun, WorkflowRunStep
 from workflows.services.run_news import (
@@ -21,7 +22,7 @@ def end_batch(batch: BatchRun) -> None:
     )
     batch.ended_at = timezone.now()
     batch.save(update_fields=['status', 'ended_at'])
-    announce_batch(batch)
+    announce(announce_batch, batch)
 
 
 class RunStatusManager:
@@ -85,7 +86,7 @@ class RunStatusManager:
             ended_at=timezone.now()
         )
         if ended:
-            announce_end(run.id)
+            announce(announce_end, run.id)
 
     @staticmethod
     def _save(run_id: int, status: str) -> None:
@@ -97,9 +98,9 @@ class RunStatusManager:
         if not changed:
             return
         if status == WorkflowRunStepStatus.PENDING_HUMAN_INPUT:
-            announce_waiting(run_id)
+            announce(announce_waiting, run_id)
         else:
-            waiting_over(run_id)
+            announce(waiting_over, run_id)
 
     @classmethod
     def _derive_status(cls, *, step_statuses: Iterable[str], is_partial: bool) -> str:

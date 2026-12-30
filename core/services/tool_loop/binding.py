@@ -38,17 +38,6 @@ class ArtifactHost:
     event_context: Dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass(frozen=True)
-class AccountHost:
-    """Lets a turn use the tools over the user's own account.
-
-    Only the platform assistant provides one. ``mode`` decides whether a plan
-    of changes is refused, proposed, or applied.
-    """
-
-    mode: str
-
-
 class ToolLoopStore(Protocol):
     """Host-side persistence for one tool-loop turn."""
 
@@ -114,5 +103,3 @@ class ToolLoopBinding(Protocol):
     artifact_host: Optional[ArtifactHost]
     """The host object artifact tools persist and emit against; None for a host whose
     turns make nothing."""
-    account_host: Optional[AccountHost]
-    """Set only by a host allowed to work on the user's account."""

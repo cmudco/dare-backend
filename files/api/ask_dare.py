@@ -37,7 +37,7 @@ FILES = {
         does="Bring files back from Recently deleted.",
         words="trash undelete recover bring back removed",
         effect=Effect.ADDS,
-        title="Restore deleted files",
+        title="Restore {file_ids}",
         button="Restore",
         inputs={
             "file_ids": many(
@@ -89,12 +89,6 @@ FOLDERS = {
         does="The user's folders and how many files each holds.",
         shows=("id", "name", "file_count"),
     ),
-    "create": Note(
-        does="Make an empty folder. To make one with files in it, use propose_changes.",
-        words="new directory",
-        button="Create folder",
-        inputs={"name": told("Folder name.", required=True)},
-    ),
     "partial_update": Note(
         name="rename_folder",
         does="Give a folder another name.",
@@ -103,6 +97,8 @@ FOLDERS = {
         inputs={"name": told("New name.", "New name", required=True)},
     ),
     "retrieve": NOT_OFFERED,
+    # propose_changes makes them, several on one card.
+    "create": NOT_OFFERED,
     "add_files": NOT_OFFERED,
 }
 
@@ -111,12 +107,6 @@ TAGS = {
         does="The tags the user can put on files and how many files have each.",
         words="labels",
         shows=("id", "label", "file_count"),
-    ),
-    "create": Note(
-        does="Make a tag. To put it on files at once, use propose_changes.",
-        words="new label",
-        button="Create tag",
-        inputs={"label": told("Tag name.", required=True)},
     ),
     "partial_update": Note(
         name="rename_tag",
@@ -127,4 +117,6 @@ TAGS = {
         inputs={"label": told("New name.", "New name", required=True)},
     ),
     "retrieve": NOT_OFFERED,
+    # propose_changes makes them, several on one card.
+    "create": NOT_OFFERED,
 }

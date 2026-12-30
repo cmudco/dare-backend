@@ -16,6 +16,7 @@ from conversations.services.websocket_response_service import WebSocketResponseS
 from core.services.workflow_execution_service import WorkflowExecutionService
 from files.constants import FileStatus
 from files.models import File
+from notifications.services import announce
 from workflows.constants import WorkflowRunStepStatus
 from workflows.models import BatchRun, WorkflowRun
 from workflows.services.interrupted_runs import close_interrupted_runs
@@ -68,7 +69,7 @@ class BatchExecutor:
                 total_files=len(valid_files)
             )
         )()
-        await sync_to_async(announce_batch)(batch_run)
+        await sync_to_async(announce)(announce_batch, batch_run)
 
         room_name = f'workflow_user_{user.id}'
         await self.sio.emit(
@@ -252,7 +253,7 @@ class BatchExecutor:
             if not batch_run:
                 return None
             if batch_run.completed_count + batch_run.failed_count < batch_run.total_files:
-                announce_batch(batch_run)
+                announce(announce_batch, batch_run)
                 return None
             end_batch(batch_run)
             return batch_run

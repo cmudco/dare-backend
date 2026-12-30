@@ -47,7 +47,6 @@ from mcp.models import MCPServer
 from mcp.services.mcp_tool_executor import mcp_tool_executor
 from notifications.services import announce
 from users.constants import AuthSourceChoice, InteractionMode
-from users.models import User
 
 # The limits below would stop a second action anyway, but a model that plans for one
 # ends with an answer the user can act on instead of a refused call.
@@ -165,20 +164,6 @@ def hold_manual_tools(
     for tool in held:
         message_data[tool.turn_key] = False
     return allowed
-
-
-def assistant_mode(user, conversation_id: Optional[str]) -> str:
-    """Ask DARE follows the user's open chat when that chat has its own mode."""
-    override = (
-        Conversation.active_objects.filter(user=user, conversation_id=conversation_id)
-        .values_list("interaction_mode", flat=True)
-        .first()
-        if conversation_id
-        else None
-    )
-    return override or User.objects.values_list("interaction_mode", flat=True).get(
-        pk=user.pk
-    )
 
 
 def can_ask(user, platform: Optional[str]) -> bool:

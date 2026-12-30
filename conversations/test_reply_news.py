@@ -4,20 +4,26 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from rest_framework.test import APIClient
 
 from artifacts.constants import ArtifactKind
 from artifacts.services.artifact_service import create_artifact_sync, turn_into_drafts
 from conversations.constants import SenderType
 from conversations.models import Conversation, Message
+from conversations.services.next_step import next_action
 from conversations.services.reply_news import (
     announce_approval_needed,
+    announce_failed_reply,
     announce_finished_reply,
     approval_settled,
+    chat_moves_on,
 )
 from core.services.tool_loop.policy import ProposedCall
 from notifications.constants import NotificationStatus
 from notifications.models import Notification
+from notifications.services import waiting_for
 from projects.models import PersonalProject
+from projects.services.project_service import delete_project
 
 
 class AwayFromTheChatTests(TestCase):
@@ -74,7 +80,8 @@ class AwayFromTheChatTests(TestCase):
             round_index=0,
             asks_for="web_search",
         )
-        announce_approval_needed(self.chat, 7, [call])
+        with patch("conversations.services.reply_news.is_watched", return_value=True):
+            announce_approval_needed(self.chat, 7, [call])
         news = Notification.objects.get()
         self.assertEqual(news.title, "OK to use Web Search?")
         self.assertEqual(news.status, NotificationStatus.UNREAD)
@@ -88,3 +95,50 @@ class AwayFromTheChatTests(TestCase):
         self.assertTrue(
             Notification.objects.filter(status=NotificationStatus.UNREAD).exists()
         )
+
+    def test_a_next_step_is_told_to_someone_in_the_chat_until_it_is_taken(self):
+        step = next_action("Look up the shuttle times", rounds_capped=False)
+        with patch("conversations.services.reply_news.is_watched", return_value=True):
+            announce_finished_reply(self.reply(next_action=step))
+        news = Notification.objects.get()
+        self.assertEqual(news.title, "“Zion” waits for your next step")
+        self.assertEqual(news.message, "Look up the shuttle times")
+        self.assertEqual(list(waiting_for(self.user)), [news])
+
+        chat_moves_on(self.user.pk, self.chat.pk)
+        self.assertFalse(waiting_for(self.user).exists())
+
+    def test_a_failed_reply_stops_asking_once_the_chat_goes_on_or_is_deleted(self):
+        other = Conversation.active_objects.create(user=self.user, title="Acadia")
+        announce_failed_reply(other.pk)
+        announce_failed_reply(self.chat.pk)
+        chat_moves_on(self.user.pk, self.chat.pk)
+        [left] = Notification.objects.filter(status=NotificationStatus.UNREAD)
+        self.assertIn("Acadia", left.title)
+
+        project = PersonalProject.objects.create(user=self.user, name="Maine")
+        Conversation.active_objects.filter(pk=other.pk).update(project=project)
+        with self.captureOnCommitCallbacks(execute=True):
+            delete_project(project, delete_conversations=True)
+        left.refresh_from_db()
+        self.assertEqual(left.status, NotificationStatus.READ)
+
+    def test_a_next_step_goes_with_its_reply_or_its_chat(self):
+        client = APIClient()
+        client.force_authenticate(self.user)
+        step = next_action("Look up the shuttle times", rounds_capped=False)
+
+        def tell():
+            reply = self.reply(next_action=step)
+            announce_finished_reply(reply)
+            self.assertTrue(waiting_for(self.user).exists())
+            return reply
+
+        for path in (
+            lambda: f"/api/messages/{tell().pk}/",
+            lambda: f"/api/messages/{tell().pk}/next-action/",
+            lambda: tell() and f"/api/conversations/{self.chat.conversation_id}/",
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(client.delete(path()).status_code, 204)
+            self.assertFalse(waiting_for(self.user).exists())

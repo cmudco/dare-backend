@@ -62,6 +62,8 @@ class Input:
     for_page: bool = False
     # Left out, it is what the user used last.
     usual: bool = False
+    # What the app calls a value, where that is not the value itself.
+    names: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -78,8 +80,12 @@ class Note:
     # For the card; {input} is replaced by the value, or by the name behind an id.
     title: str = ""
     button: str = "Apply"
+    # For the card too: how far it reaches, when its title does not say.
+    notice: str = ""
     # Which inputs it takes besides the id in its address; None is all of them.
     inputs: Optional[Mapping[str, Input]] = None
+    # Inputs of which at least one must be filled.
+    needs_one_of: Tuple[str, ...] = ()
     # Body fields that never vary, and those that follow from an input: what
     # follows when it is filled, what follows when it is emptied.
     sends: Mapping[str, Any] = field(default_factory=dict)
@@ -139,8 +145,10 @@ def number(about: str, label: str, low: float, high: float, *, whole=True) -> In
     )
 
 
-def choice(about: str, label: str, options: Tuple[str, ...]) -> Input:
-    return Input({"type": "string", "enum": list(options), "description": about}, label)
+def choice(about: str, label: str, options: Tuple[str, ...], **more) -> Input:
+    return Input(
+        {"type": "string", "enum": list(options), "description": about}, label, **more
+    )
 
 
 def one(kind: Kind, about: str = "", label: str = "", *, required=True) -> Input:

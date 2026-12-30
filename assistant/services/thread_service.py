@@ -16,6 +16,7 @@ from assistant.constants import (
     CARD_RESULT_LENGTH,
     CARDS_REMEMBERED,
     HISTORY_MESSAGES,
+    PROPOSE_CHANGES,
     THREAD_HISTORY_LIMIT,
     THREAD_PAYLOAD_MESSAGES,
     THREAD_TITLE_LENGTH,
@@ -32,6 +33,7 @@ from assistant.models import (
 )
 from conversations.models import LLM
 from files.constants import FileStatus
+from mcp.services.action_catalog import catalog
 from notifications.models import Notification
 from notifications.services import mark_read
 from projects.models import PersonalProject
@@ -290,6 +292,35 @@ def _cards(thread: AssistantThread) -> Tuple[str, ...]:
     return tuple(lines)
 
 
+def _decision(card: AssistantProposal) -> Tuple[str, ...]:
+    """What the card decides. A turn has one plan of changes, and one card for each
+    other thing to do to each thing."""
+    run = card.plan["actions"][0].get("run")
+    if run is None:
+        return (PROPOSE_CHANGES,)
+    action = catalog().actions[run["action"]]
+    about = [
+        str(run["inputs"][name])
+        for name, spec in action.inputs.items()
+        if name in action.path_inputs or (spec.kind and spec.required)
+    ]
+    return run["action"], card.summary, *about
+
+
+def _keep_final_cards(
+    reply: AssistantMessage, tool_calls: List[Dict[str, Any]]
+) -> None:
+    """Put the cards of a turn on its reply. One that the model made again, to
+    correct it, replaces the earlier one: both would look equally valid."""
+    made = AssistantProposal.active_objects.filter(
+        pk__in=[call["proposal_id"] for call in tool_calls if "proposal_id" in call],
+        user_id=reply.thread.user_id,
+    )
+    final = {_decision(card): card.pk for card in made.order_by("pk")}
+    made.exclude(pk__in=final.values()).delete()
+    made.update(message=reply)
+
+
 def finish_turn(
     reply: AssistantMessage,
     *,
@@ -299,11 +330,7 @@ def finish_turn(
     tool_calls: List[Dict[str, Any]],
 ) -> AssistantMessage:
     usage_totals = token_usage or {}
-    proposal_ids = [call["proposal_id"] for call in tool_calls if "proposal_id" in call]
-    if proposal_ids:
-        AssistantProposal.active_objects.filter(
-            pk__in=proposal_ids, user_id=reply.thread.user_id
-        ).update(message=reply)
+    _keep_final_cards(reply, tool_calls)
     reply.content = text
     reply.status = status
     reply.tool_calls = tool_calls

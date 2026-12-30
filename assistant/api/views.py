@@ -140,6 +140,7 @@ class ApplyProposalView(ProposalView):
             proposal_id,
             body.get("action_ids"),
             model_choices=body.get("model_choices"),
+            price_usd=body.get("price_usd"),
         )
 
 
