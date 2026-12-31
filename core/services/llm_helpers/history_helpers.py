@@ -21,6 +21,8 @@ from django.db.models.functions import Left, Length
 
 from artifacts.constants import MAKE
 from conversations.constants import (
+    DARE_NOTE_END,
+    DARE_NOTE_START,
     MAX_TOOL_ROUNDS,
     TOOL_RESULT_HISTORY_MAX_CHARS,
     SenderType,
@@ -29,7 +31,7 @@ from conversations.models import Conversation, Message, MessageToolCall
 from core.services.provider_tool_requests import REQUESTED_TOOLS
 
 from .db_helpers import convert_file_to_base64_dict
-from .things_made import ThingsMade
+from .things_made import NOTE_TAG, ThingsMade
 from .tool_turn_helpers import (
     build_history_tool_turns,
     build_tool_budget_spent_turn,
@@ -53,34 +55,87 @@ WEB_SOURCES_HISTORY_NOTE = (
 )
 
 
+def _note(text: str) -> Dict[str, str]:
+    """A user turn that DARE wrote, told apart from what the user said."""
+    text = NOTE_TAG.sub(" ", text)
+    return {"role": "user", "content": f"{DARE_NOTE_START}\n{text}\n{DARE_NOTE_END}"}
+
+
+CHAT_BEGAN_EARLIER = _note(
+    "This chat began earlier: its first messages are left out above. When the user asks "
+    "about something of their own, or something said before, that you do not find, it "
+    "was probably said there and not in a file. Look for it with a tool that searches "
+    "past conversations if you have one. Otherwise say that you no longer see the start "
+    "of this chat, and ask. Do not say that it was never said, and do not correct an "
+    "earlier answer because you no longer see what it rests on."
+)
+
+
 def files_read_turn(names: List[str]) -> Dict[str, str]:
     """Note naming the files a user turn read in full, sent then and in every replay.
 
     Identical text both times keeps each prompt a prefix of the next, so caches hit.
     """
-    return {
-        "role": "user",
-        "content": (
-            f"[Full text of {', '.join(names)} was in the prompt for this turn. "
-            "File text is dropped from history after its turn, so later turns "
-            "see only this note; answers on this turn were grounded in that "
-            "text.]"
-        ),
-    }
+    return _note(
+        f"Full text of {', '.join(names)} was in the prompt for this turn. "
+        "File text is dropped from history after its turn, so later turns "
+        "see only this note; answers on this turn were grounded in that "
+        "text."
+    )
+
+
+def found_for_turn(found: List[str]) -> Dict[str, str]:
+    """Note naming what DARE had found for a past question.
+
+    Without it the model finds an answer with no trace of its source, and takes it
+    back as made up.
+    """
+    return _note(
+        f"DARE found this for the next question: {'; '.join(found)}. It was in the "
+        "prompt for that turn and is dropped from history afterwards, so you see only "
+        "this note. The answer was grounded in it: that you no longer see it is no "
+        "reason to correct the answer."
+    )
+
+
+def _stages(reply: Optional[Message], kind: str) -> List[Dict[str, Any]]:
+    """The stages of one kind in a reply's context trace."""
+    trace = reply.context_trace if reply else None
+    return (
+        [stage for stage in trace["stages"] if stage["kind"] == kind] if trace else []
+    )
 
 
 def _files_read(reply: Optional[Message]) -> List[str]:
     """Names of the files a reply's context trace says were read in full."""
-    trace = reply.context_trace if reply else None
-    if not trace:
-        return []
     return [
         file["name"]
-        for stage in trace["stages"]
-        if stage["kind"] == "files"
+        for stage in _stages(reply, "files")
         for file in stage["files"]
         if not file.get("sandbox")
     ]
+
+
+def _found_for(reply: Optional[Message]) -> List[str]:
+    """What search and memory had put in a reply's prompt, by its context trace.
+
+    What the model searched for itself stands in its tool calls instead.
+    """
+    passages = [
+        source
+        for stage in _stages(reply, "retrieval")
+        for source in stage.get("passages", [])
+    ]
+    found = [f"passages from {', '.join(passages)}"] if passages else []
+    if any(stage.get("count") for stage in _stages(reply, "memory")):
+        found.append("what it remembers about the user")
+    return found
+
+
+def _past_limit(total: int, limit: int, step: int) -> int:
+    """How many of ``total``, the oldest first, are past ``limit``: ``step`` at a time."""
+    past = max(0, total - limit)
+    return past - past % step
 
 
 @database_sync_to_async
@@ -89,6 +144,7 @@ def get_conversation_history(
     limit: int = 10,
     before: Optional[Message] = None,
     replay_calls: bool = True,
+    in_steps: bool = False,
 ) -> list:
     """Retrieves recent chat history for AI context, including tool turns and artifacts.
 
@@ -105,6 +161,9 @@ def get_conversation_history(
         limit: Maximum number of messages to retrieve
         replay_calls: False for a model without tools, which refuses tool turns;
             it gets the compact suffix for every message
+        in_steps: Let what leaves the history leave several turns at a time, so that a
+            provider finds the prompt again in between. Up to half of ``limit`` more
+            messages stay, and a note says when some are left out
 
     Returns:
         Flat list of message dictionaries in internal (OpenAI) format
@@ -140,9 +199,13 @@ def get_conversation_history(
         )
         skip = 0
 
-    has_limit = 0 < limit < 50
-    messages = messages[skip : limit + skip] if has_limit else messages[skip:]
-    ordered = list(reversed(messages))
+    messages = messages[skip:]
+    total = messages.count()
+    left_out = 0
+    if 0 < limit < 50:
+        # Two at a time at least, a question and its answer.
+        left_out = _past_limit(total, limit, 2 * max(1, limit // 4) if in_steps else 1)
+    ordered = list(reversed(messages[: total - left_out]))
     replies = {
         prompt.id: reply
         for prompt, reply in zip(ordered, ordered[1:])
@@ -150,7 +213,12 @@ def get_conversation_history(
     }
 
     answers = [msg.id for msg in ordered if msg.sender_type == SenderType.AI_ASSISTANT]
-    replayed = set(answers[-TOOL_HISTORY_MESSAGE_WINDOW:] if replay_calls else [])
+    compressed = _past_limit(
+        len(answers),
+        TOOL_HISTORY_MESSAGE_WINDOW,
+        TOOL_HISTORY_MESSAGE_WINDOW // 2 if in_steps else 1,
+    )
+    replayed = set(answers[compressed:] if replay_calls else [])
     things_made = ThingsMade(ordered)
 
     result: List[Dict[str, Any]] = []
@@ -183,6 +251,9 @@ def get_conversation_history(
             files_read = _files_read(replies.get(msg.id))
             if files_read:
                 result.append(files_read_turn(files_read))
+            found = _found_for(replies.get(msg.id))
+            if found:
+                result.append(found_for_turn(found))
             content = (
                 parts
                 if any(part["type"] == "image_url" for part in parts)
@@ -225,6 +296,10 @@ def get_conversation_history(
         if note:
             result.append({"role": "user", "content": note})
         result.append({"role": "assistant", "content": content})
+
+    # Last, where it is near the question and leaves the start as it is.
+    if in_steps and left_out:
+        result.append(CHAT_BEGAN_EARLIER)
 
     logger.info("[get_conversation_history] Returning %d turns", len(result))
     return result

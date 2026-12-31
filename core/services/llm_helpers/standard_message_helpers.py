@@ -128,11 +128,7 @@ def _persisted_snippets(message_obj: Any) -> List[Dict[str, Any]]:
     """
     return [
         {
-            "ref": (
-                snippet.file.name
-                if snippet.file
-                else snippet.source_ref or str(snippet.library or "")
-            ),
+            "ref": snippet.source_name,
             "score": snippet.similarity_score,
             "preview": " ".join((snippet.text or "").split())[:90],
         }
@@ -140,6 +136,26 @@ def _persisted_snippets(message_obj: Any) -> List[Dict[str, Any]]:
         .select_related("file", "library")
         .order_by("-similarity_score")
     ]
+
+
+@database_sync_to_async
+def _passages_given(message_obj: Any) -> List[str]:
+    """The sources of the passages a reply was given, each with its tags.
+
+    Kept with the reply, because its passages leave with their file.
+    """
+    tags: Dict[str, List[str]] = {}
+    snippets = message_obj.snippets.select_related("file", "library").only(
+        "message",
+        "citation_tag",
+        "source_ref",
+        "file__name",
+        "library__name",
+        "library__slug",
+    )
+    for snippet in snippets.order_by("citation_tag"):
+        tags.setdefault(snippet.source_name, []).append(f"[S{snippet.citation_tag}]")
+    return [" ".join([name, *source_tags]) for name, source_tags in tags.items()]
 
 
 RECENT_TURNS_FOR_RETRIEVAL = 4
@@ -202,9 +218,9 @@ async def build_standard_messages(
     - System prompt (if provided), with the skills when the model can use them
     - Referenced conversation context
     - File contents
+    - Conversation history
     - Semantic document context (via vector search)
     - Memory context (semantic search on user's memory store)
-    - Conversation history
     - The skill picked for this message
     - Current user message
 
@@ -303,17 +319,26 @@ async def build_standard_messages(
                     for item in file_contents
                 ]
 
-    # Fetched before retrieval so a follow-up's "them" can be resolved.
+    # Before what is found for this question alone: providers keep a prompt only up to
+    # its first difference. Retrieval also needs it, to resolve a follow-up's "them".
     conversation_history = (
         await get_conversation_history(
             request.conversation,
             limit=request.context.history_limit,
             before=request.message_obj,
             replay_calls=can_use_tools(request.llm),
+            in_steps=True,
         )
         if request.conversation
         else []
     )
+
+    with trace.stage("history") as stage:
+        history_messages = _history_for_model(conversation_history, supports_vision)
+        messages.extend(history_messages)
+        if history_messages:
+            stage["turns"] = len(history_messages)
+            stage["limit"] = request.context.history_limit
 
     # Add semantic context from vector search
     has_retrieval_sources = bool(
@@ -354,6 +379,8 @@ async def build_standard_messages(
             stage["threshold"] = request.context.document_similarity_threshold
             stage["topK"] = request.context.max_context_snippets
             stage["injectedBlocks"] = len(messages) - before_retrieval
+            if stage["injectedBlocks"] and request.message_obj is not None:
+                stage["passages"] = await _passages_given(request.message_obj)
             if retrieval_failures:
                 # Without this the UI cannot tell "nothing matched" from "the
                 # vector store never answered" — both render as zero blocks.
@@ -386,14 +413,6 @@ async def build_standard_messages(
             )
             if memory_context:
                 stage["count"] = len(memory_context)
-
-    # Add conversation history
-    with trace.stage("history") as stage:
-        history_messages = _history_for_model(conversation_history, supports_vision)
-        messages.extend(history_messages)
-        if history_messages:
-            stage["turns"] = len(history_messages)
-            stage["limit"] = request.context.history_limit
 
     # Keep selected source names adjacent to the current question.
     embedding_file_names = await get_selected_file_names(

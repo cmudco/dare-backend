@@ -35,6 +35,7 @@ from core.services.llm_utils import (
     StreamAggregator,
 )
 from core.services.model_capabilities import ModelCapabilities
+from core.services.model_identity import keeps_prompt_by_mark
 from core.services.structured_output_error import (
     StructuredOutputError,
     StructuredOutputFailure,
@@ -412,9 +413,13 @@ class OpenAIService:
         Returns:
             OpenAI Responses API stream
         """
+        input_items = OpenAIMessageFormatter.format_for_responses_api(messages)
+        if keeps_prompt_by_mark(self.model):
+            OpenAIMessageFormatter.mark_what_comes_again(input_items)
+
         params = {
             "model": self.model,
-            "input": OpenAIMessageFormatter.format_for_responses_api(messages),
+            "input": input_items,
             "max_output_tokens": max_tokens,
             "stream": True,
             # The Responses API keeps every response for 30 days unless told

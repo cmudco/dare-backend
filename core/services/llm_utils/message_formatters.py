@@ -234,6 +234,28 @@ class OpenAIMessageFormatter:
         return input_items
 
     @staticmethod
+    def mark_what_comes_again(input_items: List[Dict[str, Any]]) -> None:
+        """Let OpenAI keep the chat up to the last question that has an answer.
+
+        What stands after that answer was found for the current question alone, so the
+        next prompt goes another way there. Only what a user says takes a mark.
+        """
+        answers = [
+            place
+            for place, item in enumerate(input_items)
+            if item.get("role") == "assistant"
+        ]
+        before_last_answer = input_items[: answers[-1]] if answers else []
+        questions = [item for item in before_last_answer if item.get("role") == "user"]
+        for question in questions[-1:]:
+            content = question["content"]
+            if isinstance(content, str):
+                content = [{"type": "input_text", "text": content}]
+            *others, last = content
+            marked = {**last, "prompt_cache_breakpoint": {"mode": "explicit"}}
+            question["content"] = [*others, marked]
+
+    @staticmethod
     def _build_content_parts(role: str, content: List[Dict]) -> List[Dict]:
         """
         Convert structured (text + image) content into Responses API parts.

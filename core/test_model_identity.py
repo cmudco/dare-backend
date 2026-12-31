@@ -10,6 +10,7 @@ from core.services.model_capabilities import ModelCapabilities
 from core.services.model_identity import (
     GatewayWebSearch,
     gateway_web_search,
+    keeps_prompt_by_mark,
     normalize_identifier,
     resolve_family,
     supports_tools,
@@ -45,6 +46,20 @@ class NormalizeIdentifierTests(SimpleTestCase):
         self.assertEqual(
             normalize_identifier("bedrock/us.deepseek.r1-v1:0"), "deepseek-r1"
         )
+
+
+class KeepsPromptByMarkTests(SimpleTestCase):
+    def test_only_the_models_that_take_a_mark(self):
+        for identifier, expected in (
+            ("gpt-5.6-luna", True),
+            ("gpt-6-astra", True),
+            ("gpt-6.1-terra", True),
+            ("gpt-5.5", False),
+            ("gpt-5.1-2025-11-13", False),
+            ("gpt-4.1", False),
+        ):
+            with self.subTest(identifier=identifier):
+                self.assertEqual(keeps_prompt_by_mark(identifier), expected)
 
 
 class ResolveFamilyTests(SimpleTestCase):

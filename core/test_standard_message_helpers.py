@@ -22,7 +22,7 @@ from core.services.llm_helpers.db_helpers import (
     get_referenced_conversations_context,
     get_referenced_summaries_context,
 )
-from core.services.llm_helpers.history_helpers import files_read_turn
+from core.services.llm_helpers.history_helpers import files_read_turn, found_for_turn
 from core.services.llm_helpers.standard_message_helpers import (
     _recent_turns,
     append_document_access_status,
@@ -143,7 +143,9 @@ class RecentTurnsTests(SimpleTestCase):
         asked = {"role": "user", "content": "How tall is it now?"}
         note = {"role": "user", "content": f"{DARE_NOTE_START}\nbars(1)"}
 
-        self.assertEqual(_recent_turns([asked, note]), ["user: How tall is it now?"])
+        turns = [asked, note, files_read_turn(["a.pdf"]), found_for_turn(["b.pdf"])]
+
+        self.assertEqual(_recent_turns(turns), ["user: How tall is it now?"])
 
     def test_a_long_reply_keeps_the_question_it_ends_with(self):
         said = "Well. " * 400 + "Tactile or visual?"
@@ -217,6 +219,26 @@ class FileTurnHistoryTests(TransactionTestCase):
         second = self.ask("How many died?", [HELENS["id"]])
 
         self.assertEqual(second[: len(first)], first)
+
+    def test_what_was_found_for_one_question_stands_after_the_history(self, *_):
+        def find(messages, query, **_):
+            messages.append({"role": "user", "content": f"Found for {query}"})
+            return []
+
+        with patch(
+            "core.services.llm_helpers.standard_message_helpers"
+            ".add_semantic_context_to_messages",
+            side_effect=find,
+        ):
+            self.ask("Summarise the eruption", [])
+            second = self.ask("How many died?", [])
+            third = self.ask("And the ash?", [])
+
+        self.assertEqual(
+            [turn["content"] for turn in second[-2:]],
+            ["Found for How many died?", "How many died?"],
+        )
+        self.assertEqual(third[: len(second) - 2], second[:-2])
 
     def test_unticked_file_stays_named_on_the_turn_that_read_it(self, *_):
         self.ask("Summarise the eruption", [HELENS["id"]])
