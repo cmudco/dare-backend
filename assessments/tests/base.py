@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
@@ -12,7 +12,7 @@ from conversations.models import Conversation, Message
 from users.models import AccessCodeGroup
 
 
-class AssessmentTestCase(TestCase):
+class AssessmentFixtures:
     """An owner, a group with one member, and helpers to place the window around now."""
 
     @classmethod
@@ -64,3 +64,14 @@ class AssessmentTestCase(TestCase):
                 ),
             )
         return chat
+
+
+class AssessmentTestCase(AssessmentFixtures, TestCase):
+    pass
+
+
+class AssessmentSocketTestCase(AssessmentFixtures, TransactionTestCase):
+    """For async code whose database calls would close a TestCase's transaction."""
+
+    def setUp(self):
+        self.setUpTestData()

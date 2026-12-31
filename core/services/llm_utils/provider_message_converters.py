@@ -19,32 +19,21 @@ the two provider-native APIs that speak a different dialect:
 
 import base64
 import json
-import logging
 from copy import deepcopy
 from typing import Any, Dict, List, Optional, Tuple
 
 from google.genai import types
 
-from .vision_handlers import ClaudeVisionHandler
+from conversations.constants import ProviderTool
+from core.services.code_sandbox import ANTHROPIC_CODE_EXECUTION_TOOL
+from core.services.provider_tool_requests import TOOL_RELEASE_ROLE
 
-logger = logging.getLogger(__name__)
+from .vision_handlers import ClaudeVisionHandler
 
 # Google's documented bypass signature for function calls in histories that
 # were not produced by the live stream (transferred or DB-reconstructed
 # conversations). Gemini 3.x otherwise rejects unsigned function_call parts.
 GEMINI_HISTORY_THOUGHT_SIGNATURE = b"context_engineering_is_the_way_to_go"
-
-
-def _parse_arguments(arguments: Any) -> Dict[str, Any]:
-    """Best-effort parse of a tool-call arguments JSON string."""
-    if isinstance(arguments, dict):
-        return arguments
-    try:
-        parsed = json.loads(arguments or "{}")
-        return parsed if isinstance(parsed, dict) else {"value": parsed}
-    except (TypeError, ValueError):
-        logger.warning("Unparseable tool-call arguments; sending empty object")
-        return {}
 
 
 class ClaudeMessageConverter:
@@ -93,6 +82,28 @@ class ClaudeMessageConverter:
 
             _flush_tool_results()
 
+            if role == TOOL_RELEASE_ROLE:
+                converted.append(
+                    {
+                        "role": "system",
+                        "content": [
+                            {
+                                "type": "tool_addition",
+                                "tool": {
+                                    "type": "tool_definition",
+                                    "definition": (
+                                        ANTHROPIC_CODE_EXECUTION_TOOL
+                                        if tool == ProviderTool.CODE_SANDBOX
+                                        else definition
+                                    ),
+                                },
+                            }
+                            for tool, definition in message["tools"].items()
+                        ],
+                    }
+                )
+                continue
+
             if role == "assistant" and (
                 message.get("tool_calls") or message.get("provider_assistant_content")
             ):
@@ -122,7 +133,7 @@ class ClaudeMessageConverter:
                             "type": "tool_use",
                             "id": call.get("id", ""),
                             "name": function.get("name", ""),
-                            "input": _parse_arguments(function.get("arguments")),
+                            "input": json.loads(function["arguments"]),
                         }
                     )
                 converted.append({"role": "assistant", "content": blocks})
@@ -206,7 +217,7 @@ class GeminiMessageConverter:
                         types.Part(
                             function_call=types.FunctionCall(
                                 name=function.get("name", ""),
-                                args=_parse_arguments(function.get("arguments")),
+                                args=json.loads(function["arguments"]),
                             ),
                             thought_signature=signature_bytes,
                         )

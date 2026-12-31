@@ -7,7 +7,9 @@ from unittest.mock import AsyncMock, patch
 from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase, TransactionTestCase
 
+from artifacts.constants import ARTIFACT_TOOL_NAMES
 from conversations.constants import RagMode
+from conversations.models import LLM
 from core.services.dtos.builder import LLMQueryRequestBuilder
 from core.services.dtos.context_dto import ContextConfig
 from core.services.dtos.generation_dto import GenerationConfig
@@ -16,6 +18,7 @@ from core.services.dtos.request_dto import LLMQueryRequest
 from core.services.dtos.socratic_dto import SocraticConfig
 from core.services.llm_helpers.socratic_helpers import (
     AGENTIC_RETRIEVAL_DIRECTIVE,
+    PASSAGES_ARE_FOR_THIS_QUESTION,
     build_advanced_socratic_messages,
     build_classic_socratic_messages,
 )
@@ -23,7 +26,7 @@ from users.constants import AuthSourceChoice
 
 
 def _llm(provider="openai"):
-    return SimpleNamespace(provider=provider)
+    return LLM(provider=provider, supports_tools=provider != "llama")
 
 
 class SocraticBuilderGatingTests(SimpleTestCase):
@@ -61,10 +64,10 @@ class SocraticBuilderGatingTests(SimpleTestCase):
         request = self._build(
             rag_mode=RagMode.AGENTIC,
             artifacts_enabled=True,
+            skill="page",
             mcp_server_ids=[3, 9],
-            dare_tool_slugs=["create_chart", "search_documents", "generate_image"],
         )
-        self.assertFalse(request.generation.artifacts_enabled)
+        self.assertIsNone(request.generation.skill)
         self.assertEqual(request.mcp_server_ids, ())
         self.assertEqual(request.dare_tool_slugs, ("search_documents",))
 
@@ -79,7 +82,7 @@ class SocraticBuilderGatingTests(SimpleTestCase):
             llm=_llm(),
             platform=None,
         )
-        self.assertTrue(request.generation.artifacts_enabled)
+        self.assertLessEqual(ARTIFACT_TOOL_NAMES, set(request.dare_tool_slugs))
         self.assertEqual(request.mcp_server_ids, (3,))
 
 
@@ -103,6 +106,9 @@ def _socratic_request(rag_mode):
             },
         ),
     )
+
+
+FOUND = f"snippet text\n\n{PASSAGES_ARE_FOR_THIS_QUESTION}"
 
 
 class SocraticBuilderAgenticSkipTests(SimpleTestCase):
@@ -143,10 +149,10 @@ class SocraticBuilderAgenticSkipTests(SimpleTestCase):
             _socratic_request(RagMode.ADVANCED), self.processor
         )
         self.retrieval.assert_awaited_once()
-        self.assertIn("snippet text", result.messages[1]["content"])
+        self.assertIn(FOUND, result.messages[1]["content"])
         retrieval = self._stage(result, "retrieval")
         self.assertEqual(retrieval["mode"], RagMode.ADVANCED)
-        self.assertEqual(retrieval["chars"], len("snippet text"))
+        self.assertEqual(retrieval["chars"], len(FOUND))
 
     def test_advanced_agentic_skips_pre_injection(self):
         result = async_to_sync(build_advanced_socratic_messages)(
@@ -162,7 +168,36 @@ class SocraticBuilderAgenticSkipTests(SimpleTestCase):
             _socratic_request(RagMode.ADVANCED), self.processor
         )
         self.retrieval.assert_awaited_once()
-        self.assertIn("snippet text", result.messages[0]["content"])
+        self.assertIn(FOUND, result.messages[0]["content"])
+
+    def test_a_follow_up_is_searched_for_with_the_chat_before_it(self):
+        history = [
+            {"role": "user", "content": "Tell me about sense of place."},
+            {"role": "assistant", "content": "Which attributes matter to you?"},
+        ]
+        for builder in (
+            build_classic_socratic_messages,
+            build_advanced_socratic_messages,
+        ):
+            with (
+                self.subTest(builder=builder.__name__),
+                patch(
+                    f"{builder.__module__}.get_conversation_history",
+                    AsyncMock(return_value=history),
+                ),
+            ):
+                request = replace(
+                    _socratic_request(RagMode.ADVANCED),
+                    conversation=SimpleNamespace(bot_id=7, title="Tutor"),
+                )
+                async_to_sync(builder)(request, self.processor)
+                self.assertEqual(
+                    self.retrieval.call_args.kwargs["recent_turns"],
+                    [
+                        "user: Tell me about sense of place.",
+                        "assistant: Which attributes matter to you?",
+                    ],
+                )
 
     def test_trace_records_prompt_stage(self):
         result = async_to_sync(build_advanced_socratic_messages)(

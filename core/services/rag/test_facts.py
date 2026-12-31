@@ -8,6 +8,12 @@ def fact(subject, relation, target, step=1, file_name="a.pdf"):
 
 
 class FactsBlockTests(SimpleTestCase):
+    def test_tags_are_named_only_where_the_model_sees_them(self):
+        facts = [fact("Luffy", "crew_of", "Zoro")]
+
+        self.assertIn("[S#]", facts_block(facts))
+        self.assertNotIn("[S#]", facts_block(facts, show_tags=False))
+
     def test_repeated_statement_is_one_line_and_leads(self):
         block = facts_block(
             [

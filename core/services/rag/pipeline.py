@@ -6,7 +6,7 @@ Composes the stage classes into one flow:
     -> grounding -> token-budgeted, [S#]-cited assembly
 
 This is the single entry point callers use; it is deliberately thin — all heavy
-lifting lives in the stage classes (rules.md §2/§8). Advanced mode always runs
+lifting lives in the stage classes (rules.md). Advanced mode always runs
 query analysis, reranking, grounding, and trace capture; failures degrade safely.
 """
 
@@ -165,7 +165,12 @@ class RetrievalPipeline:
         reranked = candidates
         if rerank_on:
             working_k = request.top_k * 2 if exploratory else request.top_k
-            reranked = self.reranker.rerank(request.query, candidates, len(candidates))
+            # "What do those mean?" resembles no passage: a follow-up is ranked by
+            # the question it stands for.
+            question = request.query
+            if plan and request.recent_turns:
+                question = plan.rewritten_query or request.query
+            reranked = self.reranker.rerank(question, candidates, len(candidates))
         rerank_applied = any(chunk.rerank_score is not None for chunk in reranked)
 
         # 4) Conditional MMR — diversity for exploratory queries only. Pick
@@ -220,14 +225,13 @@ class RetrievalPipeline:
 
         # 5) Assemble cited, budget-bounded context.
         kept = []
-        citation_offset = (
-            request.citations.count if request.citations is not None else 0
-        )
+        kept_tags = []
 
-        def record_kept(position, chunk):
+        def record_kept(tag, chunk):
             kept.append(chunk)
+            kept_tags.append(tag)
             if on_keep is not None:
-                on_keep(position, chunk)
+                on_keep(tag, chunk)
 
         blocks = self.assembler.assemble(
             final, on_keep=record_kept, citations=request.citations
@@ -252,6 +256,7 @@ class RetrievalPipeline:
                         passages,
                     ),
                     question=f"{request.query} {plan.rewritten_query}",
+                    show_tags=not request.citations or request.citations.show_tags,
                 )
             except Exception:
                 logger.exception("Stored connections could not be loaded")
@@ -299,7 +304,7 @@ class RetrievalPipeline:
                 ),
                 expand_applied=expand_applied,
                 final=final,
-                citation_offset=citation_offset,
+                citation_tags=kept_tags,
                 walk=walk_trace,
                 stored_facts=fact_note.count("\n- "),
             )

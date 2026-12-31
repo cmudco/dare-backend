@@ -21,7 +21,7 @@ from django.shortcuts import redirect
 from django.utils import timezone
 from asgiref.sync import async_to_sync
 
-from common.permissions import IsResearcherOrAbove
+from common.permissions import IsResearcherOrAbove, IsSupervisorOrAbove
 from mcp.services.mcp_gateway import (
     TOOLS_CHANGED,
     announce_change,
@@ -30,10 +30,12 @@ from mcp.services.mcp_gateway import (
     open_session,
     session_known,
 )
-from mcp.constants import MCPAuthType
+from mcp.constants import MCPAuthType, MCPServerReview
 from mcp.models import MCPServer, UserMCPConnection, MCPToolExecution
+from mcp.api.ask_dare import SERVICE_CALLS, SERVICES
 from mcp.api.serializers import (
     MCPServerCreateSerializer,
+    MCPServerReviewSerializer,
     MCPServerSerializer,
     UserMCPConnectionSerializer,
     UserMCPConnectionCreateSerializer,
@@ -43,9 +45,13 @@ from mcp.api.serializers import (
     ConnectionTestResultSerializer,
     OAuthStartSerializer,
 )
+from mcp.services.connection_news import connection_changed
 from mcp.services.credential_service import MCPCredentialService
 from mcp.services.mcp_manager import mcp_manager, MCPManagerError
 from mcp.services.oauth_service import mcp_oauth_service, MCPOAuthError
+from mcp.services.server_access import (reviews_servers, user_connections,
+                                        visible_servers)
+from research.api.permissions import IsResearchFeatureEnabled
 from research.models import ResearchProject
 from research.services.tool_readiness import mark_tools_connected
 
@@ -65,23 +71,47 @@ class MCPServerViewSet(
     - GET /mcp/api/servers/ - List all active servers
     - GET /mcp/api/servers/{slug}/ - Get server details
     - GET /mcp/api/servers/{slug}/tools/ - Get tools for a server (requires connection)
+    - POST /mcp/api/servers/{slug}/approve/ - Show a pending server to everyone (reviewers)
     """
     serializer_class = MCPServerSerializer
     permission_classes = [IsAuthenticated]
+    ask_dare = SERVICES
     lookup_field = 'slug'
 
     def get_permissions(self):
         if self.action == 'create':
             return [IsResearcherOrAbove()]
+        if self.action == 'approve':
+            return [IsSupervisorOrAbove()]
         return [permission() for permission in self.permission_classes]
 
     def get_serializer_class(self):
         if self.action == 'create':
             return MCPServerCreateSerializer
+        if reviews_servers(self.request.user):
+            return MCPServerReviewSerializer
         return MCPServerSerializer
 
     def get_queryset(self):
-        return MCPServer.active_objects.all()
+        return visible_servers(self.request.user).select_related('created_by')
+
+    def perform_create(self, serializer):
+        user = self.request.user
+        serializer.save(
+            created_by=user,
+            review_status=(
+                MCPServerReview.APPROVED
+                if reviews_servers(user)
+                else MCPServerReview.PENDING
+            ),
+        )
+
+    @action(detail=True, methods=['post'], url_path='approve')
+    def approve(self, request, slug=None):
+        server = self.get_object()
+        server.review_status = MCPServerReview.APPROVED
+        server.save(update_fields=['review_status', 'updated_at'])
+        return Response(self.get_serializer(server).data)
 
     @action(detail=True, methods=['get'], url_path='tools')
     def tools(self, request, slug=None):
@@ -94,10 +124,7 @@ class MCPServerViewSet(
         server = self.get_object()
 
         # Check user has a connection
-        connection = UserMCPConnection.active_objects.filter(
-            user=request.user,
-            server=server
-        ).first()
+        connection = user_connections(request.user).filter(server=server).first()
 
         if not connection or not _connection_has_auth(connection):
             return Response(
@@ -179,9 +206,7 @@ class UserMCPConnectionViewSet(viewsets.ModelViewSet):
     lookup_url_kwarg = 'server_slug'
 
     def get_queryset(self):
-        return UserMCPConnection.active_objects.filter(
-            user=self.request.user
-        ).select_related('server')
+        return user_connections(self.request.user)
 
     def get_serializer_class(self):
         if self.action == 'create':
@@ -203,6 +228,7 @@ class UserMCPConnectionViewSet(viewsets.ModelViewSet):
         connection.is_active = False
         connection.encrypted_credentials = {}
         connection.save(update_fields=['is_active', 'encrypted_credentials', 'updated_at'])
+        connection_changed(connection)
 
         return Response(
             {'message': f'Disconnected from {connection.server.name}'},
@@ -303,6 +329,7 @@ class MCPToolExecutionViewSet(viewsets.ReadOnlyModelViewSet):
     """
     serializer_class = MCPToolExecutionSerializer
     permission_classes = [IsAuthenticated]
+    ask_dare = SERVICE_CALLS
 
     def get_queryset(self):
         queryset = MCPToolExecution.active_objects.filter(
@@ -336,8 +363,8 @@ def oauth_callback(request):
 
     try:
         state_data = mcp_oauth_service.pop_state(state)
-        server = MCPServer.active_objects.get(slug=state_data["server_slug"])
         user = get_user_model().objects.get(id=state_data["user_id"])
+        server = visible_servers(user).get(slug=state_data["server_slug"])
         token = async_to_sync(mcp_oauth_service.exchange_code)(
             server=server,
             code=code,
@@ -362,6 +389,7 @@ def oauth_callback(request):
             'is_deleted',
             'updated_at',
         ])
+        connection_changed(connection)
     except (MCPServer.DoesNotExist, get_user_model().DoesNotExist):
         return _oauth_callback_response("", "error", "OAuth connection target no longer exists")
     except MCPOAuthError as e:
@@ -431,7 +459,11 @@ class MCPGatewayView(APIView):
     POST /mcp/api/gateway/  — one MCP JSON-RPC message.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsAuthenticated,
+        IsResearcherOrAbove,
+        IsResearchFeatureEnabled,
+    ]
     parser_classes = [JSONParser]
     renderer_classes = [JSONRenderer]
 
@@ -492,10 +524,7 @@ class QuillmarkQuillsView(APIView):
         if not server or not server.remote_url:
             return Response({"quills": []})
 
-        connection = UserMCPConnection.active_objects.filter(
-            user=request.user,
-            server=server,
-        ).first()
+        connection = user_connections(request.user).filter(server=server).first()
         if not connection or not _connection_has_auth(connection):
             return Response(
                 {"error": "Connect the Quillmark MCP server first."},

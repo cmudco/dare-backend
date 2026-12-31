@@ -25,6 +25,7 @@ hidden uses of the selected chat model.
 | Rolling conversation summary | After each configured group of completed assistant replies; default group size is five | Shared background model | `BackgroundModelService`; queued on the default worker | Yes |
 | Memory extraction | After eligible chat turns and during user-requested historical import | Shared background model | `BackgroundModelService`; queued on the memory worker | Yes |
 | Advanced RAG query analysis | Before retrieval when Advanced RAG is enabled; produces intent, keywords, rewrite, and HyDE text | Shared background model | `BackgroundModelService`; falls back to the raw query if analysis fails | Yes |
+| Ask DARE | When a user asks it something | `ASSISTANT_MODEL_IDENTIFIER`, GPT-6 Luna by default | The platform's provider key; nothing is charged to the user | No |
 | Memory embeddings | When a memory statement is stored and when memory retrieval embeds a query | `text-embedding-3-small`, 512 dimensions | Direct OpenAI client using the server OpenAI key | No |
 | Document/library embeddings | During chunk ingestion and semantic document queries | `text-embedding-3-large`, normally 3,072 dimensions | Direct OpenAI helper using the server OpenAI key | No |
 | Advanced RAG reranking | After candidate retrieval | `BAAI/bge-reranker-v2-m3` by default | Local `sentence-transformers` CrossEncoder | No |

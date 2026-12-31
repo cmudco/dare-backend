@@ -17,7 +17,7 @@ def serialize_persisted_result(raw_result: Dict) -> str:
         "original_chars": len(serialized),
         "content_preview": serialized[: MAX_PERSISTED_RESULT_CHARS - 500],
     }
-    for key in ("success", "artifactId", "artifact_id", "message", "error"):
+    for key in ("success", "message", "error"):
         if key in raw_result:
             compact_result[key] = raw_result[key]
 

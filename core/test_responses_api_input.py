@@ -37,3 +37,29 @@ class ResponsesApiInputTests(SimpleTestCase):
                 },
             ],
         )
+
+    def test_the_mark_stands_on_the_last_question_with_an_answer(self):
+        items = OpenAIMessageFormatter.format_for_responses_api(
+            [
+                {"role": "user", "content": "How big is the budget?"},
+                {"role": "assistant", "content": "$18.4 million."},
+                {"role": "user", "content": "Passage found for the next question"},
+                {"role": "user", "content": "And for potholes?"},
+            ]
+        )
+        question, *others = items
+        rest = [dict(item) for item in others]
+
+        OpenAIMessageFormatter.mark_what_comes_again(items)
+
+        self.assertEqual(
+            question["content"],
+            [
+                {
+                    "type": "input_text",
+                    "text": "How big is the budget?",
+                    "prompt_cache_breakpoint": {"mode": "explicit"},
+                }
+            ],
+        )
+        self.assertEqual(others, rest)

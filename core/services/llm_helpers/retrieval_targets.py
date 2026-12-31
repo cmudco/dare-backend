@@ -13,39 +13,87 @@ trace exactly once even when the model searches repeatedly in a turn.
 """
 
 import logging
-from typing import Any
+from collections import Counter
+from typing import Any, Dict, Optional, Tuple
 
+from conversations.constants import ConversationSource
+from conversations.models import Conversation, Snippet
 from core.services.llm_helpers.db_helpers import (
     save_document_snippet,
     save_library_snippet,
     save_retrieval_trace,
 )
-from core.services.rag.dtos import CitationCounter
+from core.services.rag.dtos import CitationLedger, citation_source
 from files.models import File
 from workflows.models import WorkflowStepSnippet
 
 logger = logging.getLogger(__name__)
 
 
-class TransientRetrievalTarget:
-    """Own citations when retrieval has no persisted chat or workflow host."""
+def tags_given(conversation_id: Any) -> Tuple[Dict[Tuple[str, int], int], int]:
+    """The tag of each passage the conversation was given, and the highest number used.
 
-    def __init__(self):
-        self.citations = CitationCounter()
+    Replies from before tags were saved numbered their passages from 1, each on its own.
+    """
+    rows = Snippet.active_objects.filter(
+        message__conversation_id=conversation_id
+    ).values_list(
+        "message_id",
+        "file_id",
+        "library_id",
+        "source_ref",
+        "chunk_index",
+        "citation_tag",
+    )
+    tags = {}
+    untagged = Counter()
+    for message_id, file_id, library_id, source_ref, chunk_index, tag in rows:
+        if tag is None:
+            untagged[message_id] += 1
+        else:
+            tags[citation_source(file_id, library_id, source_ref), chunk_index] = tag
+    return tags, max([0, *tags.values(), *untagged.values()])
+
+
+def shows_tags(conversation_id: Any) -> bool:
+    """Socratic Bots answers read as plain chat, without [S#] tags."""
+    source = (
+        Conversation._base_manager.filter(pk=conversation_id)
+        .values_list("source", flat=True)
+        .first()
+    )
+    return source != ConversationSource.SOCRATIC_BOTS
+
+
+class TransientRetrievalTarget:
+    """Own citations when retrieval has no persisted chat or workflow host.
+
+    ``citations`` is given when others number their passages for the same answer, as
+    the seats of a panel do. Whoever shares it has already filled it.
+    """
+
+    def __init__(self, citations: Optional[CitationLedger] = None):
+        self.citations = CitationLedger() if citations is None else citations
+        self._is_shared = citations is not None
         self._agentic_reset_done = False
 
     def reset_trace(self):
-        self.citations.count = 0
+        """Start a turn; reads the database, so call it from sync code."""
+        if not self._is_shared:
+            self.fill_citations()
+
+    def fill_citations(self):
+        self.citations.reset({})
 
     def begin_agentic_search(self):
         if not self._agentic_reset_done:
             self.reset_trace()
             self._agentic_reset_done = True
 
-    def save_document_snippet(self, chunk):
+    def save_document_snippet(self, tag, chunk):
         pass
 
-    def save_library_snippet(self, chunk):
+    def save_library_snippet(self, tag, chunk):
         pass
 
     def save_trace(self, payload):
@@ -55,8 +103,10 @@ class TransientRetrievalTarget:
 class ChatRetrievalTarget(TransientRetrievalTarget):
     """Persists snippets and trace on a chat ``Message``."""
 
-    def __init__(self, message: Any) -> None:
-        super().__init__()
+    def __init__(
+        self, message: Any, citations: Optional[CitationLedger] = None
+    ) -> None:
+        super().__init__(citations)
         self.message = message
         self._agentic_reset_done = False
 
@@ -65,6 +115,10 @@ class ChatRetrievalTarget(TransientRetrievalTarget):
         self.message.retrieval_trace = None
         super().reset_trace()
 
+    def fill_citations(self) -> None:
+        chat = self.message.conversation_id
+        self.citations.reset(*tags_given(chat), show_tags=shows_tags(chat))
+
     def begin_agentic_search(self) -> None:
         """Clear the previous generation's trace, once per turn."""
         if self._agentic_reset_done:
@@ -72,11 +126,11 @@ class ChatRetrievalTarget(TransientRetrievalTarget):
         self._agentic_reset_done = True
         self.reset_trace()
 
-    def save_document_snippet(self, chunk: Any) -> None:
-        save_document_snippet(self.message, chunk)
+    def save_document_snippet(self, tag: int, chunk: Any) -> None:
+        save_document_snippet(self.message, tag, chunk)
 
-    def save_library_snippet(self, chunk: Any) -> None:
-        save_library_snippet(self.message, chunk)
+    def save_library_snippet(self, tag: int, chunk: Any) -> None:
+        save_library_snippet(self.message, tag, chunk)
 
     def save_trace(self, payload: Any) -> None:
         save_retrieval_trace(self.message, payload)
@@ -85,8 +139,10 @@ class ChatRetrievalTarget(TransientRetrievalTarget):
 class WorkflowRetrievalTarget(TransientRetrievalTarget):
     """Persists snippets and trace on a ``WorkflowRunStep``."""
 
-    def __init__(self, run_step: Any) -> None:
-        super().__init__()
+    def __init__(
+        self, run_step: Any, citations: Optional[CitationLedger] = None
+    ) -> None:
+        super().__init__(citations)
         self.run_step = run_step
         self._agentic_reset_done = False
 
@@ -100,7 +156,7 @@ class WorkflowRetrievalTarget(TransientRetrievalTarget):
         self._agentic_reset_done = True
         self.reset_trace()
 
-    def save_document_snippet(self, chunk: Any) -> None:
+    def save_document_snippet(self, tag: int, chunk: Any) -> None:
         """Best-effort, never raises — mirrors the chat snippet helpers."""
         try:
             file = File.active_objects.get(id=int(chunk.file_id))
@@ -119,7 +175,7 @@ class WorkflowRetrievalTarget(TransientRetrievalTarget):
         except Exception as exc:
             logger.warning("Failed to save workflow document snippet: %s", exc)
 
-    def save_library_snippet(self, chunk: Any) -> None:
+    def save_library_snippet(self, tag: int, chunk: Any) -> None:
         try:
             WorkflowStepSnippet.active_objects.create(
                 workflow_run_step=self.run_step,

@@ -118,6 +118,7 @@ class TranscriptRowSerializer(serializers.Serializer):
     role = serializers.CharField()
     model = serializers.CharField()
     text = serializers.CharField()
+    made = serializers.CharField(allow_blank=True)
     original_text = serializers.CharField(allow_blank=True)
     is_edited = serializers.BooleanField()
     is_regenerated = serializers.BooleanField()

@@ -1,6 +1,16 @@
 from rest_framework import serializers
 
-from libraries.models import SharedLibrary
+from libraries.models import SharedLibrary, UserLibraryAccess
+
+
+class AddedLibraryField(serializers.PrimaryKeyRelatedField):
+    """Accepts only the libraries the user who asks has added."""
+
+    def get_queryset(self):
+        added = UserLibraryAccess.active_objects.filter(
+            user=self.context["request"].user
+        )
+        return super().get_queryset().filter(pk__in=added.values("library_id"))
 
 
 class SharedLibrarySerializer(serializers.ModelSerializer):

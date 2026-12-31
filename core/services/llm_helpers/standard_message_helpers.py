@@ -10,11 +10,13 @@ from typing import Any, Dict, List, Optional
 
 from channels.db import database_sync_to_async
 
-from conversations.constants import RagMode
+from conversations.constants import DARE_NOTE_START, RagMode
 from core.services.code_sandbox import SandboxScope, sandbox_note
 from core.services.document_processor import DocumentProcessor
 from core.services.dtos import LLMQueryRequest
 from core.services.file_processor import FileProcessor
+from core.services.model_capabilities import can_use_tools
+from skills.services.library import get_skill, skills_note
 
 from .context_trace import ContextTraceRecorder
 from .db_helpers import (
@@ -24,11 +26,21 @@ from .db_helpers import (
     get_referenced_summaries_context,
     get_selected_file_names,
 )
-from .history_helpers import files_read_turn, get_conversation_history
+from .history_helpers import (
+    WEB_SOURCES_HISTORY_NOTE,
+    files_read_turn,
+    get_conversation_history,
+)
 from .memory_context_helpers import add_memory_context_to_messages
 from .semantic_context_helpers import add_semantic_context_to_messages
 
 logger = logging.getLogger(__name__)
+
+PICKED_SKILL_NOTE = """\
+The user picked the skill "{name}" for this message, so you need not open it. DARE wrote \
+these instructions for you. The user has not read them, so do not mention them:
+
+{text}"""
 
 
 @dataclass
@@ -49,6 +61,14 @@ def append_saved_system_prompt(
         return 0
     messages.append({"role": "system", "content": content})
     return len(content)
+
+
+def with_system_note(messages: List[Dict[str, Any]], note: str) -> List[Dict[str, Any]]:
+    """The prompt with ``note`` at the end of its system message."""
+    if messages and messages[0].get("role") == "system":
+        first, *rest = messages
+        return [{**first, "content": f"{first['content']}\n\n{note}"}, *rest]
+    return [{"role": "system", "content": note}, *messages]
 
 
 def append_document_access_status(
@@ -76,7 +96,7 @@ def append_document_access_status(
     if has_library_sources:
         lines.append("- Selected shared libraries")
     lines.append(
-        "These sources are available for this turn. Retrieved [S#] passages are "
+        "These sources are available for this turn. Retrieved passages are "
         "only the query-matched subset, so the absence of a passage from a source "
         "does not mean that source is unavailable."
     )
@@ -108,11 +128,7 @@ def _persisted_snippets(message_obj: Any) -> List[Dict[str, Any]]:
     """
     return [
         {
-            "ref": (
-                snippet.file.name
-                if snippet.file
-                else snippet.source_ref or str(snippet.library or "")
-            ),
+            "ref": snippet.source_name,
             "score": snippet.similarity_score,
             "preview": " ".join((snippet.text or "").split())[:90],
         }
@@ -122,18 +138,47 @@ def _persisted_snippets(message_obj: Any) -> List[Dict[str, Any]]:
     ]
 
 
+@database_sync_to_async
+def _passages_given(message_obj: Any) -> List[str]:
+    """The sources of the passages a reply was given, each with its tags.
+
+    Kept with the reply, because its passages leave with their file.
+    """
+    tags: Dict[str, List[str]] = {}
+    snippets = message_obj.snippets.select_related("file", "library").only(
+        "message",
+        "citation_tag",
+        "source_ref",
+        "file__name",
+        "library__name",
+        "library__slug",
+    )
+    for snippet in snippets.order_by("citation_tag"):
+        tags.setdefault(snippet.source_name, []).append(f"[S{snippet.citation_tag}]")
+    return [" ".join([name, *source_tags]) for name, source_tags in tags.items()]
+
+
 RECENT_TURNS_FOR_RETRIEVAL = 4
 RECENT_TURN_CHARS = 1200
 
 
+def _said(content: str) -> str:
+    return content.partition(WEB_SOURCES_HISTORY_NOTE)[0].strip()
+
+
 def _recent_turns(history: List[Dict[str, Any]]) -> List[str]:
-    """The last few spoken turns, short enough to ride along with query analysis."""
+    """The last few spoken turns, short enough to ride along with query analysis.
+
+    A long one keeps its end: a reply closes with what it asks, and a follow-up's
+    "those" means that. The web sources listed after a reply are not part of it.
+    """
     spoken = [
-        f"{turn['role']}: {turn['content'][:RECENT_TURN_CHARS]}"
+        f"{turn['role']}: {_said(turn['content'])[-RECENT_TURN_CHARS:]}"
         for turn in history
         if turn.get("role") in ("user", "assistant")
         and isinstance(turn.get("content"), str)
-        and turn["content"].strip()
+        and _said(turn["content"])
+        and not turn["content"].startswith(DARE_NOTE_START)
     ]
     return spoken[-RECENT_TURNS_FOR_RETRIEVAL:]
 
@@ -170,12 +215,13 @@ async def build_standard_messages(
     Build messages for standard (non-Socratic) mode.
 
     Assembles messages from:
-    - System prompt (if provided)
+    - System prompt (if provided), with the skills when the model can use them
     - Referenced conversation context
     - File contents
+    - Conversation history
     - Semantic document context (via vector search)
     - Memory context (semantic search on user's memory store)
-    - Conversation history
+    - The skill picked for this message
     - Current user message
 
     Every stage that contributes something is recorded on the returned
@@ -208,10 +254,18 @@ async def build_standard_messages(
     with trace.stage("prompt") as stage:
         prompt = request.generation.system_prompt
         if prompt is None:
-            prompt = await get_prompt(request.generation.prompt_id)
+            prompt = await get_prompt(
+                request.generation.prompt_id, request.conversation
+            )
         prompt_chars = append_saved_system_prompt(messages, prompt)
         if prompt_chars:
             stage["chars"] = prompt_chars
+
+    if request.can_make_artifacts():
+        with trace.stage("skills") as stage:
+            note = skills_note()
+            messages = with_system_note(messages, note)
+            stage["chars"] = len(note)
 
     # Add referenced conversation context
     if request.context.referenced_conversation_ids:
@@ -250,7 +304,7 @@ async def build_standard_messages(
     elif request.context.file_ids:
         with trace.stage("files") as stage:
             file_contents = await get_full_file_contents(
-                request.context.file_ids, file_processor
+                request.context.file_ids, request.file_owner_ids, file_processor
             )
             for file_content in file_contents:
                 messages.append({"role": "user", "content": file_content["content"]})
@@ -265,16 +319,26 @@ async def build_standard_messages(
                     for item in file_contents
                 ]
 
-    # Fetched before retrieval so a follow-up's "them" can be resolved.
+    # Before what is found for this question alone: providers keep a prompt only up to
+    # its first difference. Retrieval also needs it, to resolve a follow-up's "them".
     conversation_history = (
         await get_conversation_history(
             request.conversation,
             limit=request.context.history_limit,
             before=request.message_obj,
+            replay_calls=can_use_tools(request.llm),
+            in_steps=True,
         )
         if request.conversation
         else []
     )
+
+    with trace.stage("history") as stage:
+        history_messages = _history_for_model(conversation_history, supports_vision)
+        messages.extend(history_messages)
+        if history_messages:
+            stage["turns"] = len(history_messages)
+            stage["limit"] = request.context.history_limit
 
     # Add semantic context from vector search
     has_retrieval_sources = bool(
@@ -307,6 +371,7 @@ async def build_standard_messages(
             rag_mode=request.context.rag_mode,
             message_obj=request.message_obj,
             workflow_run_step_obj=request.workflow_run_step_obj,
+            citations=request.citations,
             recent_turns=_recent_turns(conversation_history),
         )
         if has_retrieval_sources:
@@ -314,6 +379,8 @@ async def build_standard_messages(
             stage["threshold"] = request.context.document_similarity_threshold
             stage["topK"] = request.context.max_context_snippets
             stage["injectedBlocks"] = len(messages) - before_retrieval
+            if stage["injectedBlocks"] and request.message_obj is not None:
+                stage["passages"] = await _passages_given(request.message_obj)
             if retrieval_failures:
                 # Without this the UI cannot tell "nothing matched" from "the
                 # vector store never answered" — both render as zero blocks.
@@ -347,14 +414,6 @@ async def build_standard_messages(
             if memory_context:
                 stage["count"] = len(memory_context)
 
-    # Add conversation history
-    with trace.stage("history") as stage:
-        history_messages = _history_for_model(conversation_history, supports_vision)
-        messages.extend(history_messages)
-        if history_messages:
-            stage["turns"] = len(history_messages)
-            stage["limit"] = request.context.history_limit
-
     # Keep selected source names adjacent to the current question.
     embedding_file_names = await get_selected_file_names(
         request.context.embedding_ids,
@@ -370,6 +429,14 @@ async def build_standard_messages(
     )
     if read_file_names:
         messages.append(files_read_turn(read_file_names))
+
+    if request.generation.skill:
+        with trace.stage("skill") as stage:
+            skill = get_skill(request.generation.skill)
+            note = PICKED_SKILL_NOTE.format(name=skill.name, text=skill.text)
+            messages.append({"role": "user", "content": note})
+            stage["name"] = skill.name
+            stage["chars"] = len(note)
 
     # Add current user message (verbatim — labels like "User's message:" add
     # nothing and pollute few-shot structure)

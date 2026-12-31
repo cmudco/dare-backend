@@ -23,12 +23,14 @@ from rest_framework.views import APIView
 
 from config import env
 from users.api.serializers import SsoCodeSerializer, SsoConfigSerializer
+from users.constants import AuthSourceChoice
 from users.services.oidc_service import (frontend_callback_url,
                                          frontend_login_error_url,
                                          issue_login_code, oidc_enabled,
                                          redeem_login_code,
                                          verified_id_token_claims)
 from users.sso import tokens_for
+from users.utils import get_platform_access_permission
 
 
 class OIDCAdapter(OpenIDConnectOAuth2Adapter):
@@ -83,13 +85,17 @@ def sso_login(request):
 
 def sso_complete(request):
     """
-    Ends the provider round trip. The session it left on this host is swapped
-    for a one-time code, because tokens must not travel in a URL.
+    Ends the provider round trip. The signed-in session it left on this host is
+    swapped for a one-time code, because tokens must not travel in a URL. The
+    code works only in this browser, whose new session records it.
     """
     if not request.user.is_authenticated:
         return redirect(frontend_login_error_url("session_missing"))
-    code = issue_login_code(request.user)
+    user = request.user
     logout(request)
+    if not get_platform_access_permission(user, AuthSourceChoice.DARE):
+        return redirect(frontend_login_error_url("domain_not_allowed"))
+    code = issue_login_code(request.session, user)
     return redirect(frontend_callback_url(code))
 
 
@@ -111,7 +117,7 @@ class SsoTokenView(APIView):
     def post(self, request):
         serializer = SsoCodeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        user = redeem_login_code(serializer.validated_data["code"])
+        user = redeem_login_code(request.session, serializer.validated_data["code"])
         if user is None:
             return Response(
                 {"detail": "This sign-in link has expired. Please sign in again."},

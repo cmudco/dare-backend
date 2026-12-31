@@ -23,6 +23,7 @@ from core.services.llm_helpers.semantic_context_helpers import (
     run_document_search,
     run_library_search,
 )
+from core.services.rag.assembler import GROUNDING_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -84,27 +85,28 @@ class RetrievalToolExecutor:
         # this turn must be cleared once per turn; multiple search calls
         # within the same turn keep appending.
         target = target if target is not None else TransientRetrievalTarget()
-        target.begin_agentic_search()
+        await sync_to_async(target.begin_agentic_search)()
 
         document_processor = DocumentProcessor()
         blocks = []
         failures = []
 
         if scope.embedding_ids or scope.tag_ids or scope.folder_ids:
-            file_ids = await collect_embedding_file_ids(
+            files_by_owner = await collect_embedding_file_ids(
                 list(scope.embedding_ids),
                 list(scope.tag_ids),
                 list(scope.folder_ids),
                 scope.user_id,
+                scope.file_owner_id,
             )
-            if file_ids:
+            for owner_id, owner_file_ids in files_by_owner.items():
                 try:
                     blocks.extend(
                         await sync_to_async(run_document_search)(
                             document_processor=document_processor,
                             query=query,
-                            file_ids=sorted(file_ids),
-                            vector_user_id=scope.file_owner_id or scope.user_id,
+                            file_ids=owner_file_ids,
+                            vector_user_id=owner_id,
                             payer_user_id=scope.user_id,
                             payer_bot_id=scope.payer_bot_id,
                             max_context_snippets=top_k,
@@ -141,8 +143,11 @@ class RetrievalToolExecutor:
             "partial": bool(failures and blocks),
             "errors": failures,
             "query": query,
-            "passages_found": sum(block.startswith("[S") for block in blocks),
+            "passages_found": sum(
+                not block.startswith(GROUNDING_PREFIX) for block in blocks
+            ),
             "blocks": blocks,
+            "cite": target.citations.show_tags,
         }
 
 

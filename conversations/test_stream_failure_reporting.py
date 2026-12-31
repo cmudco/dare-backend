@@ -31,6 +31,8 @@ class StreamFailureReportingTests(SimpleTestCase):
                         tools=None,
                         memory_context=[],
                         context_trace=None,
+                        ai_service=SimpleNamespace(billing_mode="wallet"),
+                        held_tools={},
                         llm=SimpleNamespace(
                             identifier="gemini-3.8-flash", provider="gemini"
                         ),
@@ -71,7 +73,7 @@ class StreamFailureReportingTests(SimpleTestCase):
                 coordinator = MessageCoordinator.__new__(MessageCoordinator)
                 coordinator.user = None
                 coordinator.conversation = SimpleNamespace(
-                    id=1, bot_id=2, history_limit=0
+                    id=1, bot_id=2, file_owner_id=None, history_limit=0
                 )
                 coordinator.platform = "SocraticBots"
                 coordinator.send = AsyncMock()
@@ -84,14 +86,23 @@ class StreamFailureReportingTests(SimpleTestCase):
                 )
                 coordinator._save_usage_breakdown = AsyncMock()
                 coordinator._finalize_message = AsyncMock()
+                coordinator._settle_open_calls = AsyncMock()
+                coordinator._record_error = AsyncMock()
                 request = MagicMock()
                 request.requires_audio_transcription.return_value = False
                 request.requires_image_generation.return_value = False
                 request.context.history_limit = 0
-                message = SimpleNamespace(id=42, created_at=timezone.now())
+                message = SimpleNamespace(
+                    id=42,
+                    created_at=timezone.now(),
+                    artifacts=SimpleNamespace(aexists=AsyncMock(return_value=False)),
+                )
                 with patch(
                     "conversations.services.message_coordinator.LLMQueryRequestBuilder.from_message_data",
                     return_value=request,
+                ), patch(
+                    "conversations.services.message_coordinator.offers_result_search",
+                    return_value=False,
                 ), self.assertLogs(
                     "conversations.services.message_coordinator", level="ERROR"
                 ) as logs:
@@ -102,3 +113,4 @@ class StreamFailureReportingTests(SimpleTestCase):
                 self.assertEqual(logs.records[0].stream_failure, "empty_response")
                 self.assertEqual(logs.records[0].message_id, 42)
                 coordinator._finalize_message.assert_awaited_once()
+                coordinator._settle_open_calls.assert_awaited_once_with([42])

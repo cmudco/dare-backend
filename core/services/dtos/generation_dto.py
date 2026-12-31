@@ -1,7 +1,7 @@
 """Generation configuration DTO for LLM requests."""
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -21,12 +21,13 @@ class GenerationConfig:
         web_search_enabled: Enable web search tool
         web_fetch_enabled: Enable Claude web fetch for explicit URLs/PDFs
         code_sandbox_enabled: Let OpenAI or Claude run Python on the full-text files
+        held_tools: Provider tools the model must ask the user for before using
         image_generation_enabled: Enable image generation
         image_generation_settings: Image settings (size, quality)
         audio_transcription_enabled: Enable audio transcription (Whisper)
         audio_transcription_settings: Whisper settings (language)
         structured_spec: JSON schema for structured output
-        artifacts_enabled: Enable artifact generation for long-form content
+        skill: Name of the skill the user picked for this message
     """
 
     temperature: float = 0.7
@@ -37,12 +38,13 @@ class GenerationConfig:
     web_search_enabled: bool = False
     web_fetch_enabled: bool = False
     code_sandbox_enabled: bool = False
+    held_tools: Tuple[str, ...] = ()
     image_generation_enabled: bool = False
     image_generation_settings: Optional[Dict[str, Any]] = None
     audio_transcription_enabled: bool = False
     audio_transcription_settings: Optional[Dict[str, Any]] = None
     structured_spec: Optional[Dict[str, Any]] = None
-    artifacts_enabled: bool = False
+    skill: Optional[str] = None
 
     def __post_init__(self):
         """Validate generation parameters."""
@@ -60,7 +62,3 @@ class GenerationConfig:
     def is_audio_transcription_request(self) -> bool:
         """Check if this is an audio transcription request."""
         return self.audio_transcription_enabled
-
-    def is_artifact_request(self) -> bool:
-        """Check if this is an artifact generation request."""
-        return self.artifacts_enabled

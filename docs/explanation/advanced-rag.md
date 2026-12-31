@@ -40,7 +40,7 @@ flowchart LR
 
 | # | Mistake | Then | Now |
 |---|---|:---:|:---:|
-| 1 | Parsing loses tables/layout | No | PyMuPDF structure-aware (PyPDF2 fallback) |
+| 1 | Parsing loses tables/layout | No | PyMuPDF structure-aware (pypdf fallback) |
 | 2 | Whole-doc stuffing | Yes | Yes |
 | 3 | Fixed tiny chunking | No | matched to CMU (~350 tok) |
 | 4 | Raw question embedded | No | query analysis |
@@ -56,7 +56,7 @@ flowchart LR
 
 ### The parsing upgrade (mistake #1), verified
 
-`core/services/file_readers.py::read_pdf` uses **PyMuPDF**, with PyPDF2 as the fallback:
+`core/services/file_readers.py::read_pdf` uses **PyMuPDF**, with pypdf as the fallback:
 
 - **Paragraph structure.** Joining pages with a single space makes one flat blob; PyMuPDF keeps text-block boundaries, so the splitter cuts on real paragraph edges. Barabási-Albert 1999 (two-column arXiv): 1 block → **294 blocks**, reading order verified contiguous across columns. The HRM report: 1 blob → **224 blocks** with headings intact.
 - **Tables come out as markdown.** `page.find_tables()` → `to_markdown()` emits each table once at its reading position instead of flattened word soup. Proven end-to-end: a ruled pension-ledger PDF ingested through the real RQ worker path put `|366181|Harriet Fields|$12.00|` in a chunk; the query "monthly pension rate for certificate 366181" then hit it at **hybrid 1.000** (dense alone: 0.477 — the BM25 leg catches the exact number).
@@ -149,7 +149,7 @@ The document path went from 500 chars (~96 tok) to **1,500 chars / 180 overlap (
 
 | File | Change |
 |---|---|
-| `core/services/file_readers.py` | structure-aware PDF parse (`read_pdf`: PyMuPDF, PyPDF2 fallback) |
+| `core/services/file_readers.py` | structure-aware PDF parse (`read_pdf`: PyMuPDF, pypdf fallback) |
 | `users/migrations/0035_bump_legacy_chunk_defaults.py` | legacy 500/100 user rows → CMU-matched defaults |
 | `core/services/rag/reranker.py` | lazy, flag-gated local cross-encoder |
 | `core/services/rag/query_analyzer.py` | structured query plan through the shared background-model service |

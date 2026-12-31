@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 592" width="720" height="592" role="img" aria-labelledby="t d" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" text-anchor="middle">
+<title id="t">How Ask DARE answers a question</title>
+<desc id="d">The model goes back and forth between the manual, quick lookups and the DARE MCP, for up to six rounds. Only the MCP prepares changes, and those wait on a card for the user's press.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M2 1.5 8 5 2 8.5" fill="none" stroke="#9a9a9a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect width="720" height="592" rx="14" fill="#191919"/>
+<rect x="250" y="36" width="220" height="60" rx="9" fill="#191919" stroke="#4a4a4a"/><text x="360.0" y="62" fill="#f2f2f2" font-size="15" font-weight="600">Your question</text><text x="360.0" y="81" fill="#c4c4c4" font-size="12.5">Plus the open page</text>
+<line x1="360" y1="98" x2="360" y2="134" stroke="#9a9a9a" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="200" y="138" width="320" height="60" rx="9" fill="#3c3489" stroke="#afa9ec"/><text x="360.0" y="164" fill="#dcdafb" font-size="15" font-weight="600">Ask DARE, the model</text><text x="360.0" y="183" fill="#afa9ec" font-size="12.5">Picks the next step itself</text>
+<line x1="250" y1="202" x2="150" y2="252" stroke="#9a9a9a" stroke-width="1.6" marker-end="url(#a)" marker-start="url(#a)"/>
+<line x1="360" y1="202" x2="360" y2="252" stroke="#9a9a9a" stroke-width="1.6" marker-end="url(#a)" marker-start="url(#a)"/>
+<line x1="470" y1="202" x2="570" y2="252" stroke="#9a9a9a" stroke-width="1.6" marker-end="url(#a)" marker-start="url(#a)"/>
+<rect x="40" y="256" width="200" height="60" rx="9" fill="#444444" stroke="#8a8a8a"/><text x="140.0" y="282" fill="#e0e0e0" font-size="15" font-weight="600">The manual</text><text x="140.0" y="301" fill="#b8b8b8" font-size="12.5">How DARE works</text>
+<rect x="260" y="256" width="200" height="60" rx="9" fill="#444444" stroke="#8a8a8a"/><text x="360.0" y="282" fill="#e0e0e0" font-size="15" font-weight="600">Quick lookups</text><text x="360.0" y="301" fill="#b8b8b8" font-size="12.5">Files, chats, usage</text>
+<rect x="480" y="256" width="200" height="60" rx="9" fill="#235044" stroke="#5dcaa5"/><text x="580.0" y="282" fill="#b5ead8" font-size="15" font-weight="600">DARE MCP</text><text x="580.0" y="301" fill="#7fd3b6" font-size="12.5">Search, then run</text>
+<line x1="525" y1="318" x2="425" y2="372" stroke="#9a9a9a" stroke-width="1.6" marker-end="url(#a)"/>
+<line x1="600" y1="318" x2="600" y2="372" stroke="#9a9a9a" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="330" y="376" width="170" height="60" rx="9" fill="#235044" stroke="#5dcaa5"/><text x="415.0" y="402" fill="#b5ead8" font-size="15" font-weight="600">Look things up</text><text x="415.0" y="421" fill="#7fd3b6" font-size="12.5">Answer at once</text>
+<rect x="520" y="376" width="160" height="60" rx="9" fill="#235044" stroke="#5dcaa5"/><text x="600.0" y="402" fill="#b5ead8" font-size="15" font-weight="600">Do something</text><text x="600.0" y="421" fill="#7fd3b6" font-size="12.5">A card waits for you</text>
+<line x1="295" y1="318" x2="295" y2="492" stroke="#9a9a9a" stroke-width="1.6" marker-end="url(#a)"/>
+<line x1="415" y1="438" x2="415" y2="492" stroke="#9a9a9a" stroke-width="1.6" marker-end="url(#a)"/>
+<line x1="600" y1="438" x2="600" y2="492" stroke="#9a9a9a" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="260" y="496" width="420" height="60" rx="9" fill="#191919" stroke="#4a4a4a"/><text x="470.0" y="522" fill="#f2f2f2" font-size="15" font-weight="600">Your data in DARE</text><text x="470.0" y="541" fill="#c4c4c4" font-size="12.5">With your own permissions</text>
+</svg>

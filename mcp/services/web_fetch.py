@@ -19,17 +19,15 @@ error, so the run's audit shows the call failed instead of a false success.
 
 import base64
 import io
-import ipaddress
 import logging
-import socket
-from urllib.parse import urljoin, urlsplit
 
 import anthropic
 import httpx
-from PyPDF2 import PdfReader
+from pypdf import PdfReader
 
 from conversations.constants import Provider
 from core.helpers import provider_clients
+from core.helpers.public_http import PublicHTTPTransport
 from core.services.api_key_service import get_provider_api_key_sync
 
 logger = logging.getLogger(__name__)
@@ -96,6 +94,22 @@ def _fetch_reason(code):
     return _FETCH_REASONS.get(code, f"the reader could not retrieve it ({code})")
 
 
+_PDF_MAX_BYTES = 20 * 1024 * 1024
+_MAX_REDIRECTS = 3
+
+
+def _public_client(timeout: float) -> httpx.Client:
+    """A client for model-chosen URLs: every hop, redirects included, must
+    resolve to the public internet, so this never reaches DARE's own network."""
+    return httpx.Client(
+        transport=PublicHTTPTransport(),
+        follow_redirects=True,
+        max_redirects=_MAX_REDIRECTS,
+        timeout=timeout,
+        headers={"User-Agent": _PROBE_UA},
+    )
+
+
 def _probe_reason(url):
     """When the reader returns no text, ask the site directly for its real HTTP
     status and turn it into an honest reason — so a 404 (dead/fabricated link),
@@ -105,13 +119,7 @@ def _probe_reason(url):
     else falls back to the generic no-text message. Streams so we read the
     status line without downloading the body."""
     try:
-        with httpx.stream(
-            "GET",
-            url,
-            follow_redirects=True,
-            timeout=8,
-            headers={"User-Agent": _PROBE_UA},
-        ) as resp:
+        with _public_client(timeout=8) as client, client.stream("GET", url) as resp:
             code = resp.status_code
     except Exception as exc:  # noqa: BLE001 - probe is best-effort
         logger.info("fetch_page status probe failed for %s: %s", url, exc)
@@ -127,59 +135,30 @@ def _probe_reason(url):
     return None
 
 
-_PDF_MAX_BYTES = 20 * 1024 * 1024
-_PDF_MAX_REDIRECTS = 3
-
-
-def _is_public_url(url):
-    """True when every address the URL's host resolves to is on the public internet."""
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        return False
-    try:
-        infos = socket.getaddrinfo(parts.hostname, parts.port or None)
-    except OSError:
-        return False
-    return bool(infos) and all(
-        ipaddress.ip_address(info[4][0]).is_global for info in infos
-    )
-
-
 def _direct_pdf_text(url):
     """Download a public PDF and extract its text, or return "".
 
     The reader skips some large official PDFs that a plain download serves fine.
-    Each hop must resolve to a public address, so this never reaches DARE's own
-    network.
     """
-    for _ in range(_PDF_MAX_REDIRECTS + 1):
-        if not _is_public_url(url):
-            return ""
-        try:
-            with httpx.stream(
-                "GET", url, timeout=20, headers={"User-Agent": _PROBE_UA}
-            ) as resp:
-                if resp.is_redirect and resp.headers.get("location"):
-                    url = urljoin(url, resp.headers["location"])
-                    continue
-                if resp.status_code != 200 or "pdf" not in resp.headers.get(
-                    "content-type", ""
-                ):
+    try:
+        with _public_client(timeout=20) as client, client.stream("GET", url) as resp:
+            if resp.status_code != 200 or "pdf" not in resp.headers.get(
+                "content-type", ""
+            ):
+                return ""
+            body = bytearray()
+            for chunk in resp.iter_bytes():
+                body.extend(chunk)
+                if len(body) > _PDF_MAX_BYTES:
                     return ""
-                body = bytearray()
-                for chunk in resp.iter_bytes():
-                    body.extend(chunk)
-                    if len(body) > _PDF_MAX_BYTES:
-                        return ""
-        except httpx.HTTPError as exc:
-            logger.info("Direct PDF download failed for %s: %s", url, exc)
-            return ""
-        try:
-            return _pdf_bytes_text(bytes(body))
-        except Exception as exc:  # noqa: BLE001 - unreadable PDF; report as a miss
-            logger.info("Direct PDF extraction failed for %s: %s", url, exc)
-            return ""
-    return ""
+    except httpx.HTTPError as exc:
+        logger.info("Direct PDF download failed for %s: %s", url, exc)
+        return ""
+    try:
+        return _pdf_bytes_text(bytes(body))
+    except Exception as exc:  # noqa: BLE001 - unreadable PDF; report as a miss
+        logger.info("Direct PDF extraction failed for %s: %s", url, exc)
+        return ""
 
 
 def _fetch_result(message):

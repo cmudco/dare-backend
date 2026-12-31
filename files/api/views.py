@@ -2,6 +2,7 @@ import json
 import logging
 import mimetypes
 import os
+from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -16,12 +17,17 @@ from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from common.permissions import IsOwner
+from assessments.services.lock import scope_to_running_assessment
+from billing.services import WalletService
+from common.permissions import HasInternalKey, IsOwner
 from conversations.models import Conversation
+from conversations.services.sharing_service import ConversationSharingService
+from conversations.services.source_groups import delete_folder
+from conversations.services.turn_files import files_from_others
 from core.models import DareConfig
 from core.services.document_crop_service import (
     CROP_CONTENT_TYPE,
@@ -41,6 +47,8 @@ from core.services.vision_model_service import (
 )
 from core.storage.constants import StorageBackendChoice
 from feature_flags.permissions import IsOcrEnabled, IsRagEnabled
+from users.constants import AuthSourceChoice
+from users.utils import detect_platform_from_request
 
 from ..constants import FileStatus
 from ..models import DocumentChunk, File, FileShare, Folder, Tag
@@ -73,6 +81,7 @@ from ..services.trash_service import (
     purge_files,
     restore_files,
 )
+from .ask_dare import FILE_CONTENT, FILES, FOLDERS, TAGS
 from .serializers import (
     BulkTagSerializer,
     ContentMatchSerializer,
@@ -105,14 +114,16 @@ if settings.SYFTBOX_INSTALLED:
 logger = logging.getLogger(__name__)
 User = get_user_model()
 
-# Statuses whose stored bytes are complete, so the original can be served.
-# Embedding success is a separate question from whether the file is readable.
-VIEWABLE_FILE_STATUSES = (FileStatus.PROCESSED, FileStatus.NEEDS_OCR)
+
+def _added_in_dare(request) -> bool:
+    """Socratic Bots uploads here too, and tells its users itself."""
+    return detect_platform_from_request(request) == AuthSourceChoice.DARE
 
 
 class FileViewSet(viewsets.ModelViewSet):
     serializer_class = FileSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = FILES
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     # Actions that start document processing. Reading, serving and deleting
@@ -173,14 +184,16 @@ class FileViewSet(viewsets.ModelViewSet):
                 overlap_size=overlap_size,
                 processing_mode=options.validated_data["processing_mode"],
                 folder=folder,
+                tell_owner=_added_in_dare(request),
             )
             serializer = self.get_serializer(file_instances, many=True)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        except Exception as e:
+        except Exception:
+            logger.exception("Upload failed for user %s", request.user.pk)
             return Response(
-                {"error": f"Error uploading files: {str(e)}"},
+                {"error": "The files could not be saved. Please try again."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
@@ -362,39 +375,23 @@ class FileViewSet(viewsets.ModelViewSet):
                 {"status": "Files removed from all folders"}, status=status.HTTP_200_OK
             )
 
-    @action(detail=False, methods=["get"], url_path="by-owner/(?P<owner_id>[^/.]+)")
+    @action(detail=False, methods=["get"], url_path=r"by-owner/(?P<owner_id>\d+)")
     def get_files_by_owner(self, request, owner_id=None):
+        """The owner's files that ``?conversation=`` may read.
+
+        For the user's own copy, those it came with. For a chat shared with them,
+        those it uses.
         """
-        Get files owned by a specific user (for forked conversations).
-
-        Returns files that are associated with published conversations.
-        This ensures users can only access files from shared conversations.
-        """
-        try:
-            owner_id = int(owner_id)
-        except (ValueError, TypeError):
-            return Response(
-                {"error": "Invalid owner ID"}, status=status.HTTP_400_BAD_REQUEST
-            )
-
-        all_file_ids = set()
-
-        # Get files from published conversations
-        published_conversations = Conversation.active_objects.filter(
-            user_id=owner_id, is_published=True
-        ).values_list("selected_file_ids", "selected_embedding_ids")
-
-        for selected_file_ids, selected_embedding_ids in published_conversations:
-            if selected_file_ids:
-                all_file_ids.update(selected_file_ids)
-            if selected_embedding_ids:
-                all_file_ids.update(selected_embedding_ids)
-
-        if not all_file_ids:
-            return Response({"results": []}, status=status.HTTP_200_OK)
+        conversation = get_object_or_404(
+            scope_to_running_assessment(Conversation.active_objects, request.user),
+            conversation_id=request.query_params.get("conversation"),
+        )
+        if not ConversationSharingService.can_view_messages(conversation, request.user):
+            raise Http404
 
         files = (
-            File.active_objects.filter(id__in=all_file_ids, user_id=owner_id)
+            files_from_others(conversation, request.user)
+            .filter(user_id=owner_id)
             .annotate(
                 is_shared_by_me=Exists(FileShare.objects.filter(file=OuterRef("pk"))),
                 is_shared_publicly=Exists(
@@ -912,7 +909,7 @@ class FileViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"], url_path="processing-journey")
     def processing_journey(self, request, pk=None):
-        """Return persisted attempts, stage timings, and failure attribution."""
+        """How reading a file went: each attempt, its steps, and why one failed."""
         serializer = FileProcessingJourneySerializer(self.get_object())
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -1135,6 +1132,7 @@ def viewable_content_type(content_type: str) -> tuple[str, bool]:
 
 class FileViewAPIView(APIView):
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = FILE_CONTENT
 
     def get(self, request, file_id):
         """
@@ -1152,22 +1150,19 @@ class FileViewAPIView(APIView):
             except File.DoesNotExist:
                 # Fallback: allow access if file belongs to a published conversation
                 file_obj = File.active_objects.filter(
-                    id=file_id, message__conversation__is_published=True
+                    id=file_id,
+                    chat_messages__is_deleted=False,
+                    chat_messages__is_active=True,
+                    chat_messages__conversation__is_deleted=False,
+                    chat_messages__conversation__is_active=True,
+                    chat_messages__conversation__is_published=True,
                 ).first()
 
                 if not file_obj:
                     raise File.DoesNotExist()
 
-            # Ensure the stored bytes are complete. NEEDS_OCR counts: a scanned
-            # PDF is a perfectly good document to look at, it just has no text
-            # to embed, and refusing to display it hides the very pages the
-            # user needs to see.
-            if file_obj.status not in VIEWABLE_FILE_STATUSES:
-                return Response(
-                    {"error": "File is not ready for viewing"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
+            # Status tracks indexing, not whether the bytes are stored, so any file
+            # that is still in storage can be viewed.
             file_name = file_obj.file.name
 
             content_type, _ = mimetypes.guess_type(file_name)
@@ -1227,6 +1222,7 @@ class FileViewAPIView(APIView):
 class TagViewSet(viewsets.ModelViewSet):
     serializer_class = TagSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = TAGS
 
     def get_queryset(self):
         user = self.request.user
@@ -1250,6 +1246,7 @@ class TagViewSet(viewsets.ModelViewSet):
 class FolderViewSet(viewsets.ModelViewSet):
     serializer_class = FolderSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = FOLDERS
     parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     def get_queryset(self):
@@ -1322,7 +1319,12 @@ class FolderViewSet(viewsets.ModelViewSet):
 
         try:
             folder, file_instances = FileUploadService.upload_folder_with_files(
-                folder_name, uploaded_files, file_names, request.user, tag_ids
+                folder_name,
+                uploaded_files,
+                file_names,
+                request.user,
+                tag_ids,
+                tell_owner=_added_in_dare(request),
             )
             serializer = self.get_serializer(folder)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -1339,6 +1341,9 @@ class FolderViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         serializer.save(user=self.request.user)
+
+    def perform_destroy(self, folder):
+        delete_folder(folder)
 
     @action(detail=True, methods=["post"], url_path="add-files")
     def add_files(self, request, pk=None):
@@ -1376,7 +1381,8 @@ class InternalFileUploadView(APIView):
     Authenticated via X-Internal-Key header (shared secret).
     """
 
-    permission_classes = [AllowAny]
+    authentication_classes = []
+    permission_classes = [HasInternalKey]
     parser_classes = (MultiPartParser, FormParser)
 
     def post(self, request) -> Response:
@@ -1393,14 +1399,6 @@ class InternalFileUploadView(APIView):
         Returns:
             List of created file objects
         """
-        # Verify internal key
-        internal_key = request.headers.get("X-Internal-Key", "")
-        expected_key = getattr(settings, "DARE_INTERNAL_KEY", "")
-
-        if not internal_key or internal_key != expected_key:
-            logger.warning("Internal file upload: Invalid or missing internal key")
-            return Response({"error": "Unauthorized"}, status=status.HTTP_403_FORBIDDEN)
-
         # Get target user
         user_id = request.data.get("user_id")
         if not user_id:
@@ -1421,6 +1419,34 @@ class InternalFileUploadView(APIView):
         if not uploaded_files:
             return Response(
                 {"error": "No files uploaded"}, status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # What producing the file cost (a Socratic Bots voice session); charged
+        # to the user once the file is stored.
+        cost_usd = None
+        if request.data.get("cost_usd"):
+            try:
+                cost_usd = Decimal(request.data["cost_usd"])
+            except InvalidOperation:
+                return Response(
+                    {"error": "cost_usd must be a number"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not cost_usd.is_finite() or cost_usd < 0:
+                return Response(
+                    {"error": "cost_usd must be zero or more"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        try:
+            usage_tokens = {
+                field: int(request.data[field])
+                for field in ("input_tokens", "output_tokens")
+                if request.data.get(field) not in (None, "")
+            }
+        except ValueError:
+            return Response(
+                {"error": "input_tokens and output_tokens must be whole numbers"},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
         # Get optional parameters
@@ -1450,6 +1476,14 @@ class InternalFileUploadView(APIView):
                 f"Internal file upload: {len(file_instances)} file(s) "
                 f"uploaded for user {user_id}"
             )
+            if cost_usd:
+                WalletService.record_voice_usage(
+                    user,
+                    cost_usd,
+                    request.data.get("cost_description") or "Voice session",
+                    llm_name=request.data.get("model_name", "")[:255],
+                    **usage_tokens,
+                )
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
         except ValueError as e:

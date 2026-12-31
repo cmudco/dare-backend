@@ -16,7 +16,12 @@ Read this before you change a DARE endpoint: it lists the rules Socratic Bots re
 
 - End-user requests use the DARE-issued JWT in `Authorization: Bearer <token>`.
 - Backend-to-backend requests use `X-Internal-Key: $DARE_INTERNAL_KEY`.
+- Sign-up, sign-in and access code checks count as Socratic Bots only with that key. `Origin` picks
+  email links and list filters, never access.
 - `DARE_INTERNAL_KEY` must match on both services in local and deployed environments.
+- `botId` and `accessCode` on `/api/conversations/` are accepted only with `X-Internal-Key`. Socratic Bots checks that the user may use the bot, then creates the chat.
+- The files a bot's chats may read come from `dareFileIds` in Socratic Bots' `billing-config` response, not from the browser.
+- A signed-out visitor's browser sends only the message and its images. The bot's model, prompts, files and limits come from `chatSettings` in the same response, so a turn is refused while Socratic Bots can't be reached.
 - Socratic Bots decodes DARE JWTs using the shared signing secret configured for the environment.
 
 ## Wire format

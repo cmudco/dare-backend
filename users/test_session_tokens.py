@@ -84,6 +84,16 @@ class SessionTokenTests(TestCase):
         self.user.refresh_from_db()
         self.assertIsNotNone(self.user.last_login)
 
+    def test_a_renewal_counts_as_the_owner_being_active(self):
+        self.assertIsNone(self.user.last_login)
+        self._renew("not-a-token")
+        self.user.refresh_from_db()
+        self.assertIsNone(self.user.last_login)
+
+        self._renew(self.refresh)
+        self.user.refresh_from_db()
+        self.assertIsNotNone(self.user.last_login)
+
     def test_a_renewal_rotates_the_cookie_and_retires_the_old_token(self):
         renewed = self._renew(self.refresh)
 

@@ -8,8 +8,11 @@ e.g. ``enable_byok`` -> ``enableByok``.
 production tier (DARE production) so behavior is preserved on rollout.
 """
 
+ENABLE_ARTIFACTS = "enable_artifacts"
 ENABLE_RAG = "enable_rag"
 ENABLE_OCR = "enable_ocr"
+ENABLE_MCP = "enable_mcp"
+ENABLE_RESEARCH = "enable_research"
 
 DEFAULT_FLAG_DEFINITIONS = [
     {
@@ -32,8 +35,8 @@ DEFAULT_FLAG_DEFINITIONS = [
         "default_enabled": True,
     },
     {
-        "key": "enable_artifacts",
-        "description": "Long-form document/artifacts generation with sidecar UI.",
+        "key": ENABLE_ARTIFACTS,
+        "description": "Let models make visuals, pages, slides and documents.",
         "default_enabled": False,
     },
     {
@@ -52,7 +55,7 @@ DEFAULT_FLAG_DEFINITIONS = [
         "default_enabled": False,
     },
     {
-        "key": "enable_mcp",
+        "key": ENABLE_MCP,
         "description": "Model Context Protocol server integrations.",
         "default_enabled": True,
     },
@@ -67,7 +70,7 @@ DEFAULT_FLAG_DEFINITIONS = [
         "default_enabled": False,
     },
     {
-        "key": "enable_research",
+        "key": ENABLE_RESEARCH,
         "description": "Research Mode projects, agents, and research APIs.",
         "default_enabled": False,
     },

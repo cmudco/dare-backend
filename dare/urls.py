@@ -8,7 +8,6 @@ from drf_spectacular.views import (
     SpectacularRedocView,
     SpectacularSwaggerView,
 )
-from conversations.api.views import ArtifactDownloadView
 
 def empty_view(request):
     return HttpResponse('')
@@ -18,14 +17,15 @@ admin_paths = [
 ]
 
 app_paths = [
-    path("api/artifacts/<int:artifact_id>/download/", ArtifactDownloadView.as_view(), name="artifact-download"),
+    path("", include("artifacts.urls", namespace="artifacts")),
     path('django-rq/', include('django_rq.urls')),
     path("", include("common.urls")),
     path("users/", include("users.urls"), name="users"),
     path("account/oidc/", include("users.oidc_urls")),
-    path("account/", include("allauth.account.urls")),
+    path("account/", include("users.account_urls")),
     path("", include("files.urls", namespace="files")),
     path("", include("conversations.urls", namespace="conversations")),
+    path("", include("skills.urls", namespace="skills")),
     path("", include("prompts.urls", namespace="prompts")),
     path("", include("agents.urls", namespace="agents")),
     path("", include("workflows.urls", namespace="workflows")),
@@ -33,7 +33,6 @@ app_paths = [
     path("", include("notifications.urls", namespace="notifications")),
     path("", include("api_keys.urls")),
     path("mcp/", include("mcp.urls", namespace="mcp")),
-    path("dare/", include("dare_tools.urls", namespace="dare_tools")),
     path("", include("memory.urls", namespace="memory")),
     path("", include("data_exports.urls", namespace="data_exports")),
     path("", include("sharing.urls", namespace="sharing")),

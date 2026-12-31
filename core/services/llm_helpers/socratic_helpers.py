@@ -17,6 +17,7 @@ from core.services.dtos import LLMQueryRequest
 from .context_trace import ContextTraceRecorder
 from .history_helpers import get_conversation_history
 from .semantic_context_helpers import add_semantic_context_to_messages
+from .standard_message_helpers import _recent_turns
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,16 @@ AGENTIC_RETRIEVAL_DIRECTIVE = (
     "Document context is not pre-loaded. Call the search_documents tool to "
     "retrieve relevant passages from the attached course materials before "
     "answering questions about their content."
+)
+
+# Every question is searched for on its own, and only its passages are in the prompt.
+# Without this the model takes back a right answer whose source it no longer sees.
+PASSAGES_ARE_FOR_THIS_QUESTION = (
+    "These passages were found for the latest question only. Earlier answers in the "
+    "conversation rest on other passages of the same course materials, which are not "
+    "shown again. That a source is not shown here is no reason to correct or doubt an "
+    "earlier answer, or to say that you cannot confirm it. Do correct an answer that "
+    "is wrong."
 )
 
 
@@ -107,7 +118,9 @@ async def build_classic_socratic_messages(
             stage["mode"] = RagMode.AGENTIC
             stage["deferredToTool"] = True
         elif request.context.embedding_ids:
-            doc_context = await _retrieve_document_context(request, document_processor)
+            doc_context = await _retrieve_document_context(
+                request, document_processor, history_list
+            )
 
             file_context = _format_document_snippets(
                 doc_context, fallback="No relevant file content found."
@@ -197,7 +210,9 @@ async def build_advanced_socratic_messages(
             stage["mode"] = RagMode.AGENTIC
             stage["deferredToTool"] = True
         elif request.context.embedding_ids:
-            doc_context = await _retrieve_document_context(request, document_processor)
+            doc_context = await _retrieve_document_context(
+                request, document_processor, history_list
+            )
 
             relevant_content = _format_document_snippets(
                 doc_context, fallback="No relevant external content found."
@@ -263,11 +278,11 @@ def _log_socratic_components(
 
     logger.info(
         f"[LLMService] chat_prompt being attached to system message: "
-        f"{chat_prompt[:150] if chat_prompt else 'N/A'}..."
+        f"{len(chat_prompt or '')} chars"
     )
     logger.info(
         f"[LLMService] learning_goals being attached: "
-        f"{learning_goals[:100] if learning_goals else 'N/A'}..."
+        f"{len(learning_goals or '')} chars"
     )
 
 
@@ -329,6 +344,7 @@ def _format_document_snippets(raw_context: str, fallback: str) -> str:
 async def _retrieve_document_context(
     request: LLMQueryRequest,
     document_processor: DocumentProcessor,
+    history: List[Dict[str, Any]],
 ) -> str:
     """Use DARE's retrieval pipeline without changing the Socratic teaching prompt."""
     context_messages = []
@@ -353,8 +369,11 @@ async def _retrieve_document_context(
         rag_mode=request.context.rag_mode,
         message_obj=request.message_obj,
         workflow_run_step_obj=request.workflow_run_step_obj,
+        recent_turns=_recent_turns(history),
     )
     parts = [message["content"] for message in context_messages]
+    if parts:
+        parts.append(PASSAGES_ARE_FOR_THIS_QUESTION)
     if failures:
         parts.append(
             "Some document retrieval failed. Do not claim the unavailable sources were searched."

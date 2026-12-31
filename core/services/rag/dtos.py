@@ -1,12 +1,13 @@
 """Typed data objects that flow through the RAG pipeline.
 
-Frozen dataclasses (rules.md §1) so stages can't mutate each other's data — a
+Frozen dataclasses (rules.md) so stages can't mutate each other's data — a
 stage that enriches a chunk (e.g. the reranker adding a score) returns a NEW
 instance via ``dataclasses.replace``. This replaces the old ``List[Dict[str, Any]]``
-candidate-passing (rules.md §8 "Dict[str, Any] everywhere").
+candidate-passing (rules.md "Dict[str, Any] everywhere").
 """
 
 from dataclasses import dataclass, field
+from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -100,12 +101,57 @@ class RetrievedChunk:
         """Text used by relevance stages; ``text`` remains the source passage."""
         return self.retrieval_text or self.text
 
+    @property
+    def citation_source(self) -> str:
+        library_id = self.library.pk if self.library is not None else None
+        return citation_source(self.file_id, library_id, self.source_ref)
+
+
+def citation_source(file_id: Any, library_id: Any, source_ref: str) -> str:
+    """The document a [S#] tag points into; its chunk index completes the key."""
+    if library_id:
+        return f"library:{library_id}:{source_ref}"
+    return f"file:{file_id}"
+
+
+CITE_INSTRUCTION = "When you use a passage, cite it inline with its [S#] tag"
+
 
 @dataclass
-class CitationCounter:
-    """Turn-owned citation sequence shared across sources and tool searches."""
+class CitationLedger:
+    """[S#] tags for one conversation: a passage keeps its tag in every turn."""
 
-    count: int = 0
+    tags: Dict[Tuple[str, int], int] = field(default_factory=dict)
+    # The highest number the conversation has used.
+    last: int = 0
+    # Off: the model sees no [S#] labels and is not asked to cite; the numbers
+    # are still saved on the snippets for the message trace.
+    show_tags: bool = True
+    # The seats of a panel search at the same time, each in a thread.
+    _numbering: Lock = field(default_factory=Lock, repr=False, compare=False)
+
+    def reset(
+        self, earlier: Dict[Tuple[str, int], int], last: int = 0, show_tags: bool = True
+    ) -> None:
+        self.tags = dict(earlier)
+        self.last = max([last, *self.tags.values()])
+        self.show_tags = show_tags
+
+    def label(self, number: int) -> str:
+        return f"[S{number}] " if self.show_tags else ""
+
+    def context_heading(self, heading: str) -> str:
+        if not self.show_tags:
+            return f"{heading}:\n"
+        return f"{heading}. {CITE_INSTRUCTION}:\n"
+
+    def tag(self, source: str, chunk_index: int) -> int:
+        key = (source, int(chunk_index))
+        with self._numbering:
+            if key not in self.tags:
+                self.last += 1
+                self.tags[key] = self.last
+            return self.tags[key]
 
 
 @dataclass(frozen=True)
@@ -122,7 +168,7 @@ class RetrievalRequest:
     payer_bot_id: Optional[int] = None  # public bot whose owner funds analysis
     similarity_threshold: float = 0.0
     trace: bool = False  # capture a per-stage RetrievalTrace for the UI
-    citations: Optional[CitationCounter] = None
+    citations: Optional[CitationLedger] = None
     recent_turns: Tuple[str, ...] = ()  # lets a follow-up's "them" be resolved
     force_graph: bool = False  # Graph mode: walk the graph whatever the route
 
@@ -224,7 +270,7 @@ class RetrievalTrace:
     stored_facts: int = 0  # connections handed to the model as context
 
     def to_payload(self) -> Dict[str, Any]:
-        """Camelized payload for the frontend (rules.md §11: typed, no FE parsing)."""
+        """Camelized payload for the frontend (rules.md: typed, no FE parsing)."""
         return {
             "query": self.query,
             "queryAnalysis": (

@@ -20,12 +20,13 @@ from conversations.services.message_helpers.db_helpers import (
     get_message_image_file_ids,
     get_message_media_file_ids,
 )
+from conversations.services.source_groups import SOURCE_KEYS
 
 logger = logging.getLogger(__name__)
 
 
 async def prepare_regeneration_data(
-    ai_message: Message,
+    ai_message: Optional[Message],
     llm: LLM,
     message_data: Dict[str, Any],
     preceding_user_message: Message,
@@ -40,7 +41,7 @@ async def prepare_regeneration_data(
     - Regular chat: Disable special modes
 
     Args:
-        ai_message: The AI message being regenerated
+        ai_message: The AI message being regenerated, None if it was deleted
         llm: The LLM to use (may be overridden)
         message_data: Original message data dictionary
         preceding_user_message: The user message that preceded the AI response
@@ -49,7 +50,7 @@ async def prepare_regeneration_data(
     Returns:
         Tuple of (llm, regeneration_message_data) or (None, {}) on error
     """
-    original_llm = ai_message.llm
+    original_llm = ai_message.llm if ai_message else None
     regeneration_message_data = message_data.copy()
     regeneration_message_data["message"] = preceding_user_message.message
 
@@ -88,7 +89,7 @@ async def prepare_regeneration_data(
         # The picker is often empty by now (a chat switch clears it), so the
         # turn's own files are what the regenerated reply must read. Search
         # still covers documents, and spreadsheets also go to the sandbox.
-        if not (message_data.get("file_ids") or message_data.get("embedding_ids")):
+        if not any(message_data.get(key) for key in SOURCE_KEYS):
             documents = await get_message_document_files(preceding_user_message)
             regeneration_message_data["embedding_ids"] = [doc.id for doc in documents]
 

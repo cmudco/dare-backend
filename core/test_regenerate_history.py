@@ -7,7 +7,10 @@ from conversations.models import Conversation, Message, MessageToolCall
 from conversations.services.message_helpers.db_helpers import (
     fetch_preceding_user_message,
 )
-from core.services.llm_helpers.history_helpers import get_conversation_history
+from core.services.llm_helpers.history_helpers import (
+    CHAT_BEGAN_EARLIER,
+    get_conversation_history,
+)
 from core.services.llm_helpers.tool_turn_helpers import TOOL_BUDGET_SPENT_NOTE
 
 
@@ -76,7 +79,7 @@ class ToolBudgetHistoryTests(TransactionTestCase):
             MessageToolCall.objects.create(
                 message=reply,
                 tool_call_id=f"call-{round_index}",
-                tool_name="update_artifact",
+                tool_name="change",
                 server_slug="dare",
                 origin=ToolCallOrigin.DARE,
                 status="completed",
@@ -111,3 +114,64 @@ class ToolBudgetHistoryTests(TransactionTestCase):
         contents = self.reply_after_tool_rounds(MAX_TOOL_ROUNDS - 1)
 
         self.assertNotIn(TOOL_BUDGET_SPENT_NOTE, contents)
+
+
+class HistoryInStepsTests(TransactionTestCase):
+    def setUp(self):
+        user = get_user_model().objects.create_user(
+            email="steps@example.test", password="test-only"
+        )
+        self.chat = Conversation.active_objects.create(user=user, title="Long")
+
+    def histories(self, turns, limit):
+        """What the model reads of the chat at each of its turns."""
+        for turn in range(turns):
+            Message.active_objects.create(
+                conversation=self.chat,
+                sender_type=SenderType.PLAYER,
+                message=f"Question {turn}",
+            )
+            reply = Message.active_objects.create(
+                conversation=self.chat,
+                sender_type=SenderType.AI_ASSISTANT,
+                message=f"Answer {turn}",
+            )
+            MessageToolCall.objects.create(
+                message=reply,
+                tool_call_id=f"call-{turn}",
+                tool_name="search_documents",
+                server_slug="dare",
+                status="completed",
+                origin=ToolCallOrigin.DARE,
+                round_index=1,
+                arguments={"query": "budget"},
+                result="{}",
+                model_text="Found.",
+            )
+            yield async_to_sync(get_conversation_history)(
+                self.chat, limit=limit, before=reply, in_steps=True
+            )
+
+    def test_the_history_stays_the_same_for_several_turns(self):
+        for limit, new_starts in ((10, [8, 10, 12, 14, 16, 18]), (20, [16]), (0, [16])):
+            with self.subTest(limit=limit):
+                self.chat.messages.all().delete()
+                changed = []
+                before = []
+                for turn, history in enumerate(self.histories(18, limit), 1):
+                    if history[-1:] == [CHAT_BEGAN_EARLIER]:
+                        history.pop()
+                    if history[: len(before)] != before:
+                        changed.append(turn)
+                    if history:
+                        self.assertIn("Question", history[0]["content"])
+                    before = history
+                self.assertEqual(changed, new_starts)
+
+    def test_the_model_is_told_when_messages_are_left_out(self):
+        *_, fits, too_long = self.histories(13, 20)
+        self.assertNotIn(CHAT_BEGAN_EARLIER, fits)
+        self.assertNotIn(CHAT_BEGAN_EARLIER, too_long)
+
+        *_, left_out = self.histories(3, 20)
+        self.assertEqual(left_out[-1], CHAT_BEGAN_EARLIER)

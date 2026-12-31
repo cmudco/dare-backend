@@ -9,6 +9,7 @@ workflow step — and reaches everything host-specific through a
             clearing) plus the object retrieval results attach to
     sink    accumulated text/thinking streamed to the host's client
     gate    the mid-stream billing check between rounds
+    policy  whether each call may run, and how many rounds the turn gets
 
 Chat implements these over ``Message``/``MessageToolCall``
 (``conversations.services.tool_loop_binding``); workflows over
@@ -18,6 +19,8 @@ Chat implements these over ``Message``/``MessageToolCall``
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional, Protocol, Tuple
 
+from core.services.tool_loop.policy import ToolLoopPolicy
+
 
 @dataclass(frozen=True)
 class ArtifactHost:
@@ -26,19 +29,13 @@ class ArtifactHost:
     Artifact tools and the MCP PDF bridge persist against exactly one host:
     chat provides ``message``+``conversation``, workflows provide
     ``workflow_run_step``. ``event_context`` carries the host's correlation
-    keys (already camelCase) merged into every ``artifact_created`` /
-    ``artifact_updated`` payload.
+    keys (already camelCase) merged into every ``artifact_saved`` payload.
     """
 
     message: Optional[Any] = None
     conversation: Optional[Any] = None
     workflow_run_step: Optional[Any] = None
     event_context: Dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def can_create(self) -> bool:
-        chat = self.message is not None and self.conversation is not None
-        return chat or self.workflow_run_step is not None
 
 
 class ToolLoopStore(Protocol):
@@ -62,9 +59,10 @@ class ToolLoopStore(Protocol):
         call: Any,
         server_slug: str,
         origin: str,
-        arguments: Dict[str, Any],
+        arguments: Optional[Dict[str, Any]],
         raw_result: Dict[str, Any],
-        is_error: bool,
+        model_text: str,
+        status: str,
         error: str,
         round_index: int,
         execution_time_ms: int,
@@ -93,6 +91,7 @@ class ToolLoopBinding(Protocol):
     store: ToolLoopStore
     sink: ToolLoopStreamSink
     gate: ToolLoopBillingGate
+    policy: ToolLoopPolicy
     correlation: Dict[str, Any]
     """Merged into every tool event payload (chat: ``{"message_id": id}``)."""
     send_callback: Callable
@@ -101,5 +100,6 @@ class ToolLoopBinding(Protocol):
     """Chat's Message, or None — tools that require chat context must
     error cleanly when absent."""
     conversation: Optional[Any]
-    artifact_host: ArtifactHost
-    """The host object artifact tools persist and emit against."""
+    artifact_host: Optional[ArtifactHost]
+    """The host object artifact tools persist and emit against; None for a host whose
+    turns make nothing."""

@@ -227,7 +227,8 @@ def get_chat_dispatch_credentials_sync(
     Raises:
         BotModelUnavailable: A bot's LiteLLM model can't be sponsored.
         PaymentRequiredError: A spend limit or public-bot cap was reached, the
-            bot's config is unavailable, or a LiteLLM key is gone.
+            bot's config is unavailable, a LiteLLM key is gone, or the turn has
+            neither a user nor a bot to pay for it.
         ValueError: No system key is configured for a DARE-paid provider.
     """
     if bot_id is not None:
@@ -262,7 +263,10 @@ def get_chat_dispatch_credentials_sync(
         return _litellm_credentials(litellm_key_wallet(key), spender=user)
 
     if user is None:
-        return ResolvedDispatchCredentials(api_key=get_provider_api_key_sync(provider))
+        raise PaymentRequiredError(
+            "A signed-out chat has no one to pay for it without a bot",
+            code="BOT_CONFIG_UNAVAILABLE",
+        )
     return get_dispatch_credentials_for_user_sync(provider, user)
 
 

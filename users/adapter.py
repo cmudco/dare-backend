@@ -3,14 +3,17 @@ import logging
 from allauth.account.adapter import DefaultAccountAdapter
 from allauth.core.exceptions import ImmediateHttpResponse
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
+from django.db import transaction
 from django.shortcuts import redirect
 
 from config.env import (FRONTEND_CONFIRM_EMAIL_URL,
                         FRONTEND_PASSWORD_RESET_URL, OIDC_AUTO_CREATE_USERS)
 from users.constants import AuthSourceChoice
+from users.models import AccessCodeGroup
 from users.services.oidc_service import (email_domain_allowed,
                                          frontend_login_error_url,
                                          onboard_sso_user, sync_platform_role)
+from users.services.onboarding_service import AccessCodeUnavailable
 from users.utils import detect_platform_from_request, get_platform_frontend_url
 
 logger = logging.getLogger(__name__)
@@ -70,9 +73,14 @@ class SocialAccountAdapter(DefaultSocialAccountAdapter):
         elif not OIDC_AUTO_CREATE_USERS:
             self._refuse("signup_closed")
 
+    @transaction.atomic
     def save_user(self, request, sociallogin, form=None):
         user = super().save_user(request, sociallogin, form)
-        onboard_sso_user(user, sociallogin.account.extra_data)
+        try:
+            onboard_sso_user(user, sociallogin.account.extra_data)
+        except (AccessCodeGroup.DoesNotExist, AccessCodeUnavailable) as error:
+            logger.warning("SSO signup refused by its access-code group: %r", error)
+            self._refuse("signup_closed")
         return user
 
     def on_authentication_error(

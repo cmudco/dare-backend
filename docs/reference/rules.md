@@ -87,8 +87,16 @@ Responses and events must have explicit serializers or schemas. Never make the f
 - Record every paid model call, including repair calls, immediately after it succeeds.
 - Close async clients in the same event-loop lifecycle that created them.
 - Bound retries and make each attempt visible in logs and billing.
+- Ask DARE offers the endpoints of the parts of DARE listed in `mcp/domain/resources.py` by itself. Say in the docstring what an endpoint does and declare its body with `@extend_schema`; `python manage.py ask_dare_endpoints` lists what is missing. A price, a warning or better words for the card go into the app's `api/ask_dare.py`.
 
-## 7. Background work and concurrency
+## 7. Tools and skills
+
+- A tool the model can call is one declaration: a name, typed arguments and one `run` function. Provider schemas and validation are derived from it.
+- Instructions for the model live in a skill's markdown file. A tool's own description is one or two sentences.
+- Something the model makes has one serializer; socket, REST and workflow payloads all use it.
+- Code written by a model never runs on our server or our origin, only in the locked frame or a provider's sandbox. One exception stands: an `html` or `svg` block of a reply that the user opens is shown by the frontend's own viewer.
+
+## 8. Background work and concurrency
 
 - A job must be safe to retry and must have a persisted idempotency key or completion marker.
 - Define the ordering scope explicitly: global, per user, per conversation, or per record key.
@@ -97,7 +105,7 @@ Responses and events must have explicit serializers or schemas. Never make the f
 - Queue configuration must name a real workload. Remove unused queues, workers, and schedulers.
 - A worker failure must leave enough persisted evidence to retry or diagnose the turn.
 
-## 8. Errors and defensive code
+## 9. Errors and defensive code
 
 - Catch specific exceptions at the layer that can add context or recover.
 - Do not catch `Exception` and silently choose a default.
@@ -106,10 +114,13 @@ Responses and events must have explicit serializers or schemas. Never make the f
 - Never log credentials, private payloads, or unredacted provider errors.
 - User-facing errors are stable and actionable; logs retain technical context.
 
-## 9. Keep the code small
+## 10. Keep the code small
 
 - Imports belong at module scope. Inline imports require an unavoidable cycle or startup constraint and a short explanation.
 - A function operates at one abstraction level and has one reason to change.
+- A function reads as the steps of one task, in order. Past about 25 lines or three levels of nesting, name a step and move it out.
+- Choose with a table, not a chain: the third `elif` on the same name, type or kind becomes a row in a dict or a property of the enum.
+- Write one line when it reads as one sentence, never to save lines.
 - Do not extract a wrapper used once unless it names a real concept or removes branching.
 - Add an interface or abstract base only when multiple implementations or a tested boundary exist.
 - Delete dead branches, unused constants, stale flags, and obsolete comments while touching their path.
@@ -119,7 +130,7 @@ Responses and events must have explicit serializers or schemas. Never make the f
 - Docstrings are for public contracts and non-obvious behavior, not a narration of the code.
 - New environment settings should normally be one declaration plus validation where required.
 
-## 10. Tests are part of the feature
+## 11. Tests are part of the feature
 
 Use the cheapest layer that proves the behavior:
 
@@ -138,7 +149,7 @@ Further rules:
 - A reply is not proof of persistence. Verify the authoritative database row, audit record, and emitted metadata.
 - Regeneration and duplicate delivery require explicit idempotency tests.
 
-## 11. Micro-examples
+## 12. Micro-examples
 
 Each example clarifies a rule; it is not a template to copy.
 
@@ -182,7 +193,7 @@ def ingest_memory(message_id: int) -> None:
     memory_service.ingest_message(message_id)
 ```
 
-## 12. Definition of done
+## 13. Definition of done
 
 A feature is ready only when:
 

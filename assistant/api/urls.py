@@ -1,24 +1,33 @@
 from django.urls import path
 
 from assistant.api.views import (
+    AnswerSuggestionView,
     ApplyProposalView,
-    AssistantNewThreadView,
-    AssistantOpenThreadView,
-    AssistantThreadHistoryView,
+    AssistantChatsView,
     AssistantThreadView,
     DiscardProposalView,
+    MutedSuggestionsView,
+    PrepareSuggestionView,
+    ProjectThreadView,
     RestoreProposalView,
+    SuggestionsView,
+    TodayThreadView,
     UndoProposalView,
+    UnmuteSuggestionView,
 )
 
 urlpatterns = [
-    path("assistant/thread/", AssistantThreadView.as_view(), name="thread"),
-    path("assistant/thread/new/", AssistantNewThreadView.as_view(), name="new-thread"),
-    path("assistant/threads/", AssistantThreadHistoryView.as_view(), name="threads"),
+    path("assistant/today/", TodayThreadView.as_view(), name="today"),
+    path("assistant/chats/", AssistantChatsView.as_view(), name="chats"),
     path(
-        "assistant/threads/<int:thread_id>/open/",
-        AssistantOpenThreadView.as_view(),
-        name="open-thread",
+        "assistant/threads/<int:thread_id>/",
+        AssistantThreadView.as_view(),
+        name="thread",
+    ),
+    path(
+        "assistant/projects/<int:project_id>/",
+        ProjectThreadView.as_view(),
+        name="project-thread",
     ),
     path(
         "assistant/proposals/<int:proposal_id>/apply/",
@@ -39,5 +48,26 @@ urlpatterns = [
         "assistant/proposals/<int:proposal_id>/restore/",
         RestoreProposalView.as_view(),
         name="restore-proposal",
+    ),
+    path("assistant/suggestions/", SuggestionsView.as_view(), name="suggestions"),
+    path(
+        "assistant/suggestions/answer/",
+        AnswerSuggestionView.as_view(),
+        name="answer-suggestion",
+    ),
+    path(
+        "assistant/suggestions/prepare/",
+        PrepareSuggestionView.as_view(),
+        name="prepare-suggestion",
+    ),
+    path(
+        "assistant/suggestions/muted/",
+        MutedSuggestionsView.as_view(),
+        name="muted-suggestions",
+    ),
+    path(
+        "assistant/suggestions/muted/<str:kind>/",
+        UnmuteSuggestionView.as_view(),
+        name="unmute-suggestion",
     ),
 ]

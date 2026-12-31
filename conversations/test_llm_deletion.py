@@ -12,6 +12,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from agents.models import Agent
+from agents.services.agent_service import save_new_version
 from conversations.admin import ModelGroupAdminForm
 from conversations.models import LLM
 from conversations.services.llm_deletion_service import (
@@ -26,9 +27,11 @@ from core.services.sb_client import (
     SocraticBotDependency,
     SocraticModelDependencies,
 )
+from notifications.constants import NotificationStatus
 from notifications.models import Notification
 from prompts.models import Prompt
 from users.constants import AuthSourceChoice
+from workflows.constants import WorkflowKind
 from workflows.models import StartNodeData, StepNodeData, Workflow, WorkflowNode
 
 User = get_user_model()
@@ -229,6 +232,36 @@ class LLMDeletionServiceTests(TestCase):
             "/bot-groups/3/bots/8/edit",
         )
 
+    def test_an_agent_is_one_piece_of_news_until_a_version_has_another_model(self):
+        user = User.objects.create_user(email="versions@example.com")
+        old, new = (
+            LLM.objects.create(name=name, identifier=name, provider="openai")
+            for name in ("leaving", "staying")
+        )
+        agent = Agent.active_objects.create(user=user, name="Tutor", llm=old)
+        agent = save_new_version(agent, {"description": "Patient"})
+        LLMDeletionService.send_advance_warning(old, LLMAdvanceWarningOptions())
+        news = Notification.objects.get(user=user)
+        for changes, status in (
+            ({"description": "Strict"}, NotificationStatus.UNREAD),
+            ({"llm": new}, NotificationStatus.READ),
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                agent = save_new_version(agent, changes)
+            news.refresh_from_db()
+            self.assertEqual(news.status, status)
+
+    def test_removing_a_model_ends_the_warning_about_it(self):
+        user = User.objects.create_user(email="warned@example.com")
+        old = LLM.objects.create(
+            name="leaving", identifier="leaving", provider="openai"
+        )
+        Agent.active_objects.create(user=user, name="Tutor", llm=old)
+        LLMDeletionService.send_advance_warning(old, LLMAdvanceWarningOptions())
+        LLMDeletionService.delete(old, LLMDeletionOptions())
+        unread = Notification.objects.filter(status=NotificationStatus.UNREAD)
+        self.assertEqual(unread.get(user=user).title, "Agent model removed")
+
     @patch.object(
         SocraticBooksClient,
         "nullify_model_references",
@@ -289,6 +322,18 @@ class LLMDeletionServiceTests(TestCase):
             ),
             {f"/workflows/{workflow.pk}/edit" for workflow in workflows},
         )
+
+    def test_hidden_panel_workflow_gets_no_notification(self):
+        panel, step_data = self._create_workflow(title="Panel")
+        panel.kind = WorkflowKind.ENSEMBLE
+        panel.save(update_fields=["kind"])
+
+        LLMDeletionService.send_advance_warning(self.model, LLMAdvanceWarningOptions())
+        LLMDeletionService.delete(self.model, LLMDeletionOptions())
+
+        step_data.refresh_from_db()
+        self.assertIsNone(step_data.llm_id)
+        self.assertFalse(Notification.objects.exists())
 
     def test_advance_warning_notifies_each_resource_without_mutating_model(self):
         workflow, step_data = self._create_workflow()

@@ -18,11 +18,13 @@ from typing import Any, Dict, Optional, Tuple
 from channels.db import database_sync_to_async
 from django.utils import timezone
 
-from conversations.constants import ToolCallOrigin
-from conversations.models import ArtifactGroup
+from artifacts.models import ArtifactGroup
+from conversations.constants import ToolCallOrigin, ToolCallStatus
 from core.services.llm_helpers.retrieval_targets import WorkflowRetrievalTarget
+from core.services.rag.dtos import CitationLedger
 from core.services.tool_loop.binding import ArtifactHost
 from core.services.tool_loop.persistence import serialize_persisted_result
+from core.services.tool_loop.policy import ToolLoopPolicy
 from workflows.handlers.event_emitter import EventEmitter
 from workflows.models import WorkflowRunStep, WorkflowStepToolCall
 
@@ -32,12 +34,14 @@ logger = logging.getLogger(__name__)
 class WorkflowToolLoopStore:
     """Persists one workflow step's tool calls and context trace."""
 
-    def __init__(self, run_step: WorkflowRunStep) -> None:
+    def __init__(
+        self, run_step: WorkflowRunStep, citations: Optional[CitationLedger] = None
+    ) -> None:
         self._run_step = run_step
         self.turn_key = f"ws{run_step.id}"
         # One target per step run: its once-per-turn trace reset must
         # survive across repeated search_documents calls in the same loop.
-        self.retrieval_target = WorkflowRetrievalTarget(run_step)
+        self.retrieval_target = WorkflowRetrievalTarget(run_step, citations)
 
     @database_sync_to_async
     def clear_prior_tool_calls(self) -> None:
@@ -74,16 +78,17 @@ class WorkflowToolLoopStore:
         call: Any,
         server_slug: str,
         origin: str,
-        arguments: Dict[str, Any],
+        arguments: Optional[Dict[str, Any]],
         raw_result: Dict[str, Any],
-        is_error: bool,
+        model_text: str,
+        status: str,
         error: str,
         round_index: int,
         execution_time_ms: int,
     ) -> None:
         try:
             result_text = None
-            if raw_result and not is_error:
+            if raw_result and status == ToolCallStatus.COMPLETED:
                 result_text = serialize_persisted_result(raw_result)
             WorkflowStepToolCall.objects.create(
                 workflow_run_step=self._run_step,
@@ -94,7 +99,7 @@ class WorkflowToolLoopStore:
                 ),
                 tool_name=call.name,
                 arguments=arguments,
-                status="failed" if is_error else "completed",
+                status=status,
                 result=result_text,
                 error=error or None,
                 executed_at=timezone.now(),
@@ -146,6 +151,8 @@ class WorkflowToolLoopBinding:
         user: Any,
         emitter: EventEmitter,
         send_callback: Any,
+        policy: ToolLoopPolicy,
+        citations: Optional[CitationLedger] = None,
     ) -> None:
         # Chat-only context: tools that require a Message/Conversation
         # error cleanly inside the execution service.
@@ -166,6 +173,7 @@ class WorkflowToolLoopBinding:
                 "runStepId": run_step.id,
             },
         )
-        self.store = WorkflowToolLoopStore(run_step)
+        self.store = WorkflowToolLoopStore(run_step, citations)
         self.sink = WorkflowStreamSink(emitter, node_id)
         self.gate = WorkflowBillingGate()
+        self.policy = policy

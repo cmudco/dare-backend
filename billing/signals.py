@@ -8,7 +8,11 @@ from django.dispatch import receiver
 
 from api_keys.constants import BillingModeChoice
 from api_keys.models import UserProviderAPIKey
-from billing.constants import LiteLLMKeySourceChoice, UserWalletPreferenceTypeChoice
+from billing.constants import (
+    BILLING_MODE_BY_WALLET,
+    LiteLLMKeySourceChoice,
+    UserWalletPreferenceTypeChoice,
+)
 from billing.group_wallet import adopt_group_wallet
 from billing.litellm_models_service import invalidate as invalidate_litellm_probe
 from billing.models import (
@@ -48,15 +52,6 @@ def _legacy_to_preference(billing_mode: str) -> str:
     if billing_mode == BillingModeChoice.LITELLM:
         return UserWalletPreferenceTypeChoice.LITELLM
     return UserWalletPreferenceTypeChoice.DARE
-
-
-def _preference_to_legacy(active_wallet_type: str) -> str:
-    """Map UserWalletPreference.active_wallet_type to legacy User.billing_mode."""
-    if active_wallet_type == UserWalletPreferenceTypeChoice.BYO:
-        return BillingModeChoice.OWN_API
-    if active_wallet_type == UserWalletPreferenceTypeChoice.LITELLM:
-        return BillingModeChoice.LITELLM
-    return BillingModeChoice.WALLET
 
 
 @receiver(post_save, sender=settings.AUTH_USER_MODEL)
@@ -122,7 +117,7 @@ def mirror_preference_to_billing_mode(sender, instance, created, **kwargs):
     if key in _BRIDGE_GUARD:
         return
 
-    target_legacy = _preference_to_legacy(instance.active_wallet_type)
+    target_legacy = BILLING_MODE_BY_WALLET[instance.active_wallet_type]
     user = instance.user
     if user.billing_mode == target_legacy:
         return

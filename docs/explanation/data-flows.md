@@ -1,7 +1,7 @@
 # Data flows
 
-Follow the main user flows through DARE step by step: chat, file upload, workflow runs,
-Socratic Bots sign-in and artifact generation.
+Follow the main user flows through DARE step by step: chat, file upload, workflow runs and
+Socratic Bots sign-in.
 
 ## 1. Chat message flow
 
@@ -223,49 +223,3 @@ sequenceDiagram
 
 - **Bearer JWT.** User-authenticated requests; SB passes the DARE-issued JWT.
 - **X-Internal-Key.** Service-to-service calls without user context (file uploads from webhooks, role management).
-
-## 5. Artifact generation flow
-
-When the AI generates a long-form artifact (document, code, etc.):
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant FE as dare-frontend
-    participant SIO as Socket.IO (/chat)
-    participant MC as MessageCoordinator
-    participant ATE as ArtifactToolExecutor
-    participant LLM as LLM Provider
-
-    User->>FE: Send message triggering artifact
-    FE->>SIO: send_message(data)
-    SIO->>MC: process_message()
-
-    MC->>LLM: stream_chat_completion()
-    LLM-->>MC: Tool call: create_artifact
-    MC->>ATE: execute(artifact_params)
-
-    ATE-->>SIO: emit({type: 'artifact_init', title, outline})
-    SIO-->>FE: Open artifact sidecar panel
-
-    loop For each section
-        ATE->>LLM: Generate section content
-        loop Streaming
-            LLM-->>ATE: chunk
-            ATE-->>SIO: emit({type: 'artifact_stream', chunk, progress})
-            SIO-->>FE: Render content progressively
-        end
-    end
-
-    Note over FE: User can pause/continue
-    User->>FE: Click Pause
-    FE->>SIO: pause_artifact(artifactId)
-    SIO-->>FE: emit({type: 'artifact_pause'})
-
-    User->>FE: Click Continue
-    FE->>SIO: continue_artifact(artifactId)
-    ATE-->>SIO: Resume streaming remaining sections
-
-    ATE-->>SIO: emit({type: 'artifact_complete'})
-    SIO-->>FE: Show completed artifact
-```

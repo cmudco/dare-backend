@@ -130,6 +130,10 @@ class FileSerializer(serializers.ModelSerializer):
     # Headline counts only. The elements themselves are large, so the full
     # document model is served by the dedicated `structure` endpoint.
     failed_image_count = serializers.SerializerMethodField()
+    # Tokens of the whole text; None until a count is saved.
+    text_tokens = serializers.IntegerField(
+        source="token_counts.o200k", read_only=True, default=None
+    )
     structure_counts = serializers.SerializerMethodField()
     ocr = serializers.SerializerMethodField()
 
@@ -159,6 +163,7 @@ class FileSerializer(serializers.ModelSerializer):
             "is_shared_by_me",
             "is_shared_publicly",
             "page_count",
+            "text_tokens",
             "pages_without_text",
             "parser_name",
             "processing_mode",
@@ -410,6 +415,16 @@ class FolderSerializer(serializers.ModelSerializer):
     class Meta:
         model = Folder
         fields = ["id", "user", "name", "files", "file_count", "updated_at"]
+
+    def validate_name(self, value):
+        others = Folder.objects.filter(user=self.context["request"].user, name=value)
+        if self.instance:
+            others = others.exclude(pk=self.instance.pk)
+        if others.exists():
+            raise serializers.ValidationError(
+                "A folder with this name already exists."
+            )
+        return value
 
     def create(self, validated_data):
         file_ids = self.initial_data.get("files", [])

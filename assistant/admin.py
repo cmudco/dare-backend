@@ -1,6 +1,11 @@
 from django.contrib import admin
 
-from assistant.models import AssistantKnowledgeSource, AssistantMessage, AssistantThread
+from assistant.models import (
+    AssistantKnowledgeSource,
+    AssistantMessage,
+    AssistantSuggestionAnswer,
+    AssistantThread,
+)
 
 
 @admin.register(AssistantKnowledgeSource)
@@ -28,6 +33,15 @@ class AssistantMessageInline(admin.TabularInline):
 
 @admin.register(AssistantThread)
 class AssistantThreadAdmin(admin.ModelAdmin):
-    list_display = ("id", "user", "created_at", "closed_at")
-    raw_id_fields = ("user",)
+    list_display = ("id", "user", "is_today", "project", "created_at")
+    raw_id_fields = ("user", "project")
     inlines = [AssistantMessageInline]
+
+
+@admin.register(AssistantSuggestionAnswer)
+class AssistantSuggestionAnswerAdmin(admin.ModelAdmin):
+    """Which suggestions help and which people turn away."""
+
+    list_display = ("kind", "answer", "user", "updated_at")
+    list_filter = ("kind", "answer")
+    raw_id_fields = ("user",)

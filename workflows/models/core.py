@@ -40,6 +40,14 @@ class Workflow(BaseModel):
         related_name='children',
         help_text="Original workflow this was cloned from"
     )
+    forked_from_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="shared_workflow_copies",
+        help_text="Original owner when this workflow was cloned from another user."
+    )
 
     # Viewport as simple fields (no JSON needed)
     viewport_x = models.FloatField(

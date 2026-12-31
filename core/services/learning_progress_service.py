@@ -100,7 +100,9 @@ If there is no current status, follow the system prompt to make a new status rep
                 max_tokens=max_tokens,
                 temperature=temperature,
             )
-            async for chunk, usage in LLMService._stream_legacy_chunks(event_stream):
+            async for chunk, usage in LLMService._stream_legacy_chunks(
+                event_stream, ai_service.billing_mode
+            ):
                 yield chunk, usage
 
         except Exception as e:

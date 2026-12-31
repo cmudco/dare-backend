@@ -41,6 +41,10 @@ class MemorySearchResponseSerializer(serializers.Serializer):
         read_only=True,
         help_text="Cluster-level summaries shown as 'matched clusters' chips",
     )
+    held = serializers.IntegerField(
+        read_only=True,
+        help_text="Memories on hold: listed on the Memory page, never searched",
+    )
 
 
 class ClearResponseSerializer(serializers.Serializer):

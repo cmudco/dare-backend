@@ -1,3 +1,2 @@
 -r common.txt
-
-gunicorn~=20.1.0
+-c constraints.txt

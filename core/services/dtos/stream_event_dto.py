@@ -23,6 +23,7 @@ class StreamEventKind(Enum):
     TOOL_CALL_START = "tool_call_start"  # name (and usually id) known, args streaming
     TOOL_CALL_ARGS_DELTA = "tool_call_args_delta"  # argument JSON grew
     TOOL_CALL_READY = "tool_call_ready"  # arguments complete
+    OUT_OF_TOKENS = "out_of_tokens"  # the model had to stop at its token limit
     USAGE = "usage"  # token usage / provider metadata frame
 
 
@@ -39,6 +40,7 @@ class LLMStreamEvent:
         PROVIDER_CONTENT_BLOCK_READY: ``provider_content_block`` and
             ``provider_block_index`` — the provider-native assistant block,
             retained so tool continuations can replay the response verbatim
+        OUT_OF_TOKENS: nothing; what it was writing last is cut off
         USAGE: ``usage`` — token counts plus provider extras
             (provider_tool_calls, web_search_sources, image_bytes, ...)
     """
@@ -55,10 +57,23 @@ class LLMStreamEvent:
     provider_thinking_block: Optional[Dict[str, Any]] = None
     provider_content_block: Optional[Dict[str, Any]] = None
     provider_block_index: Optional[int] = None
+    # Set when ``text`` says why there is no answer.
+    failure: Optional[str] = None
 
     @classmethod
     def text_delta(cls, text: str) -> "LLMStreamEvent":
         return cls(kind=StreamEventKind.TEXT_DELTA, text=text)
+
+    @classmethod
+    def provider_failure(cls, message: str) -> "LLMStreamEvent":
+        """The provider refused or broke off: shown as text, and marked as such."""
+        return cls(
+            kind=StreamEventKind.TEXT_DELTA, text=f"Error: {message}", failure=message
+        )
+
+    @classmethod
+    def out_of_tokens(cls) -> "LLMStreamEvent":
+        return cls(kind=StreamEventKind.OUT_OF_TOKENS)
 
     @classmethod
     def thinking_delta(cls, summary: str) -> "LLMStreamEvent":

@@ -10,16 +10,13 @@ Relationships are the opposite — each one is a decision about what survives a
 move between accounts, so they are named explicitly here.
 """
 
-import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import FieldDoesNotExist
 
 from conversations.models import LLM
-
-logger = logging.getLogger(__name__)
+from workflows.models.nodes import BaseNodeData
 
 # Named relations are resolved by hand below; everything else is dropped.
 # Files, tags, agents and MCP servers do not survive a move between accounts:
@@ -36,8 +33,8 @@ def node_data_payload(data_object) -> Optional[Dict[str, Any]]:
 
     model = type(data_object)
     payload = {
-        "model": f"{model._meta.app_label}.{model._meta.model_name}",
-        "fields": _scalar_fields(data_object),
+        "model": model._meta.label_lower,
+        "fields": {name: getattr(data_object, name) for name in _scalar_fields(model)},
     }
     if _has_field(model, _PROMPT_RELATION):
         payload["prompt_ref"] = getattr(data_object, "prompt_id")
@@ -52,7 +49,7 @@ def create_node_data(payload: Optional[Dict[str, Any]], prompt_map: Dict[Any, An
     """Rebuild a node-data row from its payload.
 
     Returns ``(instance, content_type)``; ``(None, None)`` when the payload is
-    missing or names a model this deployment does not have.
+    missing or names anything but a node-data model.
     """
     if not isinstance(payload, dict):
         return None, None
@@ -61,12 +58,8 @@ def create_node_data(payload: Optional[Dict[str, Any]], prompt_map: Dict[Any, An
     if model is None:
         return None, None
 
-    fields = payload.get("fields")
-    values = {
-        name: value
-        for name, value in (fields or {}).items()
-        if _has_concrete_field(model, name)
-    }
+    fields = payload.get("fields") or {}
+    values = {name: fields[name] for name in _scalar_fields(model) if name in fields}
 
     if _has_field(model, _PROMPT_RELATION):
         values["prompt"] = prompt_map.get(payload.get("prompt_ref"))
@@ -77,12 +70,13 @@ def create_node_data(payload: Optional[Dict[str, Any]], prompt_map: Dict[Any, An
     return instance, ContentType.objects.get_for_model(model)
 
 
-def _scalar_fields(data_object) -> Dict[str, Any]:
-    return {
-        field.name: getattr(data_object, field.name)
-        for field in type(data_object)._meta.concrete_fields
+def _scalar_fields(model) -> List[str]:
+    """The columns an archive carries, for writing one and for reading one back."""
+    return [
+        field.name
+        for field in model._meta.concrete_fields
         if not field.is_relation and not field.primary_key and not _is_auto(field)
-    }
+    ]
 
 
 def _is_auto(field) -> bool:
@@ -97,22 +91,12 @@ def _has_field(model, name: str) -> bool:
     return True
 
 
-def _has_concrete_field(model, name: str) -> bool:
-    return any(
-        field.name == name and not field.is_relation
-        for field in model._meta.concrete_fields
+def _resolve_model(label: Any):
+    """The node-data model an archive names. The label is the uploader's text."""
+    return next(
+        (m for m in BaseNodeData.__subclasses__() if m._meta.label_lower == label),
+        None,
     )
-
-
-def _resolve_model(label: Optional[str]):
-    if not isinstance(label, str) or "." not in label:
-        return None
-    app_label, model_name = label.split(".", 1)
-    try:
-        return apps.get_model(app_label, model_name)
-    except LookupError:
-        logger.warning("Archive names unknown node-data model %s", label)
-        return None
 
 
 def _resolve_llm(identifier: Optional[str]):

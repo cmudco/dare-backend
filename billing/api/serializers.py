@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+import httpx
 from django.db.models import Sum, Value
 from django.db.models.functions import Coalesce
 from django.utils.translation import gettext_lazy as _
@@ -410,11 +411,19 @@ class SetActiveWalletRequestSerializer(serializers.Serializer):
 # === LiteLLM key CRUD =====================================================
 
 
+def validate_gateway_host(url: str) -> None:
+    """Refuse a host name that cannot be sent, such as an invalid ``xn--`` one."""
+    try:
+        httpx.URL(url).host
+    except (httpx.InvalidURL, UnicodeError) as error:
+        raise serializers.ValidationError(_("Enter a valid URL.")) from error
+
+
 class LiteLLMKeyCreateSerializer(serializers.Serializer):
     """Body for POST /api/billing/wallets/litellm/. Creates a USER-source key."""
 
     label = serializers.CharField(max_length=128)
-    base_url = serializers.URLField()
+    base_url = serializers.URLField(validators=[validate_gateway_host])
     api_key = serializers.CharField(max_length=500, write_only=True)
     background_model = serializers.CharField(
         max_length=255, required=False, allow_blank=True, default=""
@@ -438,7 +447,7 @@ class LiteLLMKeyUpdateSerializer(serializers.Serializer):
 class LiteLLMTestRequestSerializer(serializers.Serializer):
     """Body for POST /api/billing/wallets/litellm/test/ — pre-save probe."""
 
-    base_url = serializers.URLField()
+    base_url = serializers.URLField(validators=[validate_gateway_host])
     api_key = serializers.CharField(max_length=500, write_only=True)
 
 

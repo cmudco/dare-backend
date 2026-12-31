@@ -45,7 +45,8 @@ graph TB
 - **socraticbots-backend** stores the teaching layer (tutors, access codes, notes, voice agents)
   and proxies everything else to DARE. It has no LLM or vector code.
 - **socraticbots-frontend** talks REST to its own backend, but chats directly on DARE's `/chat`
-  socket, sending the tutor's settings as `bot_meta`. See
+  socket, sending the tutor's settings as `bot_meta`. For signed-out visitors DARE reads those
+  settings from socraticbots-backend instead. See
   [Socratic Bots integration](../reference/socratic-bots-integration.md).
 
 ## Components
@@ -179,13 +180,13 @@ The Socket.IO server has two namespaces:
   models declare only `active_objects`, which hides retired rows, and there is no `objects`
   manager on them; reverse relations filter the same way. Use `_base_manager` to see every row.
 - **Slow work goes to RQ.** File ingestion, embeddings and memory writes run in workers so the
-  web process stays responsive. Each job must be safe to retry (`docs/reference/rules.md`, section 7).
+  web process stays responsive. Each job must be safe to retry (`docs/reference/rules.md`, section 8).
 - **camelCase at the boundary.** REST and socket payloads are camelCase; Python stays snake_case.
   See [serialization.md](../reference/serialization.md).
 
 ## Further reading
 
-- [data-flows.md](data-flows.md): chat, file upload, workflow, Socratic Bots auth and artifact
+- [data-flows.md](data-flows.md): chat, file upload, workflow and Socratic Bots auth
   sequences.
 - [document-ingestion.md](document-ingestion.md): how an upload becomes a verified search index.
 - [tool-loop.md](tool-loop.md): tool calling across providers.

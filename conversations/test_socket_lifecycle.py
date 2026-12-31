@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from django.test import SimpleTestCase
 
@@ -8,35 +8,41 @@ from conversations.namespaces.workflow import WorkflowNamespace
 
 
 class ChatNamespaceDisconnectTests(SimpleTestCase):
-    async def test_disconnect_uses_subscription_snapshot(self):
+    async def test_disconnect_drops_only_this_sockets_coordinators(self):
         namespace = ChatNamespace()
-        subscriptions = {"conversation-a", "conversation-b"}
         namespace.sessions["socket-id"] = {
             "user": SimpleNamespace(id=7),
-            "subscriptions": subscriptions,
+            "subscriptions": {"conversation-a", "conversation-b"},
             "is_public": False,
         }
         namespace.coordinators = {
             "socket-id_conversation-a": object(),
             "socket-id_conversation-b": object(),
+            "other-socket_conversation-a": object(),
         }
-
-        async def mutate_live_set(_conversation_id):
-            subscriptions.add("late-conversation")
-
-        namespace._pause_conversation_artifacts = AsyncMock(side_effect=mutate_live_set)
 
         await namespace.on_disconnect("socket-id", "transport close")
 
-        paused_conversations = {
-            call.args[0]
-            for call in namespace._pause_conversation_artifacts.await_args_list
-        }
-        self.assertEqual(
-            paused_conversations,
-            {"conversation-a", "conversation-b"},
-        )
         self.assertEqual(namespace.sessions, {})
+        self.assertEqual(list(namespace.coordinators), ["other-socket_conversation-a"])
+
+    async def test_unsubscribing_only_leaves_a_chat_the_socket_joined(self):
+        namespace = ChatNamespace()
+        namespace.sessions["socket-id"] = {
+            "user": SimpleNamespace(id=7),
+            "subscriptions": {"joined"},
+        }
+        namespace.coordinators = {"socket-id_joined": object()}
+
+        with patch("conversations.namespaces.chat.sio", AsyncMock()) as sio:
+            for conversation_id in ("elsewhere", "joined"):
+                await namespace.on_unsubscribe_conversation(
+                    "socket-id", {"conversationId": conversation_id}
+                )
+
+        sio.leave_room.assert_awaited_once_with(
+            "socket-id", "conversation_joined", namespace="/chat"
+        )
         self.assertEqual(namespace.coordinators, {})
 
     async def test_disconnect_accepts_legacy_call_without_reason(self):

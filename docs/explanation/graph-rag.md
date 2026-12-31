@@ -275,8 +275,8 @@ In Postgres, as ordinary rows beside your documents: which entity appears in whi
 spellings belong together, and which relationships were stated. For each routed question, DARE reads
 the rows for the selected files, builds the graph in memory, walks it, and discards it. There's no
 graph database to run. Names belong to your files, so every graph over the same files shares them.
-Stated relationships belong to one graph: a chat uses them only for the graphs picked in its Graphs
-tab (saved as `selected_graph_ids`), so a names-only graph never borrows another graph's
+Stated relationships belong to one graph: a chat uses them only for the graphs picked in its source
+picker (saved as `selected_graph_ids`), so a names-only graph never borrows another graph's
 relationships, and files ticked without a graph get none.
 
 ## 8. Costs

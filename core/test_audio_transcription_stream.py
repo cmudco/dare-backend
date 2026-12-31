@@ -30,7 +30,7 @@ class AudioTranscriptionStreamTests(SimpleTestCase):
             return [
                 item
                 async for item in media_helpers.execute_audio_transcription(
-                    [1], "whisper-1"
+                    [1], [1], "whisper-1"
                 )
             ]
 

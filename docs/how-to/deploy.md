@@ -75,6 +75,9 @@ The bundled `docker-compose.yml` runs:
   from the `quillmark-mcp/` submodule) on `127.0.0.1:${QUILLMARK_DEBUG_PORT:-8090}`, for debugging
   only; DARE reaches it over the compose network
 
+Only the web port is reachable from other machines. The rest are published on `127.0.0.1`, for tools
+on the host; the containers reach each other over the compose network.
+
 `scripts/dev-setup.sh` automates the steps below for local development; see the
 [quick start](../tutorials/quickstart.md).
 
@@ -213,6 +216,8 @@ Run these long-lived processes:
   on a single FIFO worker for per-user ordering; never run two.
 - **Scheduler.** One `python manage.py rqscheduler` process, so scheduled jobs fire. Workers
   register the recurring ingestion sweep at startup (`INGESTION_RECONCILE_INTERVAL_SECONDS`).
+  They also register the sweep that ends workflow runs a restart of the API cut off, every
+  five minutes.
 
 Sample systemd units; adapt the paths to your host.
 
@@ -264,10 +269,17 @@ sudo systemctl enable --now dare-api dare-worker
 
 ## Reverse proxy (Nginx)
 
-This config terminates TLS in front of Uvicorn and passes Socket.IO upgrades. Uvicorn serves
+This config sends plain HTTP to HTTPS, terminates TLS in front of Uvicorn and passes Socket.IO
+upgrades. DARE adds the HSTS header itself when `DARE_BACKEND_URL` starts with `https://`. Uvicorn serves
 `/static/` itself through WhiteNoise, so the proxy needs no static block.
 
 ```nginx
+server {
+    listen 80;
+    server_name api.example.com;
+    return 301 https://$host$request_uri;
+}
+
 server {
     listen 443 ssl http2;
     server_name api.example.com;
@@ -293,16 +305,26 @@ server {
 }
 ```
 
+## Python packages
+
+`requirements/common.txt` lists what DARE uses. `requirements/constraints.txt` is the lock file: the exact
+version of every package, direct or not, that `prod.txt` and `local.txt` install. After changing
+`common.txt`, or to take in security updates, write it again and check it:
+
+```bash
+uv pip compile requirements/common.txt --universal --python-version 3.13 --upgrade -o requirements/constraints.txt
+uvx pip-audit -r requirements/constraints.txt --no-deps --disable-pip
+```
+
 ## Document parsing runtime
 
-Docling pulls in `opencv-python` through RapidOCR. Its Linux wheel links to `libGL.so.1` even
-though parsing never opens a display.
+Docling pulls in `opencv-python-headless` through RapidOCR, and DARE uses the same build.
 
-- **Do not install the headless wheel alongside it.** Both own `cv2`.
-- **Docker** installs `libgl1` and GLib and checks the runtime during the build.
-- **Native hosts** must install these libraries on every worker host
-  (`devops/install_document_runtime.sh`) and run `devops/check_document_runtime.py`. Any external
-  deploy script must run the same two steps.
+- **Do not install `opencv-python` alongside it.** Both own `cv2`.
+- **Docker** installs GLib and checks the runtime during the build.
+- **Native hosts** must run `devops/install_document_runtime.sh` in the virtual environment before
+  `pip install`, on every worker host: it installs GLib and removes the old OpenCV build. Then run
+  `devops/check_document_runtime.py`. Any external deploy script must run the same two steps.
 - **A passing API health check proves nothing here.** It does not exercise the worker's native
   libraries. After deploying, reprocess an affected file in Advanced mode and confirm its
   structure and image descriptions.
@@ -333,7 +355,8 @@ The install is healthy when migrations are applied, Swagger loads and `rqstats` 
 `devops/deploy.sh` automates this sequence for the reference host. Review its paths and service
 names (`dare`, `rqworker1`–`rqworker4`, `rqscheduler`, `nginx`) before using it anywhere else.
 
-1. Announce the deployment window if users may be affected.
+1. Read [Releases with extra steps](#releases-with-extra-steps): some steps come before the pull. Announce the
+   deployment window if users may be affected.
 2. Pull the target commit or release tag and activate the virtual environment.
 3. On native Debian/Ubuntu API and RQ hosts, run `bash devops/install_document_runtime.sh`, then
    `pip install -r requirements/prod.txt`.
@@ -346,7 +369,8 @@ names (`dare`, `rqworker1`–`rqworker4`, `rqscheduler`, `nginx`) before using i
 
 ### Deploy order across repos
 
-Deploy a backend before any frontend that relies on its new API shape.
+Deploy a backend before any frontend that relies on its new API shape. A release listed under
+[Releases with extra steps](#releases-with-extra-steps) may need both at once.
 
 1. **dare-backend.** Everything else depends on it.
 2. **socraticbots-backend.** Depends on the DARE API.
@@ -355,13 +379,44 @@ Deploy a backend before any frontend that relies on its new API shape.
 
 ### Rollback
 
-1. Check out the previous known-good commit or release tag.
-2. Reinstall dependencies if the requirements changed.
-3. Restart the API and workers.
-4. Check the health endpoints and key user flows.
+1. Stop the RQ workers.
+2. If the release changed the schema, undo its migrations **while its code is still checked out**:
+   `python manage.py migrate <app> <last migration of the previous release>`. The previous code does
+   not have those migrations, so it cannot undo them.
+3. Check out the previous known-good commit or release tag.
+4. Reinstall dependencies if the requirements changed.
+5. Restart the API and workers.
+6. Check the health endpoints and key user flows.
 
 Database rollbacks depend on the migration. Prefer a forward-fix migration unless the migration
 was designed to reverse safely.
+
+### Releases with extra steps
+
+**Visuals, pages, slides and documents** (from `conversations.0130`)
+
+- Deploy `dare-frontend` together with this backend. The socket events and the REST shape of an artifact
+  changed, so neither works with the other's previous version. Open tabs need a reload.
+- Charts, diagrams, React components, Markdown, Word and PowerPoint files and SVG images that chats
+  made before this release no longer show. Their rows stay in the database (`ArtifactManager` leaves
+  them out), and whoever wants one asks for it again.
+- Stop the RQ workers before the pull. The old code cannot read the new tables, nor the new code the
+  old ones. On the reference host do it by hand; `devops/deploy.sh` starts them again at its end.
+- Restart right after `migrate`: until then no chat opens. If `collectstatic` fails, `devops/deploy.sh`
+  stops before the restart, so restart by hand.
+- If `artifacts.0003` stops at `unique_artifact_version`, a version was saved in between. Run
+  `python manage.py migrate artifacts 0001`, then `python manage.py migrate`.
+- Making things takes a model that can call tools. Go through the LLMs of provider `custom` in the
+  admin, untick **Supports tools** where the endpoint cannot, and set **Max output tokens** where the
+  model writes fewer than 16,000
+  ([adding a new model](administer-dare.md#adding-a-new-model)). Existing rows start ticked.
+- Ask DARE reads an uploaded copy of the user guide, and no command renews it. Join the pages of
+  `dare-frontend/docs/user-guide` into one Markdown file and upload it in the app with the account that owns
+  the current copy. When it is processed, add it in the admin under **Assistant knowledge sources** and
+  untick **Is active** on the old one. Until then Ask DARE does not know that DARE makes things.
+- To roll back, follow [Rollback](#rollback); in its step 2, `python manage.py migrate conversations 0129`
+  undoes the release in all apps. `dare-frontend` goes back too. Artifacts and their versions stay. Which
+  tools a chat or an agent had selected does not come back.
 
 ## Troubleshooting
 

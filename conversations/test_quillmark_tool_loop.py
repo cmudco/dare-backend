@@ -7,6 +7,7 @@ from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopService
 from core.services.dtos import LLMStreamEvent, ToolCallRequest, ToolCallResult
 from core.services.llm_utils.provider_message_converters import ClaudeMessageConverter
+from core.services.tool_loop.policy import RunFreely
 
 
 def _binding(message_obj, send_callback):
@@ -17,6 +18,7 @@ def _binding(message_obj, send_callback):
         llm=SimpleNamespace(),
         send_callback=send_callback,
         billing_service=None,
+        policy=RunFreely(),
     )
 
 
@@ -38,6 +40,8 @@ class _QuillmarkChainLLMService:
             ],
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
+            held_tools={},
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
@@ -128,6 +132,8 @@ class _ClaudeInterleavedLLMService:
             tools=[{"name": "quillmark__get_spec"}],
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
+            held_tools={},
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):
@@ -187,6 +193,8 @@ class _ClaudeWebThenDareLLMService:
             tools=[{"name": "search_documents"}],
             memory_context=[],
             context_trace=None,
+            ai_service=SimpleNamespace(billing_mode="wallet"),
+            held_tools={},
         )
 
     async def stream_round(self, prepared, messages, tools, allow_tool_calls=True):

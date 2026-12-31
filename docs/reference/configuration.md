@@ -20,6 +20,7 @@ them differently for local development.
 | --- | --- | --- |
 | `DJANGO_SETTINGS_MODULE` | `config.settings.production` | Settings module. `manage.py`, `dare/asgi.py` and `dare/wsgi.py` fall back to production when unset; `.example.env` sets `config.settings.local`. |
 | `DJANGO_SECRET_KEY` | **Required** | Django secret key. Replace the example value before any non-local use. |
+| `ENCRYPTION_KEYS` | *(none)* | Comma-separated keys for saved API keys and connection credentials. The first encrypts, the others open older values. `DJANGO_SECRET_KEY` is used while it is empty. See [rotating secrets](../how-to/administer-dare.md#rotating-secrets). |
 | `JWT_ACCESS_TOKEN_MINUTES` | `15` | How long an access token lasts, at least 1. It cannot be revoked, so this is how long one still works after logout. The frontends renew it silently. |
 | `JWT_REFRESH_TOKEN_DAYS` | `7` | How long a session may go unused, at least 1. Each refresh issues a new refresh token and blacklists the old one, so an active session never expires. Workers delete expired token records daily. |
 | `SSO_JWT_KEY` | **Required** | Signs the JWTs DARE issues (SimpleJWT `SIGNING_KEY`). At least 32 characters, or the app refuses to start: anyone could sign a token with an empty or short key. |
@@ -29,6 +30,14 @@ them differently for local development.
 | `ALLOWED_HOSTS` | `127.0.0.1,localhost` | Comma-separated hostnames Django serves. |
 | `CORS_ALLOWED_ORIGINS` | `https://dare-front.hss.cmu.edu` | Comma-separated origins allowed to make CORS requests. Production settings only; local settings allow all origins. |
 | `CSRF_TRUSTED_ORIGINS` | `https://dare-front.hss.cmu.edu` | Comma-separated origins trusted for CSRF-protected POSTs. Production settings only. |
+
+Request limits and HTTPS:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `API_THROTTLE_RATE` | `1200/min` | API requests allowed per signed-in user, or per address when signed out. Socratic Bots calls from one address, so keep it high. |
+| `SIGN_IN_THROTTLE_RATE` | `20/hour` | Sign-ins, password resets and verification emails allowed for one account from one address. Each is counted separately. |
+| `SECURE_HSTS_SECONDS` | `31536000` | How long browsers refuse plain HTTP for this host, when `DARE_BACKEND_URL` starts with `https://`. `0` turns it off. |
 
 ## Database
 
@@ -64,10 +73,27 @@ error and the rest of DARE keeps working.
 | `CLAUDE_API_KEY` | *(none)* | Anthropic API key, for Claude models. |
 | `GEMINI_API_KEY` | *(none)* | Google AI API key, for Gemini models. |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama server URL for self-hosted LLaMA models. |
+| `LITELLM_PRIVATE_GATEWAYS` | *(none)* | Comma-separated LiteLLM gateways on a private network that LiteLLM keys may use (see [Private LiteLLM gateways](#private-litellm-gateways)). |
 | `BACKGROUND_MODEL` | `gpt-5.6-luna` | Model for titles, summaries, memory extraction and Advanced RAG query analysis. |
 | `LLM_STREAM_IDLE_TIMEOUT_SECONDS` | `120` | How long a provider stream may stay silent before the tool loop fails the round. |
 | `LLM_SANDBOX_IDLE_TIMEOUT_SECONDS` | `300` | The same limit while sandbox code runs or files upload. |
 | `BOT_WALLET_ENFORCEMENT_ENABLED` | `0` | `1` applies bot wallet routing (the chatter pays; anonymous chats fall back to the bot owner). |
+
+### Private LiteLLM gateways
+
+Users type the base URL of a LiteLLM key, so DARE reaches it only at a public address and
+verifies its TLS certificate. A gateway on a private network, or on `localhost` in
+development, must be listed, for keys added by users and by admins alike. Write each one as
+it appears in the base URL, `host` or `host:port`, without a default port (80 or 443):
+
+```bash
+LITELLM_PRIVATE_GATEWAYS=localhost:4000,litellm.pittsburgh.example
+```
+
+A listed gateway still needs a valid certificate when its URL is `https`. For an internal
+certificate authority, set `SSL_CERT_FILE` to a bundle that holds the public authorities and
+your own. Gateways set in the environment, such as `EMBEDDING_BASE_URL`, and the base URL an
+admin gives a custom model need no listing.
 
 ## Vertex AI
 
@@ -157,6 +183,42 @@ GOOGLE_APPLICATION_CREDENTIALS=/secrets/vertex-sa.json
 `EMBEDDING_DIMENSIONS`, so the defaults work unchanged, and memory gets its 512-dimension
 vectors from the same model. DARE splits large batches to stay under Vertex's
 per-request limits.
+
+#### Through a LiteLLM proxy
+
+Use `EMBEDDING_PROVIDER=vertexai` above where you can. If your deployment already sends
+model traffic through a LiteLLM proxy, you can embed on Vertex through it instead. We have
+not tested this path end to end.
+
+Add the model to the proxy's `config.yaml`:
+
+```yaml
+model_list:
+  - model_name: gemini-embedding-001
+    litellm_params:
+      model: vertex_ai/gemini-embedding-001
+      vertex_project: my-project
+      vertex_location: us-central1
+      vertex_credentials: /secrets/vertex-sa.json
+```
+
+Point DARE at the proxy:
+
+```bash
+EMBEDDING_BASE_URL=http://<litellm-host>:4000/v1
+EMBEDDING_API_KEY=<litellm-key>
+EMBEDDING_MODEL=gemini-embedding-001
+EMBEDDING_DIMENSIONS=3072
+MEMORY_EMBEDDING_MODEL=gemini-embedding-001
+```
+
+With `EMBEDDING_BASE_URL` set, DARE does not send a size for documents, so
+`EMBEDDING_DIMENSIONS` must be the model's native 3072. Two things to check:
+
+- **Memory:** memory asks for 512 dimensions. If the proxy doesn't pass that size on to
+  Vertex, memory falls back to lexical and recency ranking (see below).
+- **Large uploads:** DARE splits batches for Vertex only on the native path. If the proxy
+  doesn't split them either, Vertex can reject a large document's batch.
 
 Memory embeddings that the server rejects, or that are not 512 long, are dropped, and
 memory ranks on its lexical and recency signals alone. To keep semantic memory on a local
@@ -324,7 +386,7 @@ Used for unified authentication, email links and inter-service calls.
 | `DARE_BACKEND_URL` | *(none)* | Public URL of this backend. |
 | `SOCRATIC_BOTS_FRONTEND_URL` | *(none)* | Socratic Bots frontend URL (optional). |
 | `SOCRATIC_BOTS_BACKEND_URL` | *(none)* | Socratic Bots backend URL (optional). |
-| `DARE_INTERNAL_KEY` | `local-dev-internal-key` | Shared secret for partner backends calling internal endpoints. Replace it in production. |
+| `DARE_INTERNAL_KEY` | *(none)*; `local-dev-internal-key` when `DJANGO_DEBUG=True` | Shared secret for partner backends calling internal endpoints, which refuse every call while it is empty. |
 
 ## Single sign-on (OpenID Connect)
 
@@ -356,6 +418,10 @@ authorization code flow:
 `DARE_BACKEND_URL` and `DARE_FRONTEND_URL` must be set: the first decides whether the
 redirect URL is sent as `https`, the second is where the user lands after signing in.
 
+Sign-in finishes only in the browser that started it, within a minute of leaving the provider.
+The API's session cookie tracks this, so the frontend and API must be on one site, as they must
+for the refresh cookie (see the [production checklist](../how-to/deploy.md#production-checklist)).
+
 How accounts are matched and created:
 
 - A person is recognised by the provider's subject ID. On a first sign-in, an existing DARE
@@ -367,6 +433,9 @@ How accounts are matched and created:
   values exactly (Entra ID sends group object IDs, not names). Leave it empty to manage
   roles in DARE.
 - Groups are read from the ID token and the userinfo response.
+- With `OIDC_ACCESS_CODE` set, a first sign-in needs a free slot in that group. If the group
+  is full, expired, switched off or missing, no account is created and the login page says to
+  ask an administrator. People who already have an account still sign in.
 
 To try it locally, `devops/keycloak/city-test-realm.json` is a Keycloak realm with a `dare`
 client, three groups and five test users (`admin`, `supervisor`, `staff`, `existing` at
@@ -502,7 +571,7 @@ mandatory email verification. The feature is disabled until configured. See
 | `EMAIL_TIMEOUT` | `10` | Mail connection timeout in seconds. |
 | `ACCESS_REQUEST_THROTTLE_RATE` | `300/hour` | Shared per-client request and registration limit while approval is enabled. Defaults support classrooms on a shared network. |
 | `ACCESS_REQUEST_REVIEW_CC` | Empty | Comma-separated copies for registration reviews, once per request. Invitation-request reviews have no copy from this setting. |
-| `TRUSTED_PROXY_COUNT` | `0` | Number of sanitizing trusted proxies used for per-client throttling. Direct backend access must be blocked when trusting forwarded headers. |
+| `TRUSTED_PROXY_COUNT` | `0` | Number of sanitizing trusted proxies. Decides the client address for rate limits, and above `0` also trusts `X-Forwarded-Proto` for HTTPS. Direct backend access must be blocked when trusting forwarded headers. |
 | `ACCESS_REQUEST_ALLOWED_HTTP_ORIGINS` | Empty | Explicit complete HTTP origins for a deliberately network-restricted deployment; otherwise public signup URLs require HTTPS. This adds no TLS. |
 
 Use the shared `EMAIL_PROVIDER` settings above. `emailDeliveryConfigured` in
@@ -515,10 +584,9 @@ Configure Site domain and Site name for
 public URLs and email branding; retain backend routes while the frontend proxy
 serves verification and password-reset SPA pages.
 
-The new code-free approval gate applies to DARE registration. Socratic Bots retains
-its existing registration and response behavior; it is not enrolled into the DARE
-approval policy. Supplied invitation codes still receive validation and atomic
-consumption on either platform.
+The approval gate applies to every registration without an access code, whichever
+platform the request says it comes from. Socratic Bots signups always carry a code, so
+they are not reviewed. Codes are validated and consumed atomically on either platform.
 
 Approval is opt-in. With the policy absent or disabled, DARE retains normal
 code-free registration. `GET /users/api/signup-options/` advertises

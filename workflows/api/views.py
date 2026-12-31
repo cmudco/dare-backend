@@ -1,11 +1,8 @@
 import logging
 import markdown
-import os
-import tempfile
 import traceback
 from workflows.constants import WorkflowKind
 
-import weasyprint
 from django.db import transaction
 from django.db.models import Prefetch
 from django.http import HttpResponse
@@ -18,6 +15,9 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 
 from common.permissions import IsOwner
+from core.services.pdf_renderer import render_pdf
+from notifications.services import announce
+from workflows.api.ask_dare import RUNS, WORKFLOWS
 from workflows.api.serializers import (
     WorkflowRunV2Serializer, WorkflowSerializer,
     WorkflowNodeSerializer, WorkflowEdgeSerializer,
@@ -30,6 +30,7 @@ from workflows.handlers.utils.constants import NodeType
 from workflows.constants import SharingErrorCode
 from workflows.services import WorkflowCloningService, WorkflowSharingService, SharingValidationError
 from workflows.services.export_workflow import WorkflowExportService
+from workflows.services.run_news import workflow_deleted
 from workflows.services.workflow_graph_service import WorkflowGraphService
 
 
@@ -43,6 +44,7 @@ class WorkflowViewSet(viewsets.ModelViewSet):
     """
     serializer_class = WorkflowSerializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = WORKFLOWS
 
     def get_queryset(self):
         # Shared library: published workflows from other users
@@ -134,6 +136,10 @@ class WorkflowViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         serializer.save(user=self.request.user)
+
+    def perform_destroy(self, instance):
+        announce(workflow_deleted, instance.user_id, instance.pk)
+        super().perform_destroy(instance)
 
     @action(detail=True, methods=['post'], url_path='clone')
     def clone_workflow(self, request, pk=None):
@@ -279,18 +285,20 @@ class WorkflowViewSet(viewsets.ModelViewSet):
             )
 
 
-class WorkflowRunViewSet(viewsets.ModelViewSet):
+class WorkflowRunViewSet(viewsets.ReadOnlyModelViewSet):
     """
     Workflow Run ViewSet.
 
-    Execution is handled via Socket.IO (/workflow namespace).
+    Execution is handled via Socket.IO (/workflow namespace), which is the only
+    way to create or change a run.
     This ViewSet provides:
-    - CRUD operations for workflow runs
+    - List and retrieve the user's workflow runs
     - get-active-partial-run: Get current partial run state on page load
     - export-pdf: Export workflow run results as PDF
     """
     serializer_class = WorkflowRunV2Serializer
     permission_classes = [IsAuthenticated, IsOwner]
+    ask_dare = RUNS
 
     def get_queryset(self):
         # Prefetch steps for NodeExecutionStateBuilder which builds nodeStates
@@ -425,16 +433,7 @@ class WorkflowRunViewSet(viewsets.ModelViewSet):
             # Render HTML template
             html_content = render_to_string('workflows/pdf_export.html', context)
 
-            # Generate PDF
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as tmp_file:
-                weasyprint.HTML(string=html_content).write_pdf(tmp_file.name)
-
-                # Read PDF content
-                with open(tmp_file.name, 'rb') as pdf_file:
-                    pdf_content = pdf_file.read()
-
-                # Clean up temporary file
-                os.unlink(tmp_file.name)
+            pdf_content = render_pdf(html_content)
 
             # Prepare response
             filename = f"{workflow_run.workflow.title.replace(' ', '_')}-results.pdf"

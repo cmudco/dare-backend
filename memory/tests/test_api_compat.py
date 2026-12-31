@@ -195,6 +195,20 @@ class CompatSearchTests(MemoryApiTestCase):
             self.assertGreaterEqual(item["score"], 0.0)
             self.assertLessEqual(item["score"], 1.0)
 
+    def test_what_is_on_hold_is_counted_and_not_shown(self):
+        MemoryRecord.objects.create(
+            user=self.user,
+            kind="fact",
+            key="note:a",
+            text="A private note.",
+            state="held",
+        )
+        with patch("memory.services.retrieval.embed_one", return_value=None):
+            payload = self.client.post(
+                "/api/memory/search/", {"query": "private note"}, format="json"
+            ).json()
+        self.assertEqual((payload["items"], payload["held"]), ([], 1))
+
 
 class CompatClearTests(MemoryApiTestCase):
     def test_clear_wipes_every_layer_but_never_the_transcript(self):

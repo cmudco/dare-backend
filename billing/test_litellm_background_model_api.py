@@ -41,6 +41,22 @@ class LiteLLMBackgroundModelAPITests(TestCase):
             ["openai/gpt-5.6-luna", "gemini/gemini-3.7-flash"],
         )
 
+    def test_a_host_name_that_cannot_exist_is_refused_before_connecting(self):
+        for url_name in ("litellm-keys-test-unsaved", "litellm-keys-list"):
+            with self.subTest(url_name=url_name):
+                response = self.client.post(
+                    reverse(f"billing:api:{url_name}"),
+                    {
+                        "label": "Mistyped",
+                        "baseUrl": "https://xn--a.com",
+                        "apiKey": "secret",
+                    },
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("base_url", response.data)
+        self.assertFalse(LiteLLMKey.objects.exists())
+
     def test_create_persists_one_background_model(self):
         response = self.client.post(
             reverse("billing:api:litellm-keys-list"),
