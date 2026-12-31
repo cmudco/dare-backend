@@ -26,8 +26,15 @@ jobs:
           SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
-          sshpass -p "$SSH_PASSWORD" ssh -o StrictHostKeyChecking=no $SSH_USER@$SSH_HOST << 'EOF'
+          if [ -z "$SSH_KNOWN_HOSTS" ]; then
+            echo "::error::Set the SSH_KNOWN_HOSTS secret to the server's known_hosts lines."
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          sshpass -p "$SSH_PASSWORD" ssh -o StrictHostKeyChecking=yes $SSH_USER@$SSH_HOST << 'EOF'
           set -e  # Exit immediately if a command exits with a non-zero status
           echo "Connected to the server"
           
