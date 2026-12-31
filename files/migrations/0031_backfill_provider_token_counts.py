@@ -4,6 +4,8 @@ import logging
 
 from django.db import migrations
 
+from core.services.token_counting import O200K, count_tokens
+
 logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 50
@@ -11,22 +13,21 @@ PROCESSED = 1
 
 
 def backfill(apps, schema_editor):
-    # Live service code: the count comes from the tokenizer, not the schema.
-    from core.services.token_counting import store_local_count
-    from files.models import File as LiveFile
-
+    # Database rows of this migration's own File only: the app's models, which
+    # storage backends also load, may have columns that later migrations add.
+    # A file without saved text is counted when it is first measured.
     File = apps.get_model("files", "File")
-    ids = list(
-        File._base_manager.filter(
-            is_active=True, is_deleted=False, is_media=False, status=PROCESSED
-        )
-        .order_by("id")
-        .values_list("id", flat=True)
-    )
-    for start in range(0, len(ids), BATCH_SIZE):
-        batch = ids[start : start + BATCH_SIZE]
-        store_local_count(LiveFile._base_manager.filter(pk__in=batch))
-        logger.info("Token counts: %s of %s files", start + len(batch), len(ids))
+    files = File._base_manager.filter(
+        is_active=True,
+        is_deleted=False,
+        is_media=False,
+        status=PROCESSED,
+        extracted_text__isnull=False,
+    ).exclude(token_counts__has_key=O200K)
+    logger.info("Token counts: %s files to count", files.count())
+    for file in files.only("extracted_text", "token_counts").iterator(BATCH_SIZE):
+        file.token_counts[O200K] = count_tokens(file.extracted_text)
+        file.save(update_fields=["token_counts"])
 
 
 class Migration(migrations.Migration):
