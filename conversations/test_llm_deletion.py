@@ -31,6 +31,7 @@ from notifications.constants import NotificationStatus
 from notifications.models import Notification
 from prompts.models import Prompt
 from users.constants import AuthSourceChoice
+from workflows.constants import WorkflowKind
 from workflows.models import StartNodeData, StepNodeData, Workflow, WorkflowNode
 
 User = get_user_model()
@@ -321,6 +322,18 @@ class LLMDeletionServiceTests(TestCase):
             ),
             {f"/workflows/{workflow.pk}/edit" for workflow in workflows},
         )
+
+    def test_hidden_panel_workflow_gets_no_notification(self):
+        panel, step_data = self._create_workflow(title="Panel")
+        panel.kind = WorkflowKind.ENSEMBLE
+        panel.save(update_fields=["kind"])
+
+        LLMDeletionService.send_advance_warning(self.model, LLMAdvanceWarningOptions())
+        LLMDeletionService.delete(self.model, LLMDeletionOptions())
+
+        step_data.refresh_from_db()
+        self.assertIsNone(step_data.llm_id)
+        self.assertFalse(Notification.objects.exists())
 
     def test_advance_warning_notifies_each_resource_without_mutating_model(self):
         workflow, step_data = self._create_workflow()

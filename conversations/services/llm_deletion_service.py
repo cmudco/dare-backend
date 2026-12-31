@@ -26,6 +26,7 @@ from notifications.models import Notification
 from notifications.services import occurrence, push, settle
 from users.constants import AuthSourceChoice
 from users.models import User
+from workflows.constants import WorkflowKind
 from workflows.models import (
     StepNodeData,
     StructuredOutputNodeData,
@@ -273,7 +274,8 @@ class LLMDeletionService:
             "workflow_id", flat=True
         )
         return tuple(
-            Workflow.active_objects.filter(pk__in=workflow_ids)
+            # Panel and council workflows are hidden: their owner cannot open them.
+            Workflow.active_objects.filter(pk__in=workflow_ids, kind=WorkflowKind.USER)
             .select_related("user", "root_start_node")
             .order_by("user_id", "pk")
         )
