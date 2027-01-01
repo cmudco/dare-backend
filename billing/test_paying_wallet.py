@@ -17,6 +17,7 @@ from conversations.models import LLM, Conversation, Message
 from conversations.services.ensemble_service import DeliberationTracker
 from core.services.billing_service import BillingService
 from core.services.llm_service import LLMService
+from core.services.turn_credit import TurnCredit
 from feature_flags.models import FeatureFlag
 from users.models import User
 from workflows.constants import WorkflowRunStepStatus
@@ -137,11 +138,16 @@ class ChatBillingTests(PayingWalletTestCase):
 
     def test_an_answer_on_the_users_key_is_not_cut_off_by_an_empty_wallet(self):
         self.set_balance("0")
-        check = async_to_sync(BillingService().check_streaming_credit_usage)
-
         own_key = {**TOKENS, "billing_mode": BillingModeChoice.OWN_API}
-        self.assertEqual(check(self.user, self.claude, own_key), (True, None))
-        self.assertFalse(check(self.user, self.openai, TOKENS)[0])
+
+        for llm, usage, may_go_on in (
+            (self.claude, own_key, True),
+            (self.openai, TOKENS, False),
+        ):
+            with self.subTest(llm=llm.name):
+                credit = TurnCredit(BillingService(), llm, lambda: self.user)
+                allowed, _ = async_to_sync(credit.check)(usage)
+                self.assertEqual(allowed, may_go_on)
 
 
 class PanelBillingTests(PayingWalletTestCase):
@@ -174,7 +180,7 @@ class PanelBillingTests(PayingWalletTestCase):
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 )
 class WorkflowStepBillingTests(PayingWalletTestCase):
-    def run_step(self, llm, **usage):
+    def run_step(self, llm, stream_error=None, **usage):
         workflow = Workflow.active_objects.create(user=self.user)
         data = StepNodeData.objects.create(llm=llm, text_input="Summarize")
         node = WorkflowNode.objects.create(
@@ -189,7 +195,11 @@ class WorkflowStepBillingTests(PayingWalletTestCase):
         handler = StepNodeHandler()
         handler.tool_loop_service.run = AsyncMock(
             return_value=SimpleNamespace(
-                text="Done", token_usage={**TOKENS, **usage}, timed_out=False
+                text="Done",
+                token_usage={**TOKENS, **usage},
+                timed_out=stream_error is not None,
+                stream_error=stream_error,
+                interrupted=False,
             )
         )
         result = async_to_sync(handler.execute)(
@@ -217,6 +227,14 @@ class WorkflowStepBillingTests(PayingWalletTestCase):
 
         self.assertTrue(result.success)
         self.assertEqual(self.balance(), Decimal("1") - TURN_COST)
+
+    def test_a_step_says_what_broke_it(self):
+        result, _, _ = self.run_step(
+            self.openai, stream_error=ConnectionError("provider hung up")
+        )
+
+        self.assertFalse(result.success)
+        self.assertIn("provider hung up", result.error)
 
     def test_a_step_on_the_users_key_runs_on_an_empty_wallet(self):
         self.use_own_claude_key()

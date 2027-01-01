@@ -67,7 +67,6 @@ from conversations.services.message_helpers import (  # Database helpers; Learni
     finalize_message,
     get_ai_message_by_id,
     get_conversation_default_descriptor,
-    handle_insufficient_balance,
     parse_model_id,
     prepare_regeneration_data,
     run_learning_progress_stream,
@@ -109,6 +108,7 @@ from core.services.llm_service import LLMService
 from core.services.sb_client import SocraticBooksClient
 from core.services.tool_loop.events import ToolEventEmitter
 from core.services.tool_loop.policy import RunFreely, ToolLoopPolicy
+from core.services.turn_credit import TurnCredit
 from dare_tools.services.retrieval_tool_executor import RetrievalScope
 from feature_flags.constants import ENABLE_ARTIFACTS, ENABLE_RAG
 from feature_flags.services import is_flag_enabled_for_user
@@ -120,6 +120,13 @@ from users.utils import should_run_learning_progress
 
 logger = logging.getLogger(__name__)
 
+BOT_OWNER_OUT_OF_CREDIT = _(
+    "This bot can't answer right now because its owner's DARE credit is used up."
+)
+OUT_OF_CREDIT_REPLY = _(
+    "This response was interrupted because your credits ran out. "
+    "Add credits and try again."
+)
 BOT_OWNER_ALLOWANCE_USED = _(
     "This bot's owner has used their AI gateway allowance. Ask them to raise it."
 )
@@ -945,6 +952,19 @@ class MessageCoordinator:
             llm: LLM instance to use
             regenerate: Whether this is a regeneration request
         """
+        ensemble = message_data.get("ensemble")
+        # A panel's seats are all charged to the user who asked, on this one message.
+        credit = TurnCredit(
+            self.billing_service,
+            llm,
+            lambda: (
+                self.user
+                if ensemble
+                else self.billing_service.paying_user(
+                    self.user, llm, self.conversation.bot_id
+                )
+            ),
+        )
         try:
             held_tools = ()
             if can_ask(self.user, self.platform):
@@ -997,7 +1017,7 @@ class MessageCoordinator:
                 or request.requires_image_generation()
             ):
                 await self._stream_media_response(
-                    request, message_data, message_obj, llm, regenerate
+                    request, message_data, message_obj, llm, regenerate, credit
                 )
                 return
 
@@ -1018,13 +1038,11 @@ class MessageCoordinator:
                 message_obj=message_obj,
                 conversation=self.conversation,
                 user=self.user,
-                llm=llm,
+                credit=credit,
                 send_callback=self.send,
-                billing_service=self.billing_service,
                 policy=self._tool_policy(message_obj),
                 regenerate=regenerate,
             )
-            ensemble = message_data.get("ensemble")
             self._cancellable_message_ids.add(message_obj.id)
             try:
                 if ensemble:
@@ -1040,6 +1058,7 @@ class MessageCoordinator:
                         conversation=self.conversation,
                         user=self.user,
                         platform=self.platform,
+                        credit=credit,
                         regenerate=regenerate,
                     )
                 else:
@@ -1068,7 +1087,7 @@ class MessageCoordinator:
                 return
 
             if result.interrupted:
-                await self._finalize_interrupted_turn(message_obj, result)
+                await self._finalize_interrupted_turn(message_obj, result, regenerate)
                 return
 
             token_usage = result.token_usage
@@ -1114,6 +1133,8 @@ class MessageCoordinator:
                     token_usage=token_usage,
                     regenerate=regenerate,
                 )
+                # Charged now, so it no longer counts on top of the lower balance.
+                await credit.release()
 
                 if saved and not result.provider_failure:
                     await database_sync_to_async(announce)(
@@ -1188,6 +1209,9 @@ class MessageCoordinator:
             )
             await self.send_error(ErrorCode.STREAM_ERROR, ErrorMessage.STREAM_ERROR)
 
+        finally:
+            await credit.release()
+
     def _tool_policy(self, message_obj: Message) -> ToolLoopPolicy:
         if can_ask(self.user, self.platform):
             return ChatToolPolicy(message_obj, self.conversation, self.user)
@@ -1200,6 +1224,7 @@ class MessageCoordinator:
         message_obj: Message,
         llm: LLM,
         regenerate: bool,
+        credit: TurnCredit,
     ):
         """Single-pass streaming for image generation / audio transcription."""
         bot_message_id = message_obj.id
@@ -1207,6 +1232,18 @@ class MessageCoordinator:
         token_usage = None
         generated_image_data = None
         generated_transcription_data = None
+
+        # A transcription sets its exact price aside itself.
+        allowed, refusal = (
+            (True, None) if llm.is_audio_transcriber else await credit.expect()
+        )
+        if not allowed:
+            await self._finalize_interrupted_turn(
+                message_obj,
+                ToolLoopResult(interrupted=True, error_response=refusal),
+                regenerate,
+            )
+            return
 
         async for chunk, usage in self.llm_service.query(request):
             if usage:
@@ -1221,22 +1258,6 @@ class MessageCoordinator:
                 # Handle audio transcription (final result)
                 if usage.get("transcription_result"):
                     generated_transcription_data = build_transcription_data(usage)
-
-                # Check billing during streaming (only for authenticated users)
-                if self.user:
-                    can_continue, error_response = (
-                        await self.billing_service.check_streaming_credit_usage(
-                            self.user, llm, token_usage
-                        )
-                    )
-                    if not can_continue:
-                        await self._handle_insufficient_balance(
-                            message_obj,
-                            ai_response_accumulator,
-                            token_usage,
-                            error_response,
-                        )
-                        return
 
             # Send chunk to client
             # Keep whitespace-only chunks: providers (e.g. Responses API)
@@ -1359,15 +1380,22 @@ class MessageCoordinator:
         )
 
     async def _finalize_interrupted_turn(
-        self, message_obj: Message, result: ToolLoopResult
+        self, message_obj: Message, result: ToolLoopResult, regenerate: bool
     ) -> None:
-        """Persist provider observability before an insufficient-credit exit."""
+        """Finalize a turn that ran out of credit: keep and charge what it did."""
         await self._save_usage_breakdown(message_obj, result.usage_breakdown)
-        await self._handle_insufficient_balance(
-            message_obj,
-            result.text,
-            result.token_usage or {},
-            result.error_response,
+        await self._finalize_message(
+            message_obj=message_obj,
+            ai_response=result.text.strip()
+            or self._for_payer(str(OUT_OF_CREDIT_REPLY), str(BOT_OWNER_OUT_OF_CREDIT)),
+            token_usage=result.token_usage,
+            regenerate=regenerate,
+        )
+        await self.send_error(
+            result.error_response["error"],
+            self._for_payer(
+                result.error_response["message"], str(BOT_OWNER_OUT_OF_CREDIT)
+            ),
         )
 
     @database_sync_to_async
@@ -1421,24 +1449,32 @@ class MessageCoordinator:
 
     async def _refused_by_billing(self, descriptor: LLMDescriptor) -> bool:
         """Report why this turn can't be paid for or dispatched; True when it may not run."""
-        if self.user:
-            # LiteLLM-routed dispatches never debit the DARE wallet: their
-            # zero-rate handle makes this check pass.
-            if not await self.billing_service.check_sufficient_credits(
-                self.user, descriptor.to_dispatch_handle()
-            ):
-                await self.send_error(
-                    ErrorCode.INSUFFICIENT_CREDITS, ErrorMessage.INSUFFICIENT_CREDITS
-                )
-                return True
-        elif self.conversation.bot_id:
+        if self.user is None and self.conversation.bot_id:
             cap_error = await database_sync_to_async(self._public_bot_cap_error)(
                 self.conversation.bot_id
             )
             if cap_error:
                 await self.send_error(cap_error["code"], cap_error["message"])
                 return True
-        return await self._reject_if_undispatchable(descriptor)
+        if await self._reject_if_undispatchable(descriptor):
+            return True
+        # LiteLLM-routed dispatches never debit the DARE wallet: their
+        # zero-rate handle makes this check pass.
+        if await self.billing_service.check_sufficient_credits(
+            self.user, descriptor.to_dispatch_handle(), self.conversation.bot_id
+        ):
+            return False
+        await self.send_error(
+            ErrorCode.INSUFFICIENT_CREDITS,
+            self._for_payer(
+                ErrorMessage.INSUFFICIENT_CREDITS, str(BOT_OWNER_OUT_OF_CREDIT)
+            ),
+        )
+        return True
+
+    def _for_payer(self, own_wallet: str, owners_wallet: str) -> str:
+        """The wording for someone who pays themselves, or for a bot's visitor."""
+        return own_wallet if self.user else owners_wallet
 
     async def _reject_if_undispatchable(self, descriptor: LLMDescriptor) -> bool:
         """Resolve this turn's credentials up front and report why they can't be.
@@ -1509,24 +1545,6 @@ class MessageCoordinator:
                 "message": "This bot has reached its public deployment budget cap.",
             }
         return None
-
-    async def _handle_insufficient_balance(
-        self,
-        message_obj: Message,
-        ai_response: str,
-        token_usage: Dict,
-        error_response: Dict,
-    ):
-        """Handle mid-stream insufficient balance."""
-        return await handle_insufficient_balance(
-            message_obj=message_obj,
-            ai_response=ai_response,
-            token_usage=token_usage,
-            error_response=error_response,
-            billing_service=self.billing_service,
-            send_callback=self.send,
-            send_error_callback=self.send_error,
-        )
 
     async def _fetch_progress_llm(self, llm_id) -> Optional[LLM]:
         """Resolve the Socratic progress-assessment LLM by numeric id.

@@ -12,11 +12,14 @@ from typing import Dict, List, Optional
 from channels.db import database_sync_to_async
 from django.utils import timezone
 
+from billing.exceptions import PaymentRequiredError
 from conversations.models import LLM
+from core.services.token_counting import count_tokens
 from workflows.constants import WorkflowRunStepStatus
 from workflows.handlers.base import ExecutionNode, NodeExecutionContext, NodeExecutionResult
 from workflows.handlers.base_routing_handler import BaseRoutingHandler
 from workflows.handlers.event_emitter import EventEmitter
+from workflows.handlers.execution_base import NO_CREDIT_FOR_NODE
 from workflows.handlers.utils import (
     ErrorResultBuilder,
     InputValidator,
@@ -87,23 +90,26 @@ class StructuredOutputNodeHandler(BaseRoutingHandler):
             structured_spec = self._build_structured_output_spec(route_names)
             llm = await self._get_llm_for_node(so_data)
             user = await self._get_user_from_workflow_run(context.workflow_run)
-            await self._require_credit(user, llm)
+            async with self._credit_for(user, llm) as credit:
+                allowed, _ = await credit.expect(count_tokens(message))
+                if not allowed:
+                    raise PaymentRequiredError(NO_CREDIT_FOR_NODE)
 
-            selected_route, analysis_text, token_usage = await self._query_llm_for_routing(
-                message=message,
-                llm=llm,
-                routes=routes,
-                route_names=route_names,
-                structured_spec=structured_spec,
-                workflow_run=context.workflow_run,
-                correlation_id=correlation_id,
-                emitter=emitter,
-                node_id=node.id,
-                workflow_run_step=run_step,
-            )
+                selected_route, analysis_text, token_usage = await self._query_llm_for_routing(
+                    message=message,
+                    llm=llm,
+                    routes=routes,
+                    route_names=route_names,
+                    structured_spec=structured_spec,
+                    workflow_run=context.workflow_run,
+                    correlation_id=correlation_id,
+                    emitter=emitter,
+                    node_id=node.id,
+                    workflow_run_step=run_step,
+                )
 
-            # Bill
-            await self._process_billing(token_usage, llm, user, node)
+                # Bill
+                await self._process_billing(token_usage, llm, user, node)
 
             # Check human validation
             require_human_validation = await database_sync_to_async(

@@ -14,14 +14,15 @@ from billing.constants import (
     UserWalletPreferenceTypeChoice,
 )
 from billing.exceptions import PaymentRequiredError
-from billing.models import LiteLLMSpend, Transaction, Wallet
+from billing.holds import free_credit
+from billing.models import LiteLLMSpend, Transaction
 from billing.wallet_router import (
     ResolvedBotWallet,
     load_bot_billing,
     resolve_active_wallet,
     resolve_active_wallet_for_bot,
 )
-from conversations.models import LLM, Message
+from conversations.models import LLM, Conversation, Message
 from core.services.energy_service import compute_impact
 from core.services.reference_pricing import reference_rates
 from users.constants import AuthSourceChoice
@@ -33,6 +34,8 @@ logger = logging.getLogger(__name__)
 # The size of call a wallet must be able to pay for before one starts.
 TYPICAL_INPUT_TOKENS = 500
 TYPICAL_OUTPUT_TOKENS = 1000
+# The same for an image or a transcript, which are not priced by these tokens.
+MEDIA_CALL_COST = Decimal("0.05")
 
 
 def cached_prompt_tokens(message_obj: Message) -> int:
@@ -86,75 +89,65 @@ class BillingService:
             logger.warning("Energy impact computation failed: %s", e)
             return {}
 
-    def can_pay_for(self, user: "User", llm: LLM) -> bool:
-        """Whether the wallet that would answer a call to ``llm`` has credit for one."""
+    def paying_user(
+        self, user: Optional["User"], llm: LLM, bot_id: Optional[int] = None
+    ) -> Optional["User"]:
+        """Whose DARE wallet pays for a call to ``llm``; None when none does.
+
+        Raises:
+            PaymentRequiredError: A visitor's bot has used its budget, or nobody is
+                left to pay for it.
+        """
+        # Transcription always runs on DARE's own key.
+        if user is not None and llm.is_audio_transcriber:
+            return user
+        if bot_id is not None:
+            bot_wallet = resolve_active_wallet_for_bot(
+                bot_id, user, requested_provider=llm.provider
+            )
+            if bot_wallet is None:
+                raise PaymentRequiredError(
+                    "Unable to resolve Socratic bot wallet",
+                    code="BOT_CONFIG_UNAVAILABLE",
+                    details={"bot_id": bot_id},
+                )
+            return None if bot_wallet.is_external else bot_wallet.payer_user
         wallet = resolve_active_wallet(user, requested_provider=llm.provider)
-        if wallet.type != UserWalletPreferenceTypeChoice.DARE:
+        return user if wallet.type == UserWalletPreferenceTypeChoice.DARE else None
+
+    def can_pay_for(
+        self, user: Optional["User"], llm: LLM, bot_id: Optional[int] = None
+    ) -> bool:
+        """Whether the wallet that would answer a call to ``llm`` has credit for one."""
+        typical_cost = self.typical_cost(llm)
+        if typical_cost <= 0:
             return True
-        typical_cost = self._calculate_estimated_cost(
+        payer = self.paying_user(user, llm, bot_id)
+        return payer is None or typical_cost <= free_credit(payer)
+
+    async def check_sufficient_credits(
+        self, user: Optional["User"], llm: LLM, bot_id: Optional[int] = None
+    ) -> bool:
+        """Async wrapper for ``can_pay_for``."""
+        return await database_sync_to_async(self.can_pay_for)(user, llm, bot_id)
+
+    def typical_cost(self, llm: LLM) -> Decimal:
+        """The least a wallet must hold before a call to ``llm`` starts."""
+        if llm.is_image_generator or llm.is_audio_transcriber:
+            return MEDIA_CALL_COST
+        return self._calculate_estimated_cost(
             llm, TYPICAL_INPUT_TOKENS, TYPICAL_OUTPUT_TOKENS
         )
-        return typical_cost <= self._credit(user)
 
-    @staticmethod
-    def _credit(user: "User") -> Decimal:
-        """What the user can spend now. Read each time: a socket keeps its user for hours."""
-        wallet, _ = Wallet.objects.get_or_create(
-            user=user, defaults={"balance": Decimal("5.00")}
+    def price(self, llm: LLM, token_usage: Dict) -> Decimal:
+        """What this much use of ``llm`` costs."""
+        return self._turn_cost(
+            llm,
+            token_usage,
+            token_usage.get("input_tokens") or 0,
+            token_usage.get("output_tokens") or 0,
+            token_usage.get("cached_input_tokens") or 0,
         )
-        return max(wallet.balance, Decimal("0"))
-
-    async def check_sufficient_credits(self, user: "User", llm: LLM) -> bool:
-        """Async wrapper for ``can_pay_for``."""
-        return await database_sync_to_async(self.can_pay_for)(user, llm)
-
-    async def check_streaming_credit_usage(
-        self, user: "User", llm: LLM, token_usage: Dict
-    ) -> tuple:
-        """Whether a running turn may go on; takes the remaining credit when it may not."""
-        if token_usage.get("billing_mode") == BillingModeChoice.OWN_API:
-            return True, None
-        try:
-            return await database_sync_to_async(self._charge_if_out_of_credit)(
-                user, llm, token_usage
-            )
-        except Exception as e:
-            logger.exception(
-                f"Error checking streaming credits for user: {user.id}: {str(e)}"
-            )
-            return False, {
-                "error": "credit_check_error",
-                "message": "Error checking credits",
-            }
-
-    def _charge_if_out_of_credit(
-        self, user: "User", llm: LLM, token_usage: Dict
-    ) -> tuple:
-        input_tokens = token_usage.get("input_tokens", 0)
-        output_tokens = token_usage.get("output_tokens", 0)
-        cost = self._turn_cost(llm, token_usage, input_tokens, output_tokens)
-        credit = self._credit(user)
-        if cost <= credit:
-            return True, None
-        if credit > 0:
-            Transaction.objects.create(
-                user=user,
-                message="Partial LLM usage (streaming)",
-                amount=credit,
-                type=TransactionTypeChoice.DEBIT,
-                source=TransactionSourceChoice.USAGE,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                billing_mode=BillingModeChoice.WALLET,
-                platform=AuthSourceChoice.DARE,
-            )
-            logger.warning(f"Interrupted stream for user: {user.id}, out of credit")
-        return False, {
-            "error": "insufficient_balance",
-            "message": "Insufficient balance to continue",
-            "current_balance": "0",
-            "required_amount": str(cost),
-        }
 
     # ------------------------------------------------------------------
     # Bot-aware finalization (Phase 3 of the wallet refactor)
@@ -205,13 +198,15 @@ class BillingService:
         # on the Transaction so Transaction.save() runs the atomic
         # select_for_update / F() debit against payer_user.wallet.
         common_kwargs["platform"] = AuthSourceChoice.DARE
-        Transaction.objects.create(
+        payment = Transaction(
             user=resolved.payer_user,
             amount=cost,
             message=message_text,
             billing_mode=BillingModeChoice.WALLET,
             **common_kwargs,
         )
+        # The answer exists, so it is charged even past the balance.
+        payment.save(force_insert=True, allow_overdraft=True)
 
     # ------------------------------------------------------------------
 
@@ -460,6 +455,7 @@ class BillingService:
                                 conversation.bot_id,
                                 conversation.user,
                                 requested_provider=llm.provider,
+                                enforce_cap=False,
                             )
                             if resolved is not None:
                                 self._finalize_via_bot_router(
@@ -479,15 +475,10 @@ class BillingService:
                             )
 
                         own_key = billing_mode == BillingModeChoice.OWN_API
-                        is_image = (
-                            token_usage.get("cost")
-                            and message_obj.input_tokens == 0
-                            and message_obj.output_tokens == 0
-                        )
                         label = (
                             f"Image Generation ({llm.name}): "
                             f"{message_obj.message[:50]} - ${cost}"
-                            if is_image
+                            if llm.is_image_generator
                             else f"Message {message_obj.id}: {message_obj.message[:100]}"
                         )
                         payment = Transaction(
@@ -522,70 +513,6 @@ class BillingService:
             logger.exception(f"Error finalizing message: {str(e)}")
             raise ValidationError(
                 {"error": "billing_error", "message": "Failed to process billing"}
-            )
-
-    def finalize_ai_message_no_billing(
-        self, message_obj: Message, ai_response: str, token_usage: Dict
-    ) -> tuple[Message, Decimal]:
-        """
-        Finalize AI message WITHOUT billing (for public bot conversations).
-
-        Calculates cost and updates message with token usage, but does NOT:
-        - Create transactions
-        - Deduct from wallet
-        - Check billing mode
-
-        Used by PublicBotConsumer where bot budget is tracked separately.
-
-        Args:
-            message_obj: Message object to finalize
-            ai_response: AI response text
-            token_usage: Dictionary with input_tokens, output_tokens, and optional cost
-
-        Returns:
-            Tuple of (updated_message, calculated_cost)
-        """
-        if not message_obj:
-            return None, Decimal("0")
-
-        try:
-            message_obj.message = ai_response
-            cost = Decimal("0.000000")
-
-            if token_usage:
-                message_obj.input_tokens = token_usage.get("input_tokens", 0)
-                message_obj.output_tokens = token_usage.get("output_tokens", 0)
-                llm = message_obj.llm
-
-                if llm:
-                    cost = self._turn_cost(
-                        llm,
-                        token_usage,
-                        message_obj.input_tokens,
-                        message_obj.output_tokens,
-                        cached_prompt_tokens(message_obj),
-                    )
-
-                    message_obj.cost = cost
-                    logger.debug(
-                        f"Public bot message - Input tokens: {message_obj.input_tokens}, "
-                        f"Output tokens: {message_obj.output_tokens}, Cost: {cost}"
-                    )
-
-                    # Compute energy/environmental impact
-                    energy_data = self._compute_energy_impact(message_obj)
-                    if energy_data:
-                        message_obj.energy_wh = energy_data["energy_wh"]
-                        message_obj.carbon_g = energy_data["carbon_g"]
-                        message_obj.water_ml = energy_data["water_ml"]
-
-            message_obj.save()
-            return message_obj, cost
-
-        except Exception as e:
-            logger.exception(f"Error finalizing message (no billing): {str(e)}")
-            raise ValidationError(
-                {"error": "finalization_error", "message": "Failed to finalize message"}
             )
 
     def process_workflow_billing(
@@ -695,6 +622,65 @@ class BillingService:
             platform=platform,
         )
         payment.save(force_insert=True, allow_overdraft=allow_overdraft)
+        return payment
+
+    def charge_progress_check(
+        self, conversation: Conversation, llm: LLM, token_usage: Dict
+    ) -> Decimal:
+        """Charge a finished learning-progress check to whoever pays for the replies.
+
+        Returns what it cost, which a visitor's check also takes from the bot's budget.
+        """
+        cost = self.price(llm, token_usage)
+        payer, bot_owner = conversation.user, None
+        if conversation.bot_id is not None:
+            bot_wallet = resolve_active_wallet_for_bot(
+                conversation.bot_id,
+                conversation.user,
+                requested_provider=llm.provider,
+                enforce_cap=False,
+            )
+            if bot_wallet is None:
+                raise PaymentRequiredError(
+                    "Unable to resolve Socratic bot wallet",
+                    code="BOT_CONFIG_UNAVAILABLE",
+                    details={"bot_id": conversation.bot_id},
+                )
+            payer, bot_owner = bot_wallet.payer_user, bot_wallet.bot_owner
+        billing_mode = token_usage.get("billing_mode", BillingModeChoice.WALLET)
+        payment = Transaction(
+            user=payer,
+            amount=0 if billing_mode == BillingModeChoice.OWN_API else cost,
+            llm=llm,
+            type=TransactionTypeChoice.DEBIT,
+            source=TransactionSourceChoice.USAGE,
+            message=f"Learning progress check in {conversation.title or 'a chat'}",
+            input_tokens=token_usage.get("input_tokens") or 0,
+            output_tokens=token_usage.get("output_tokens") or 0,
+            billing_mode=billing_mode,
+            platform=AuthSourceChoice.DARE,
+            bot_id=conversation.bot_id,
+            bot_owner=bot_owner,
+        )
+        payment.save(force_insert=True, allow_overdraft=True)
+        return cost
+
+    @staticmethod
+    def record_transcription(
+        user: "User", model: str, seconds: float, price: Decimal
+    ) -> Transaction:
+        """Charge a finished transcription, priced by its length."""
+        payment = Transaction(
+            user=user,
+            amount=price,
+            llm_name=model,
+            type=TransactionTypeChoice.DEBIT,
+            source=TransactionSourceChoice.USAGE,
+            message=f"Audio transcription, {seconds / 60:.1f} min",
+            billing_mode=BillingModeChoice.WALLET,
+            platform=AuthSourceChoice.DARE,
+        )
+        payment.save(force_insert=True, allow_overdraft=True)
         return payment
 
     def record_byo_service_usage(

@@ -9,6 +9,7 @@ from asgiref.sync import sync_to_async
 from django.test import TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
+from assistant.services.tool_loop_binding import PlatformPaidGate
 from conversations.api.serializers import ConversationSerializer
 from conversations.constants import (
     SEARCH_TOOL_RESULTS,
@@ -189,11 +190,8 @@ class InteractionModeTests(TransactionTestCase):
             message_obj=self.reply,
             conversation=self.chat,
             user=self.user,
-            llm=SimpleNamespace(),
+            credit=PlatformPaidGate(),
             send_callback=send,
-            billing_service=SimpleNamespace(
-                check_streaming_credit_usage=AsyncMock(return_value=(True, None))
-            ),
             policy=policy or ChatToolPolicy(self.reply, self.chat, self.user),
         )
         return asyncio.create_task(

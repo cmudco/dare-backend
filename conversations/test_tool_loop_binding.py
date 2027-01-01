@@ -6,6 +6,7 @@ from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase
 from django.utils import timezone
 
+from assistant.services.tool_loop_binding import PlatformPaidGate
 from conversations.constants import ToolCallStatus
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from core.services.tool_loop.policy import RunFreely
@@ -28,9 +29,8 @@ class ChatToolLoopBindingTests(SimpleTestCase):
             message_obj=self.message,
             conversation=SimpleNamespace(),
             user=None,
-            llm=SimpleNamespace(),
+            credit=PlatformPaidGate(),
             send_callback=send,
-            billing_service=None,
             policy=RunFreely(),
         )
 
@@ -101,9 +101,8 @@ class ChatToolLoopBindingTests(SimpleTestCase):
             message_obj=message,
             conversation=SimpleNamespace(),
             user=None,
-            llm=SimpleNamespace(),
+            credit=PlatformPaidGate(),
             send_callback=self.binding.send_callback,
-            billing_service=None,
             policy=RunFreely(),
         )
 
@@ -111,13 +110,6 @@ class ChatToolLoopBindingTests(SimpleTestCase):
 
         self.assertEqual(message.context_trace, {"stages": [{"name": "rag"}]})
         self.assertEqual(message.saved, ["context_trace"])
-
-    def test_billing_gate_passes_without_a_user(self):
-        can_continue, error = async_to_sync(self.binding.gate.check)(
-            {"input_tokens": 10}
-        )
-        self.assertTrue(can_continue)
-        self.assertIsNone(error)
 
     def test_sink_streams_chat_chunk_format(self):
         async_to_sync(self.binding.sink.text)("Hello world")

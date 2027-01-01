@@ -12,6 +12,7 @@ from core.services.llm_helpers.tool_turn_helpers import build_assistant_tool_cal
 from core.services.llm_utils.provider_message_converters import ClaudeMessageConverter
 from core.services.llm_utils.stream_processors import ClaudeStreamProcessor
 from core.services.llm_utils.usage_extractors import ClaudeUsageExtractor
+from core.services.turn_credit import NO_CREDIT
 
 
 class ClaudeUsageObservabilityTests(SimpleTestCase):
@@ -318,26 +319,31 @@ class ClaudeUsageObservabilityTests(SimpleTestCase):
     async def test_credit_interruption_persists_usage_before_finalizing(self):
         coordinator = object.__new__(MessageCoordinator)
         coordinator._save_usage_breakdown = AsyncMock()
-        coordinator._handle_insufficient_balance = AsyncMock()
+        coordinator._finalize_message = AsyncMock()
+        coordinator.send_error = AsyncMock()
+        coordinator.user = SimpleNamespace(id=3)
         message = SimpleNamespace(id=42)
         result = ToolLoopResult(
             text="partial answer",
             token_usage={"input_tokens": 10, "output_tokens": 20},
             usage_breakdown=[{"round": 1, "thinking_tokens": 12}],
             interrupted=True,
-            error_response={"error": "insufficient_balance"},
+            error_response=NO_CREDIT,
         )
 
-        await coordinator._finalize_interrupted_turn(message, result)
+        await coordinator._finalize_interrupted_turn(message, result, False)
 
         coordinator._save_usage_breakdown.assert_awaited_once_with(
             message, result.usage_breakdown
         )
-        coordinator._handle_insufficient_balance.assert_awaited_once_with(
-            message,
-            result.text,
-            result.token_usage,
-            result.error_response,
+        coordinator._finalize_message.assert_awaited_once_with(
+            message_obj=message,
+            ai_response=result.text,
+            token_usage=result.token_usage,
+            regenerate=False,
+        )
+        coordinator.send_error.assert_awaited_once_with(
+            "insufficient_balance", NO_CREDIT["message"]
         )
 
     def test_accumulator_preserves_observability_per_round_and_totals(self):

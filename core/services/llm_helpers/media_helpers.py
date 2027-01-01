@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 async def add_video_transcriptions_to_messages(
-    media_items: List[Dict], messages: List[Dict]
+    media_items: List[Dict], messages: List[Dict], payer
 ) -> List[Dict]:
     """
     Add video transcriptions to message context for LLMs.
@@ -33,6 +33,7 @@ async def add_video_transcriptions_to_messages(
     Args:
         media_items: List of media dicts with 'preview', 'type', 'name'
         messages: List of message dictionaries
+        payer: User whose DARE wallet is charged
 
     Returns:
         Updated messages list with video transcriptions added
@@ -43,7 +44,7 @@ async def add_video_transcriptions_to_messages(
         return messages
 
     try:
-        whisper_service = await WhisperService.for_platform()
+        whisper_service = await WhisperService.for_platform(payer)
 
         transcriptions = await whisper_service.transcribe_multiple_videos(videos)
 
@@ -64,6 +65,7 @@ async def execute_audio_transcription(
     media_ids: List[int],
     owner_ids: List[int],
     llm_identifier: str,
+    payer,
     audio_transcription_settings: Optional[Dict] = None,
 ) -> AsyncGenerator[Tuple[str, Optional[Dict]], None]:
     """
@@ -76,6 +78,7 @@ async def execute_audio_transcription(
         media_ids: List of media file IDs to transcribe
         owner_ids: Users whose files may be read
         llm_identifier: Model identifier (e.g., 'whisper-1')
+        payer: User whose DARE wallet is charged
         audio_transcription_settings: Optional settings dict with 'language', 'stream_chunks'
 
     Yields:
@@ -98,103 +101,48 @@ async def execute_audio_transcription(
     streamed = False
 
     for media_file in media_files:
+        texts = []
         try:
-            if enable_streaming:
-                async for chunk_result in _transcribe_file_streaming(
-                    media_file, language, llm_identifier
-                ):
-                    if chunk_result.get("error"):
-                        yield chunk_result["error_message"], None
-                        return
-                    if chunk_result.get("final_transcription"):
-                        final_transcription = chunk_result["final_transcription"]
-                        continue
-                    text = chunk_result["text"]
-                    if streamed and chunk_result["first"]:
-                        text = "\n\n" + text
-                    streamed = True
-                    yield text, None
-            else:
-                final_transcription = (
-                    await AudioTranscriptionService.transcribe_audio_file(
-                        file_obj=media_file, language=language, model=llm_identifier
-                    )
+            async for text in AudioTranscriptionService.transcribe_file_parts(
+                media_file, llm_identifier, payer, language
+            ):
+                texts.append(text)
+                if not enable_streaming:
+                    continue
+                if len(texts) > 1:
+                    yield f" {text}", None
+                    continue
+                separator = "\n\n" if streamed else ""
+                streamed = True
+                yield (
+                    f"{separator}**Transcription of `{media_file.name}`**\n\n{text}",
+                    None,
                 )
-
         except Exception as e:
             logger.exception(f"Error transcribing media file {media_file.id}: {str(e)}")
             yield f"Error transcribing {media_file.name}: {str(e)}", None
             return
-
-    if final_transcription:
-        usage_data = final_transcription.copy()
-        usage_data["transcription_result"] = final_transcription
-        if streamed:
-            yield "", usage_data
-        else:
-            yield (
-                AudioTranscriptionService.format_transcription_for_display(
-                    final_transcription
-                ),
-                usage_data,
-            )
-    else:
-        file_names = (
-            ", ".join([f.name for f in media_files]) if media_files else "unknown"
-        )
-        yield f"Error: Transcription failed for {file_names}. Please check the server logs for more details.", None
-
-
-async def _transcribe_file_streaming(
-    media_file,
-    language: Optional[str],
-    model: str,
-) -> AsyncGenerator[Dict, None]:
-    """
-    Stream transcription chunks for a single file.
-
-    Yields dicts with:
-    - text, first: the new text for one part; ``first`` marks the file's first part
-    - error, error_message: when transcription fails
-    - final_transcription: the complete result, after the last part
-    """
-    file_name = media_file.name
-    chunk_texts = []
-
-    async for chunk_data in AudioTranscriptionService.transcribe_audio_file_streaming(
-        file_obj=media_file, language=language, model=model
-    ):
-        if chunk_data.get("error"):
-            error_msg = chunk_data.get("error_message", "Unknown transcription error")
-            logger.error(f"Transcription error for {file_name}: {error_msg}")
-            yield {
-                "error": True,
-                "error_message": f"Error transcribing {file_name}: {error_msg}",
-            }
+        if not any(texts):
+            yield f"No speech was found in {media_file.name}.", None
             return
+        final_transcription = {
+            "text": " ".join(texts),
+            "language": language or "auto",
+            "model": llm_identifier,
+            "file_id": media_file.id,
+            "file_name": media_file.name,
+            "file_size": media_file.size,
+            "media_type": media_file.media_type,
+            "transcribed_at": datetime.now().isoformat(),
+        }
 
-        chunk_text = chunk_data["text"]
-        chunk_texts.append(chunk_text)
-        first = chunk_data["chunk_index"] == 0
-        yield {
-            "text": (
-                f"**Transcription of `{file_name}`**\n\n{chunk_text}"
-                if first
-                else " " + chunk_text
+    usage_data = {**final_transcription, "transcription_result": final_transcription}
+    if streamed:
+        yield "", usage_data
+    else:
+        yield (
+            AudioTranscriptionService.format_transcription_for_display(
+                final_transcription
             ),
-            "first": first,
-        }
-
-    if chunk_texts:
-        yield {
-            "final_transcription": {
-                "text": " ".join(chunk_texts),
-                "language": language or "auto",
-                "model": model,
-                "file_id": media_file.id,
-                "file_name": media_file.name,
-                "file_size": media_file.size,
-                "media_type": media_file.media_type,
-                "transcribed_at": datetime.now().isoformat(),
-            },
-        }
+            usage_data,
+        )

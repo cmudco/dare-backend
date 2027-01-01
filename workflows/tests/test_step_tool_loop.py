@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 from django.test import SimpleTestCase
 
+from assistant.services.tool_loop_binding import PlatformPaidGate
 from conversations.services.tool_execution_service import (
     ToolExecutionContext,
     ToolExecutionService,
@@ -35,6 +36,7 @@ def _binding(run_step, sent):
         emitter=EventEmitter(send, workflow_run_id=run_step.workflow_run_id),
         send_callback=send,
         policy=RunFreely(),
+        credit=PlatformPaidGate(),
     )
 
 

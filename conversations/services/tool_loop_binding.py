@@ -9,7 +9,7 @@ protocols (``core.services.tool_loop.binding``).
 """
 
 import logging
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional
 
 from channels.db import database_sync_to_async
 from django.utils import timezone
@@ -27,6 +27,7 @@ from core.services.llm_helpers.retrieval_targets import ChatRetrievalTarget
 from core.services.tool_loop.binding import ArtifactHost
 from core.services.tool_loop.persistence import serialize_persisted_result
 from core.services.tool_loop.policy import ToolLoopPolicy
+from core.services.turn_credit import TurnCredit
 
 logger = logging.getLogger(__name__)
 
@@ -149,24 +150,6 @@ class ChatStreamSink:
         }
 
 
-class ChatBillingGate:
-    """Chat's mid-stream credit check; public bots (no user) pass freely."""
-
-    def __init__(self, billing_service, user, llm) -> None:
-        self._billing_service = billing_service
-        self._user = user
-        self._llm = llm
-
-    async def check(
-        self, usage_totals: Dict[str, Any]
-    ) -> Tuple[bool, Optional[Dict[str, Any]]]:
-        if not self._user:
-            return True, None
-        return await self._billing_service.check_streaming_credit_usage(
-            self._user, self._llm, usage_totals
-        )
-
-
 class ChatToolLoopBinding:
     """Bundles the chat implementations of the tool-loop seam."""
 
@@ -176,9 +159,8 @@ class ChatToolLoopBinding:
         message_obj,
         conversation,
         user,
-        llm,
+        credit: TurnCredit,
         send_callback: Callable,
-        billing_service,
         policy: ToolLoopPolicy,
         regenerate: bool = False,
     ) -> None:
@@ -192,5 +174,5 @@ class ChatToolLoopBinding:
         )
         self.store = ChatToolLoopStore(message_obj)
         self.sink = ChatStreamSink(message_obj, send_callback, regenerate)
-        self.gate = ChatBillingGate(billing_service, user, llm)
+        self.gate = credit
         self.policy = policy

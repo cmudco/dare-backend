@@ -4,11 +4,14 @@ from unittest.mock import patch
 from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase
 
+from assistant.services.tool_loop_binding import PlatformPaidGate
 from conversations.constants import ToolCallStatus
 from core.services.tool_loop.policy import RunFreely
 from workflows.handlers.event_emitter import EventEmitter
-from workflows.services.tool_loop_binding import (WorkflowStreamSink,
-                                                  WorkflowToolLoopBinding)
+from workflows.services.tool_loop_binding import (
+    WorkflowStreamSink,
+    WorkflowToolLoopBinding,
+)
 
 
 def _run_step():
@@ -33,6 +36,7 @@ class WorkflowToolLoopBindingTests(SimpleTestCase):
             emitter=EventEmitter(send, workflow_run_id=5),
             send_callback=send,
             policy=RunFreely(),
+            credit=PlatformPaidGate(),
         )
 
     def test_correlation_and_turn_key_identify_the_step(self):

@@ -206,7 +206,9 @@ class LLMService:
         all_images = await self._process_media_files(request)
 
         if all_images:
-            messages = await add_video_transcriptions_to_messages(all_images, messages)
+            messages = await add_video_transcriptions_to_messages(
+                all_images, messages, request.user
+            )
             # Attached here, once: the loop adds notes as user turns, and an image
             # that moved to one would change what Claude's thinking is bound to.
             messages = ai_service.attach_images(messages, all_images)
@@ -473,6 +475,7 @@ class LLMService:
             request.context.media_ids,
             request.file_owner_ids,
             llm.identifier,
+            request.user,
             request.generation.audio_transcription_settings,
         ):
             yield chunk, usage
@@ -497,7 +500,9 @@ class LLMService:
             Tuple of (chunk: str, usage: Dict)
         """
         if all_images:
-            messages = await add_video_transcriptions_to_messages(all_images, messages)
+            messages = await add_video_transcriptions_to_messages(
+                all_images, messages, request.user
+            )
 
         ai_service = await self._get_ai_service(
             llm,

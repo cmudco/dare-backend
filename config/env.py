@@ -175,6 +175,10 @@ if (_VERTEX_EMBEDDINGS or VERTEX_PROVIDERS) and not GOOGLE_CLOUD_PROJECT:
 TRANSCRIPTION_BASE_URL = env("TRANSCRIPTION_BASE_URL", default="") or None
 TRANSCRIPTION_API_KEY = env("TRANSCRIPTION_API_KEY", default="")
 TRANSCRIPTION_MODEL = env("TRANSCRIPTION_MODEL", default="whisper-1")
+# US dollars, charged to the user's DARE wallet.
+TRANSCRIPTION_PRICE_PER_MINUTE = Decimal(
+    env("TRANSCRIPTION_PRICE_PER_MINUTE", default="0.006")
+)
 
 # Docling enrichment; the model resolves from DARE's LLM catalog so billing stays consistent.
 DOCUMENT_ENRICHMENT_ENABLED = env.bool("DOCUMENT_ENRICHMENT_ENABLED", default=True)

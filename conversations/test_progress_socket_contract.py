@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase
@@ -12,7 +12,9 @@ from conversations.services.message_helpers.learning_progress_helpers import (
 
 class ProgressSocketContractTests(SimpleTestCase):
     def setUp(self):
-        self.conversation = SimpleNamespace(id=5569, conversation_id="OQ48N")
+        self.conversation = SimpleNamespace(
+            id=5569, conversation_id="OQ48N", bot_id=None
+        )
         self.send = AsyncMock()
 
     def test_live_progress_uses_subscription_id_and_persists_assessment(self):
@@ -46,8 +48,8 @@ class ProgressSocketContractTests(SimpleTestCase):
                 llm=llm,
                 platform="SocraticBots",
                 learning_progress_service=service,
-                billing_service=None,
-                user=None,
+                billing_service=Mock(typical_cost=Mock(return_value=0)),
+                user=SimpleNamespace(id=3),
                 send_callback=self.send,
                 get_llm_callback=AsyncMock(return_value=llm),
             )
