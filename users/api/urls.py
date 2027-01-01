@@ -1,4 +1,10 @@
-from dj_rest_auth.views import PasswordResetView
+from dj_rest_auth.views import (
+    LogoutView,
+    PasswordChangeView,
+    PasswordResetConfirmView,
+    PasswordResetView,
+    UserDetailsView,
+)
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 from users.api.views import (
@@ -40,7 +46,8 @@ urlpatterns = [
     ),
     path("access-requests/", AccessRequestView.as_view(), name="access-request"),
     path("signup-options/", SignupOptionsView.as_view(), name="signup-options"),
-    # Custom verify-email with auto-login (must come before dj-rest-auth include)
+    # Each dj-rest-auth view is listed by hand. Including its urls would serve the
+    # same views a second time, without the limits set here.
     path("dj-rest-auth/registration/verify-email/", CustomVerifyEmailView.as_view(), name="rest_verify_email"),
     path(
         "dj-rest-auth/registration/resend-email/",
@@ -58,8 +65,18 @@ urlpatterns = [
         SessionRefreshView.as_view(),
         name="token_refresh",
     ),
-    path("dj-rest-auth/", include("dj_rest_auth.urls")),
-    path("dj-rest-auth/registration/", include("dj_rest_auth.registration.urls")),
+    path(
+        "dj-rest-auth/password/reset/confirm/",
+        PasswordResetConfirmView.as_view(),
+        name="rest_password_reset_confirm",
+    ),
+    path(
+        "dj-rest-auth/password/change/",
+        PasswordChangeView.as_view(),
+        name="rest_password_change",
+    ),
+    path("dj-rest-auth/logout/", LogoutView.as_view(), name="rest_logout"),
+    path("dj-rest-auth/user/", UserDetailsView.as_view(), name="rest_user_details"),
 
     path("sso/config/", SsoConfigView.as_view(), name="sso-config"),
     path("sso/login/", sso_login, name="sso-login"),

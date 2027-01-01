@@ -33,6 +33,14 @@ class SignInThrottleTests(TestCase):
                 blocked = self.post(path, "ada@example.com")
                 self.assertContains(blocked, "Try again in 60 min", status_code=429)
 
+    def test_no_spelling_of_the_address_goes_around_the_limit(self):
+        for path in ("login", "password/reset", "registration/resend-email"):
+            with self.subTest(path):
+                # Django only points to the address with the slash.
+                response = self.post(path, "ada@example.com")
+                self.assertEqual(response.status_code, 301)
+                self.assertTrue(response["Location"].endswith(f"{path}/"))
+
     def test_other_accounts_and_addresses_are_not_affected(self):
         for _ in range(3):
             blocked = self.post("login/", "ada@example.com")
