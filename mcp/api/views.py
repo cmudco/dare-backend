@@ -15,7 +15,6 @@ from rest_framework.views import APIView
 from rest_framework.parsers import JSONParser
 from rest_framework.renderers import JSONRenderer
 from rest_framework.permissions import AllowAny, IsAuthenticated
-from django.contrib.auth import get_user_model
 from django.http import HttpResponse
 from django.shortcuts import redirect
 from django.utils import timezone
@@ -43,6 +42,7 @@ from mcp.api.serializers import (
     ToolCallSerializer,
     ToolDefinitionSerializer,
     ConnectionTestResultSerializer,
+    OAuthCompleteSerializer,
     OAuthStartSerializer,
 )
 from mcp.services.connection_news import connection_changed
@@ -351,68 +351,59 @@ class MCPToolExecutionViewSet(viewsets.ReadOnlyModelViewSet):
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def oauth_callback(request):
-    """Complete remote MCP OAuth and redirect the user back to the MCP page."""
-    code = request.query_params.get('code')
-    state = request.query_params.get('state')
-    error = request.query_params.get('error')
+    """Hand the provider's answer to the web app, which knows who is signed in."""
+    answer = {
+        field: request.query_params[field]
+        for field in ('code', 'state', 'error')
+        if field in request.query_params
+    }
+    return redirect(mcp_oauth_service.get_frontend_callback_url(answer))
 
-    if error:
-        return _oauth_callback_response("", "error", error)
-    if not code or not state:
-        return _oauth_callback_response("", "error", "Missing OAuth code or state")
 
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def oauth_complete(request):
+    """Finish connecting a service, for the user who started it."""
+    serializer = OAuthCompleteSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
     try:
-        state_data = mcp_oauth_service.pop_state(state)
-        user = get_user_model().objects.get(id=state_data["user_id"])
-        server = visible_servers(user).get(slug=state_data["server_slug"])
+        started = mcp_oauth_service.pop_state(
+            serializer.validated_data['state'], request.user.id
+        )
+        server = visible_servers(request.user).get(slug=started['server_slug'])
         token = async_to_sync(mcp_oauth_service.exchange_code)(
             server=server,
-            code=code,
-            code_verifier=state_data["code_verifier"],
+            code=serializer.validated_data['code'],
+            code_verifier=started['code_verifier'],
             request=request,
         )
-
-        connection, _ = UserMCPConnection.all_objects.get_or_create(
-            user=user,
-            server=server,
+    except MCPServer.DoesNotExist:
+        return Response(
+            {'error': 'This service is no longer available.'},
+            status=status.HTTP_404_NOT_FOUND,
         )
-        connection.encrypted_credentials = MCPCredentialService.encrypt_credentials(
-            token.to_credentials()
-        )
-        connection.auth_metadata = token.to_metadata()
-        connection.is_active = True
-        connection.is_deleted = False
-        connection.save(update_fields=[
-            'encrypted_credentials',
-            'auth_metadata',
-            'is_active',
-            'is_deleted',
-            'updated_at',
-        ])
-        connection_changed(connection)
-    except (MCPServer.DoesNotExist, get_user_model().DoesNotExist):
-        return _oauth_callback_response("", "error", "OAuth connection target no longer exists")
-    except MCPOAuthError as e:
-        return _oauth_callback_response("", "error", str(e))
-    except Exception as e:
-        return _oauth_callback_response("", "error", f"OAuth callback failed: {str(e)}")
+    except MCPOAuthError as error:
+        return Response({'error': str(error)}, status=status.HTTP_400_BAD_REQUEST)
 
-    return _oauth_callback_response(server.slug, "success", f"Connected {server.name}")
-
-
-def _oauth_callback_response(server_slug: str, status_value: str, message: str):
-    redirect_url = mcp_oauth_service.get_frontend_redirect_url(
-        server_slug=server_slug,
-        status=status_value,
-        message=message,
+    connection, _ = UserMCPConnection.all_objects.get_or_create(
+        user=request.user,
+        server=server,
     )
-    if redirect_url:
-        return redirect(redirect_url)
-    return Response({
-        'server': server_slug,
-        'status': status_value,
-        'message': message,
-    })
+    connection.encrypted_credentials = MCPCredentialService.encrypt_credentials(
+        token.to_credentials()
+    )
+    connection.auth_metadata = token.to_metadata()
+    connection.is_active = True
+    connection.is_deleted = False
+    connection.save(update_fields=[
+        'encrypted_credentials',
+        'auth_metadata',
+        'is_active',
+        'is_deleted',
+        'updated_at',
+    ])
+    connection_changed(connection)
+    return Response({'server': server.slug, 'name': server.name})
 
 
 def _connection_has_auth(connection: UserMCPConnection) -> bool:

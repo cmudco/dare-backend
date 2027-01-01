@@ -259,7 +259,7 @@ class ServerReviewTests(TestCase):
             "edges": [],
         }
 
-    def test_copies_keep_only_the_servers_their_owner_may_use(self):
+    def test_only_the_owners_own_copies_keep_connected_services(self):
         pending, approved = self._pending_and_approved()
         chat = Conversation.active_objects.create(user=self.reviewer, title="Parks")
         chat.selected_mcp_servers.set([pending, approved])
@@ -276,7 +276,7 @@ class ServerReviewTests(TestCase):
 
         for owner, kept in (
             (self.reviewer, {pending, approved}),
-            (self.other, {approved}),
+            (self.other, set()),
         ):
             with self.subTest(owner=owner.email):
                 chat_copy = chat.clone(user=owner)

@@ -103,7 +103,12 @@ class MCPOAuthService:
             state=state,
         )
 
-    def pop_state(self, state: str) -> dict:
+    def pop_state(self, state: str, user_id: int) -> dict:
+        """The started connection behind ``state``, for the user who started it only.
+
+        The consent page's answer arrives through a link, and anyone can be sent one:
+        finishing it for someone else would put their account in the sender's hands.
+        """
         try:
             self.signer.unsign(state)
         except BadSignature as error:
@@ -113,6 +118,8 @@ class MCPOAuthService:
         cached = cache.get(cache_key)
         if not cached:
             raise MCPOAuthError("OAuth state expired or already used")
+        if cached["user_id"] != user_id:
+            raise MCPOAuthError("This connection was started from another DARE account")
 
         cache.delete(cache_key)
         return cached
@@ -144,16 +151,11 @@ class MCPOAuthService:
             return f"{backend_base.rstrip('/')}{callback_path}"
         return request.build_absolute_uri(callback_path)
 
-    def get_frontend_redirect_url(self, server_slug: str, status: str, message: str = "") -> str:
-        frontend_base = config_env.DARE_FRONTEND_URL or ""
-        if not frontend_base:
-            return ""
-        params = urlencode({"server": server_slug, "status": status, "message": message})
-        # Land on the dedicated callback page, which renders a proper
-        # success/error state (the slug travels in `params`, not the path).
-        # This route is not feature-flag gated on the frontend, so a failed
-        # connect no longer falls through to a 404.
-        return f"{frontend_base.rstrip('/')}/mcp/callback?{params}"
+    @staticmethod
+    def get_frontend_callback_url(answer: dict[str, str]) -> str:
+        """The web app's page that finishes the connection as the signed-in user."""
+        frontend_base = (config_env.DARE_FRONTEND_URL or "").rstrip("/")
+        return f"{frontend_base}/mcp/callback?{urlencode(answer)}"
 
     async def _post_token_request(self, server: MCPServer, payload: dict[str, str]) -> MCPOAuthToken:
         transport = AsyncPublicHTTPTransport() if server.public_network_only else None
