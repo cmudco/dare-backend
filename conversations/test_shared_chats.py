@@ -1,9 +1,11 @@
+import json
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from conversations.constants import SenderType
-from conversations.models import Conversation, Message
+from conversations.constants import SenderType, ToolCallOrigin
+from conversations.models import Conversation, Message, MessageToolCall
 
 User = get_user_model()
 
@@ -58,7 +60,8 @@ class SharedChatTests(TestCase):
         )
         self.assertEqual(opened.data["title"], "Yosemite trip")
 
-    def test_readers_do_not_learn_who_the_owner_is_or_what_dare_remembers(self):
+    def _chat_with_private_details(self):
+        """A chat whose messages hold things its owner did not write for readers."""
         self.chat.access_code = "BIO-101"
         self.chat.save(update_fields=["access_code"])
         Message.active_objects.create(
@@ -66,25 +69,57 @@ class SharedChatTests(TestCase):
             sender_type=SenderType.PLAYER,
             sender=self.owner.email,
             message="Plan two days in the valley",
-            memory_context_data=[{"text": "Is recovering from surgery"}],
+            original_message="Plan two days, my knee is bad",
         )
+        answer = Message.active_objects.create(
+            conversation=self.chat,
+            sender_type=SenderType.AI_ASSISTANT,
+            message="Day one: the Mist Trail.",
+            memory_context_data=[{"text": "Is recovering from surgery"}],
+            feedback_text="Too steep for me",
+        )
+        MessageToolCall.objects.create(
+            message=answer,
+            tool_call_id="call_1",
+            tool_name="search_sessions",
+            origin=ToolCallOrigin.DARE,
+            arguments={"query": "salary talks"},
+            result=json.dumps({"transcript": "My salary is confidential"}),
+        )
+        return ("BIO-101", "knee", "surgery", "steep", "salary")
+
+    def test_readers_see_only_what_the_owner_published(self):
+        private = self._chat_with_private_details()
         owner_client = APIClient()
         owner_client.force_authenticate(self.owner)
-        secrets = (self.owner.email, "BIO-101", "surgery")
+        messages_url = f"{self.url}messages/"
 
-        for path in (
-            "/api/conversations/?shared=true",
-            self.url,
-            f"{self.url}messages/",
-        ):
+        for path in ("/api/conversations/?shared=true", self.url, messages_url):
             for client in (self.reader_client, APIClient()):
                 with self.subTest(path=path):
                     response = client.get(path)
                     self.assertEqual(response.status_code, 200)
-                    for secret in secrets:
-                        self.assertNotIn(secret, response.content.decode())
+                    for detail in (self.owner.email, *private):
+                        self.assertNotIn(detail, response.content.decode())
 
-        self.assertEqual(owner_client.get(self.url).data["access_code"], "BIO-101")
-        own = owner_client.get(f"{self.url}messages/").content.decode()
-        self.assertIn("Plan two days", own)
-        self.assertIn("surgery", own)
+        read = self.reader_client.get(messages_url).data
+        self.assertEqual(
+            [message["message"] for message in read],
+            ["Plan two days in the valley", "Day one: the Mist Trail."],
+        )
+        self.assertEqual(read[1]["tool_calls"][0]["tool_name"], "search_sessions")
+
+        own = "".join(
+            owner_client.get(path).content.decode() for path in (self.url, messages_url)
+        )
+        for detail in (self.owner.email, *private):
+            self.assertIn(detail, own)
+
+    def test_a_copy_for_someone_else_leaves_corrections_and_feedback_behind(self):
+        self._chat_with_private_details()
+        self.assertEqual(self.reader_client.post(f"{self.url}fork/").status_code, 201)
+
+        copied = Message.active_objects.filter(conversation__user=self.reader)
+        self.assertEqual(copied.count(), 2)
+        self.assertFalse(copied.exclude(original_message=None).exists())
+        self.assertFalse(copied.exclude(feedback_text=None).exists())

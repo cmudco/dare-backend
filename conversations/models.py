@@ -946,11 +946,8 @@ class Conversation(BaseModel):
                         message=original_message.message,
                         skill=original_message.skill,
                         llm=original_message.llm,
-                        feedback_type=original_message.feedback_type,
-                        feedback_text=original_message.feedback_text,
                         is_edited=original_message.is_edited,
                         is_regenerated=original_message.is_regenerated,
-                        original_message=original_message.original_message,
                         context_trace=(
                             original_message.context_trace if include_snippets else None
                         ),
@@ -959,6 +956,13 @@ class Conversation(BaseModel):
                         output_tokens=None,
                         cost=None,
                     )
+                    # Corrected text and feedback stay with the person they are from.
+                    if not is_fork:
+                        cloned_message.original_message = (
+                            original_message.original_message
+                        )
+                        cloned_message.feedback_type = original_message.feedback_type
+                        cloned_message.feedback_text = original_message.feedback_text
                     cloned_message.save()
                     message_mapping[original_message.id] = cloned_message
 

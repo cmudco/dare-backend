@@ -623,19 +623,43 @@ class MessageSerializer(serializers.ModelSerializer):
         }
 
 
-class SharedMessageSerializer(MessageSerializer):
-    """A message as people see it in somebody else's chat.
+class SharedToolCallSerializer(MessageToolCallSerializer):
+    """Which tool ran and whether it worked. What went in and came out can be the
+    owner's mail, files or other chats."""
 
-    Without the owner's address and what DARE remembers about the owner.
-    """
+    mcp_result = dare_result = provider_result = None
+
+    class Meta(MessageToolCallSerializer.Meta):
+        fields = ["id", "tool_name", "server_slug", "origin", "status", "round"]
+        read_only_fields = fields
+
+
+# The owner's address, what DARE remembers about them, what they corrected and
+# what they told us about an answer.
+MESSAGE_FIELDS_FOR_ITS_OWNER = (
+    "sender_name",
+    "memory_context_data",
+    "memory_write_data",
+    "original_message",
+    "feedback_type",
+    "feedback_text",
+    "feedback_source",
+)
+
+
+class SharedMessageSerializer(MessageSerializer):
+    """A message as people see it in somebody else's chat."""
 
     sender_name = None
+    tool_calls = SharedToolCallSerializer(
+        many=True, read_only=True, source="mcp_tool_calls"
+    )
 
     class Meta(MessageSerializer.Meta):
         fields = [
             name
             for name in MessageSerializer.Meta.fields
-            if name not in ("sender_name", "memory_context_data", "memory_write_data")
+            if name not in MESSAGE_FIELDS_FOR_ITS_OWNER
         ]
         read_only_fields = fields
 

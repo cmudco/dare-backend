@@ -568,7 +568,7 @@ class ConversationViewSet(
         conversation = self.get_readable_conversation()
         messages = messages_for_display(conversation).order_by("created_at")
 
-        is_owner = conversation.user_id and conversation.user_id == request.user.id
+        is_owner = conversation.user == request.user
         serializer_class = MessageSerializer if is_owner else SharedMessageSerializer
         serializer = serializer_class(messages, many=True, context={"request": request})
         return Response(serializer.data)
