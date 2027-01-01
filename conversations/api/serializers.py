@@ -5,6 +5,7 @@ from rest_framework import serializers
 
 from agents.models import Agent
 from agents.services.agent_service import agent_model_ref
+from common.emails import mask_email
 from conversations.constants import ProviderTool, ToolCallOrigin
 from conversations.models import (
     LLM,
@@ -116,6 +117,18 @@ class ApplyAgentSerializer(serializers.Serializer):
         ).prefetch_related(
             "content_files", "embedding_files", "libraries", "mcp_servers"
         )
+
+
+# A shared chat can be read by anyone. These say who its owner is, how to get into
+# its class or session, and what the owner lets the AI do.
+CHAT_FIELDS_FOR_ITS_OWNER = (
+    "user",
+    "access_code",
+    "anonymous_session_id",
+    "interaction_mode",
+    "approved_tools",
+    "manual_tools",
+)
 
 
 class ConversationSerializer(serializers.ModelSerializer):
@@ -239,13 +252,7 @@ class ConversationSerializer(serializers.ModelSerializer):
         """Return masked owner email for shared conversations."""
         if not obj.user or not obj.user.email:
             return None
-        email = obj.user.email
-        local, domain = email.split("@", 1) if "@" in email else (email, "")
-        if len(local) <= 2:
-            masked_local = local[0] + "***"
-        else:
-            masked_local = local[0] + "***" + local[-1]
-        return f"{masked_local}@{domain}" if domain else masked_local
+        return mask_email(obj.user.email)
 
     def get_owner_user_id(self, obj):
         """Return owner's user ID for shared conversations (to fetch their files)."""
@@ -350,9 +357,8 @@ class ConversationSerializer(serializers.ModelSerializer):
         fallback_llm_id = getattr(instance, "_fallback_llm_id", None)
         if fallback_llm_id:
             data["selected_model"] = fallback_llm_id
-        # What the owner lets the AI do is not for a shared chat's readers.
         if not data.get("is_owner"):
-            for field in ("interaction_mode", "approved_tools", "manual_tools"):
+            for field in CHAT_FIELDS_FOR_ITS_OWNER:
                 data.pop(field, None)
         return data
 
@@ -615,6 +621,23 @@ class MessageSerializer(serializers.ModelSerializer):
             "fridgeSeconds": round(stats.fridge_seconds, 2),
             "humanThinkingSeconds": round(stats.human_thinking_seconds, 2),
         }
+
+
+class SharedMessageSerializer(MessageSerializer):
+    """A message as people see it in somebody else's chat.
+
+    Without the owner's address and what DARE remembers about the owner.
+    """
+
+    sender_name = None
+
+    class Meta(MessageSerializer.Meta):
+        fields = [
+            name
+            for name in MessageSerializer.Meta.fields
+            if name not in ("sender_name", "memory_context_data", "memory_write_data")
+        ]
+        read_only_fields = fields
 
 
 class ChatAttachmentRequestSerializer(serializers.Serializer):

@@ -2,7 +2,8 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from conversations.models import Conversation
+from conversations.constants import SenderType
+from conversations.models import Conversation, Message
 
 User = get_user_model()
 
@@ -56,3 +57,34 @@ class SharedChatTests(TestCase):
             [chat["title"] for chat in listed.data["results"]], ["Yosemite trip"]
         )
         self.assertEqual(opened.data["title"], "Yosemite trip")
+
+    def test_readers_do_not_learn_who_the_owner_is_or_what_dare_remembers(self):
+        self.chat.access_code = "BIO-101"
+        self.chat.save(update_fields=["access_code"])
+        Message.active_objects.create(
+            conversation=self.chat,
+            sender_type=SenderType.PLAYER,
+            sender=self.owner.email,
+            message="Plan two days in the valley",
+            memory_context_data=[{"text": "Is recovering from surgery"}],
+        )
+        owner_client = APIClient()
+        owner_client.force_authenticate(self.owner)
+        secrets = (self.owner.email, "BIO-101", "surgery")
+
+        for path in (
+            "/api/conversations/?shared=true",
+            self.url,
+            f"{self.url}messages/",
+        ):
+            for client in (self.reader_client, APIClient()):
+                with self.subTest(path=path):
+                    response = client.get(path)
+                    self.assertEqual(response.status_code, 200)
+                    for secret in secrets:
+                        self.assertNotIn(secret, response.content.decode())
+
+        self.assertEqual(owner_client.get(self.url).data["access_code"], "BIO-101")
+        own = owner_client.get(f"{self.url}messages/").content.decode()
+        self.assertIn("Plan two days", own)
+        self.assertIn("surgery", own)
