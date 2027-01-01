@@ -171,8 +171,8 @@ class FileSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
-        # The upload decides what a file is, after checking its bytes. A request
-        # can only rename or tag it.
+        # Only an upload, which is checked, decides what a file is. An edit can
+        # rename or tag it.
         read_only_fields = [name for name in fields if name not in ("name", "tags")]
 
     def get_failed_image_count(self, obj) -> int:
