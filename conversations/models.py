@@ -914,8 +914,9 @@ class Conversation(BaseModel):
                 self.files_in_use() if is_fork else self.shared_files.all()
             )
 
-            # Clone the MCP server selections the copy's owner may use
-            if self.selected_mcp_servers.exists():
+            # A fork starts without connected services: under Automated their tools
+            # run unasked, on a history someone else wrote.
+            if not is_fork:
                 cloned_conversation.selected_mcp_servers.set(
                     self.selected_mcp_servers.filter(
                         pk__in=visible_servers(cloned_conversation.user)

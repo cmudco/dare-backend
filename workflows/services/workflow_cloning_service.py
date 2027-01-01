@@ -4,7 +4,8 @@ Workflow cloning service for duplicating workflows with all nodes and edges.
 Extracted from WorkflowViewSet.clone_workflow for better maintainability
 and separation of concerns. Supports both same-user cloning and cross-user forking.
 
-Note: Files are NOT copied during cross-user forks - users upload their own files.
+Note: Files and connected services are NOT copied during cross-user forks - users
+upload their own files and pick their own services.
 """
 
 from django.contrib.contenttypes.models import ContentType
@@ -162,14 +163,14 @@ class WorkflowCloningService:
             # Shared libraries are global corpora, not user files — they stay
             # attached on cross-user forks too.
             cloned_data.libraries.set(data_object.libraries.all())
-            # A server may be shown to some people only, so the copy keeps the
-            # ones its owner may use.
-            cloned_data.mcp_servers.set(
-                data_object.mcp_servers.filter(pk__in=visible_servers(target_user))
-            )
             # Clone file references only for same-user clones;
-            # cross-user forks start with empty files so users upload their own
+            # cross-user forks start with empty files so users upload their own.
+            # Steps run their tools without asking, so connected services are also
+            # for the new owner to pick, never for whoever wrote the prompts.
             if not is_cross_user:
+                cloned_data.mcp_servers.set(
+                    data_object.mcp_servers.filter(pk__in=visible_servers(target_user))
+                )
                 cloned_data.content_files.set(data_object.content_files.all())
                 cloned_data.embedding_files.set(data_object.embedding_files.all())
                 cloned_data.tags.set(data_object.tags.all())
