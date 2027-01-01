@@ -116,9 +116,7 @@ class FileSerializer(serializers.ModelSerializer):
     tags = serializers.PrimaryKeyRelatedField(
         queryset=Tag.objects.all(), many=True, required=False
     )
-    status = serializers.ChoiceField(
-        choices=FileStatus.choices, default=FileStatus.PROCESSING
-    )
+    status = serializers.ChoiceField(choices=FileStatus.choices, read_only=True)
     job_id = serializers.CharField(read_only=True, allow_null=True)
     error_message = serializers.CharField(read_only=True, allow_null=True)
     source_file = serializers.PrimaryKeyRelatedField(read_only=True)
@@ -173,6 +171,9 @@ class FileSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+        # The upload decides what a file is, after checking its bytes. A request
+        # can only rename or tag it.
+        read_only_fields = [name for name in fields if name not in ("name", "tags")]
 
     def get_failed_image_count(self, obj) -> int:
         return failed_image_count(obj)
@@ -203,11 +204,6 @@ class FileSerializer(serializers.ModelSerializer):
             display_type = data["file_type"].split("/")[-1]
             data["file_type"] = display_type
         return data
-
-    def create(self, validated_data):
-        validated_data["user"] = self.context["request"].user
-        file_instance = File.active_objects.create(**validated_data)
-        return file_instance
 
 
 class AttachedFileSerializer(FileSerializer):
@@ -421,9 +417,7 @@ class FolderSerializer(serializers.ModelSerializer):
         if self.instance:
             others = others.exclude(pk=self.instance.pk)
         if others.exists():
-            raise serializers.ValidationError(
-                "A folder with this name already exists."
-            )
+            raise serializers.ValidationError("A folder with this name already exists.")
         return value
 
     def create(self, validated_data):
