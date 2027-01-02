@@ -6,8 +6,9 @@ from django.dispatch import receiver
 
 from billing.models import Transaction
 from conversations.constants import SenderType
-from conversations.models import LLM, Message
+from conversations.models import LLM, Conversation, Message
 from conversations.tasks import refresh_conversation_summary_for_conversation
+from files.models import File
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,17 @@ def enqueue_conversation_summary_refresh(
             "Failed to enqueue conversation summary for conversation %s",
             instance.conversation.conversation_id,
         )
+
+
+@receiver(pre_delete, sender=Conversation)
+def delete_visitor_files(sender, instance: Conversation, **kwargs) -> None:
+    """A signed-out visitor's files have no owner who could delete them later."""
+    if instance.user_id is not None:
+        return
+    for file in File._base_manager.filter(
+        user=None, chat_messages__conversation=instance
+    ).distinct():
+        file.delete()
 
 
 @receiver(pre_delete, sender=LLM)

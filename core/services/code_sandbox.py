@@ -19,7 +19,6 @@ from typing import Dict, List, Optional, Tuple
 import anthropic
 import openai
 from asgiref.sync import sync_to_async
-from django.core.files.base import ContentFile
 from django.utils import timezone
 
 from conversations.constants import Provider
@@ -213,10 +212,7 @@ def save_sandbox_file(sandbox_file: SandboxFile, user) -> File:
         generation_params=SANDBOX_OUTPUT_MARKER,
         storage_backend=(user.storage_backend if user else StorageBackendChoice.LOCAL),
     )
-    file_obj.file.save(
-        sandbox_file.filename, ContentFile(sandbox_file.content), save=False
-    )
-    file_obj.save()
+    file_obj.save_with_content(sandbox_file.filename, sandbox_file.content)
     return file_obj
 
 

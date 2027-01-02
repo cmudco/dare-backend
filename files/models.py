@@ -1,7 +1,8 @@
 import logging
 
 from django.conf import settings
-from django.db import models
+from django.core.files.base import ContentFile
+from django.db import models, transaction
 from django.utils.translation import gettext_lazy as _
 
 from common.managers import ActiveObjectsManager
@@ -73,7 +74,12 @@ class File(BaseModel):
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
         related_name="files",
-        help_text="The user who owns this file",
+        null=True,
+        blank=True,
+        help_text=(
+            "The user who owns this file. Null for a file of a signed-out "
+            "visitor's chat, which is deleted with that chat."
+        ),
     )
     file = DynamicStorageFileField(
         upload_to="files/", help_text="The actual file content", max_length=255
@@ -305,6 +311,12 @@ class File(BaseModel):
                 fields=["user", "is_deleted", "is_active"], name="file_user_status_idx"
             ),
         ]
+
+    @transaction.atomic
+    def save_with_content(self, filename: str, content: bytes) -> None:
+        """Save a new row, then its bytes, so a refused row leaves no bytes behind."""
+        self.save()
+        self.file.save(filename, ContentFile(content))
 
     def delete(self, *args, **kwargs):
         # Delete the actual file from storage (local or SyftBox)

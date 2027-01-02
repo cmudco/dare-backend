@@ -8,7 +8,6 @@ Supports both authenticated users and public/anonymous bot conversations.
 import logging
 from typing import Dict, Optional
 from datetime import datetime
-from django.core.files.base import ContentFile
 from files.models import File
 from files.constants import FileStatus
 from core.storage.constants import StorageBackendChoice
@@ -66,8 +65,7 @@ class ImageGenerationService:
             )
 
             # Save the image file
-            file_obj.file.save(filename, ContentFile(image_bytes), save=False)
-            file_obj.save()
+            file_obj.save_with_content(filename, image_bytes)
 
             log_msg = f"Saved generated image as File ID: {file_obj.id}"
             if is_public:
