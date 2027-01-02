@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from django.test import SimpleTestCase
 from django.utils import timezone
 
+from assistant.services.tool_loop_binding import PlatformPaidGate
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopService
 from core.services.dtos import LLMStreamEvent, ToolCallRequest, ToolCallResult
@@ -15,9 +16,8 @@ def _binding(message_obj, send_callback):
         message_obj=message_obj,
         conversation=SimpleNamespace(),
         user=None,
-        llm=SimpleNamespace(),
+        credit=PlatformPaidGate(),
         send_callback=send_callback,
-        billing_service=None,
         policy=RunFreely(),
     )
 

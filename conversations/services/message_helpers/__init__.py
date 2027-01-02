@@ -7,7 +7,6 @@ for data transformation, media processing, and response building.
 These functions are stateless and easily testable.
 """
 
-from .billing_helpers import handle_insufficient_balance
 from .db_helpers import (
     fetch_preceding_user_message,
     fetch_reply_to,
@@ -41,8 +40,6 @@ __all__ = [
     "update_message_learning_progress",
     # Learning progress helpers
     "run_learning_progress_stream",
-    # Billing helpers
-    "handle_insufficient_balance",
     # Finalization helpers
     "finalize_message",
     # Regeneration helpers

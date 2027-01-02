@@ -655,6 +655,32 @@ class Transaction(TimeStampMixin):
         return f"{self.user.email}: {self.get_type_display()} - {self.display_amount}{model_info}{token_info}"
 
 
+class CreditHold(models.Model):
+    """Credit set aside for a model call that is still running.
+
+    Calls that run at the same time are each compared with what the others leave, so
+    together they can't spend the same balance twice. See ``billing.holds``.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="credit_holds",
+        help_text=_("Whose DARE wallet pays for the call."),
+    )
+    amount = models.DecimalField(
+        max_digits=20,
+        decimal_places=10,
+        help_text=_("What the call is expected to cost, or has cost so far."),
+    )
+    expires_at = models.DateTimeField(
+        help_text=_("When a hold left behind by a crash stops counting."),
+    )
+
+    def __str__(self):
+        return f"{self.user_id}: {format_usd(self.amount)} held"
+
+
 class LiteLLMKey(TimeStampMixin):
     """
     Credential row representing a LiteLLM proxy key the user can route LLM

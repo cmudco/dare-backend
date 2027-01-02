@@ -186,12 +186,12 @@ flowchart LR
     R1["round 1 usage frame"] --> ACC["UsageAccumulator<br/>latest frame wins per round<br/>totals() sums across rounds"]
     R2["round 2 usage frame"] --> ACC
     RN["final-answer usage frame"] --> ACC
-    ACC -->|running totals| GATE["check_streaming_credit_usage<br/>(mid-stream gate, authed users)"]
+    ACC -->|running totals| GATE["TurnCredit.check<br/>(mid-stream gate)"]
     ACC -->|summed totals| FIN["finalize_ai_message<br/>Message.input/output_tokens = true turn total"]
     ACC -->|per-round list| UD["Message.usage_details<br/>[{round, input_tokens, output_tokens}]"]
 ```
 
-Every round is billed: a 3-call turn bills all 3 calls, not only the last one, and `usage_details` makes the breakdown auditable. On a mid-stream balance cutoff the loop returns `interrupted` and the coordinator **skips finalize** (the partial debit already happened), preventing double billing.
+Every round is billed: a 3-call turn bills all 3 calls, not only the last one, and `usage_details` makes the breakdown auditable. Before the first call the loop asks the gate to set the expected cost aside (`TurnCredit.expect`), so turns that run at the same time share one balance; the hold is released once the turn is charged. Without credit, or on a mid-stream cutoff, the loop returns `interrupted`, and the coordinator finalizes and charges what was used.
 
 ## 8. File map
 

@@ -11,6 +11,7 @@ from typing import Any, Dict
 from channels.db import database_sync_to_async
 from django.utils import timezone
 
+from billing.exceptions import PaymentRequiredError
 from conversations.models import LLM
 from conversations.services.interaction_policy import EnsembleToolPolicy, can_ask
 from conversations.services.tool_loop_service import ToolLoopService
@@ -18,6 +19,7 @@ from core.services.dtos import LLMQueryRequestBuilder
 from core.services.llm_helpers.retrieval_targets import ChatRetrievalTarget
 from core.services.tool_loop.binding import ArtifactHost
 from core.services.tool_loop.policy import RunFreely, ToolLoopPolicy
+from core.services.turn_credit import TurnCredit
 from dare_tools.services.retrieval_tool_executor import RetrievalScope
 from feature_flags.constants import ENABLE_ARTIFACTS, ENABLE_RAG
 from feature_flags.services import is_flag_enabled_for_user
@@ -25,7 +27,7 @@ from workflows.constants import WorkflowRunStepStatus
 from workflows.handlers.base import (ExecutionNode, NodeExecutionContext,
                                      NodeExecutionResult)
 from workflows.handlers.event_emitter import EventEmitter
-from workflows.handlers.execution_base import BaseExecutionHandler
+from workflows.handlers.execution_base import NO_CREDIT_FOR_NODE, BaseExecutionHandler
 from workflows.handlers.utils import (LLMDefaults, NodeDataValidator, NodeType,
                                       StepMessagePreparer)
 from workflows.models import StepNodeData, WorkflowRunStep
@@ -69,21 +71,22 @@ class StepNodeHandler(BaseExecutionHandler):
 
             llm = await self._get_llm_for_step(step_data)
             user = await self._get_user_from_workflow_run(context.workflow_run)
-            await self._require_credit(user, llm)
+            async with self._credit_for(user, llm) as credit:
+                message = await self._prepare_message(step_data, context, node.id)
+                response, token_usage = await self._call_llm(
+                    step_data, llm, message, context, run_step, emitter, node.id, credit
+                )
 
-            message = await self._prepare_message(step_data, context, node.id)
-            response, token_usage = await self._call_llm(step_data, llm, message, context, run_step, emitter, node.id)
+                await self._save_web_search_sources(run_step, token_usage)
+                # A chat-driven run is billed once on the chat message, with every
+                # participant's own rates summed there.
+                if context.turn is None:
+                    await self._process_billing(token_usage, llm, user, node)
+                await self._mark_completed(run_step, response)
 
-            await self._save_web_search_sources(run_step, token_usage)
-            # A chat-driven run is billed once on the chat message, with every
-            # participant's own rates summed there.
-            if context.turn is None:
-                await self._process_billing(token_usage, llm, user, node)
-            await self._mark_completed(run_step, response)
+                execution_time = (timezone.now() - start_time).total_seconds()
 
-            execution_time = (timezone.now() - start_time).total_seconds()
-
-            await self._emit_completed(emitter, node.id, response, token_usage, run_step)
+                await self._emit_completed(emitter, node.id, response, token_usage, run_step)
 
             return NodeExecutionResult(
                 success=True,
@@ -164,6 +167,7 @@ class StepNodeHandler(BaseExecutionHandler):
         run_step: WorkflowRunStep,
         emitter: EventEmitter,
         node_id: str,
+        credit: TurnCredit,
     ) -> tuple[str, Dict]:
         """Build the LLM request and stream the response."""
         config = await self._get_step_execution_config(step_data, context)
@@ -229,6 +233,7 @@ class StepNodeHandler(BaseExecutionHandler):
             emitter=emitter,
             send_callback=context.send_callback,
             policy=self._tool_policy(context),
+            credit=credit,
             citations=request.citations,
         )
         turn = context.turn
@@ -252,7 +257,11 @@ class StepNodeHandler(BaseExecutionHandler):
             regenerate=True,
         )
 
+        if result.interrupted:
+            raise PaymentRequiredError(NO_CREDIT_FOR_NODE)
         if result.timed_out:
+            if result.stream_error and not isinstance(result.stream_error, TimeoutError):
+                raise result.stream_error
             raise TimeoutError(
                 "The model stream stalled mid-step; the step was aborted."
             )

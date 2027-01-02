@@ -5,7 +5,7 @@ Functions for streaming learning progress assessments in Socratic mode.
 Extracted from MessageCoordinator to improve modularity.
 
 These functions handle the complete learning progress streaming flow:
-- Billing checks during streaming
+- The credit check before it starts, and its charge
 - Progress accumulation and chunk sending
 - Assessment persistence
 - Completion notification
@@ -13,6 +13,8 @@ These functions handle the complete learning progress streaming flow:
 
 import logging
 from typing import Any, Awaitable, Callable, Dict, Optional
+
+from channels.db import database_sync_to_async
 
 from conversations.constants import SOCRATIC_HISTORY_LIMIT
 from conversations.models import LLM, Conversation, Message
@@ -23,6 +25,8 @@ from conversations.services.message_helpers.response_builders import (
     build_usage_with_totals,
 )
 from conversations.services.websocket_response_service import WebSocketResponseService
+from core.services.sb_client import SocraticBooksClient
+from core.services.turn_credit import TurnCredit
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +49,7 @@ async def run_learning_progress_stream(
     This function orchestrates the complete learning progress streaming flow:
     1. Resolves the progress LLM (may differ from chat LLM)
     2. Streams progress assessment chunks to client
-    3. Performs billing checks during streaming (authenticated users only)
+    3. Charges it to whoever pays for the replies, if they have the credit
     4. Saves assessment to database on completion
     5. Updates message with learning progress metadata
     6. Sends completion notification
@@ -81,56 +85,74 @@ async def run_learning_progress_stream(
             logger.warning("Progress LLM not found, skipping assessment")
             return
 
+        credit = TurnCredit(
+            billing_service,
+            progress_llm,
+            lambda: billing_service.paying_user(
+                user, progress_llm, conversation.bot_id
+            ),
+        )
+        allowed, _refusal = await credit.expect()
+        if not allowed:
+            await send_callback(
+                WebSocketResponseService.format_progress_error(
+                    "There is not enough credit to assess learning progress."
+                )
+            )
+            return
+
         progress_accumulator = ""
         last_usage = None
 
-        # Stream progress assessment
-        async for chunk, usage in learning_progress_service.assess_learning_progress(
-            conversation=conversation,
-            last_message=message_obj,
-            learning_goals=learning_goals,
-            tracking_prompt=tracking_prompt,
-            llm=progress_llm,
-            temperature=0.7,
-            history_limit=message_data.get(
-                "tracking_history_limit", SOCRATIC_HISTORY_LIMIT
-            ),
-            bot_meta=bot_meta,
-            user=user,
-        ):
-            if usage and usage.get("error"):
-                await send_callback(
-                    WebSocketResponseService.format_progress_error(
-                        "Learning progress could not be assessed. Please try again later."
-                    )
-                )
-                return
-
-            # Track usage for billing (authenticated users only)
-            if usage:
-                last_usage = usage
-                # Skip billing check for public bots (user is None)
-                if user:
-                    can_continue, _ = (
-                        await billing_service.check_streaming_credit_usage(
-                            user, progress_llm, usage
+        try:
+            # Stream progress assessment
+            async for (
+                chunk,
+                usage,
+            ) in learning_progress_service.assess_learning_progress(
+                conversation=conversation,
+                last_message=message_obj,
+                learning_goals=learning_goals,
+                tracking_prompt=tracking_prompt,
+                llm=progress_llm,
+                temperature=0.7,
+                history_limit=message_data.get(
+                    "tracking_history_limit", SOCRATIC_HISTORY_LIMIT
+                ),
+                bot_meta=bot_meta,
+                user=user,
+            ):
+                if usage and usage.get("error"):
+                    await send_callback(
+                        WebSocketResponseService.format_progress_error(
+                            "Learning progress could not be assessed. Please try again later."
                         )
                     )
-                    if not can_continue:
-                        error_payload = WebSocketResponseService.format_progress_error(
-                            "Insufficient credits during progress assessment"
-                        )
-                        await send_callback(error_payload)
-                        return
+                    return
 
-            if chunk:
-                progress_accumulator += chunk
-                progress_payload = WebSocketResponseService.format_progress_chunk(
-                    conversation_id=conversation.conversation_id,
-                    message_id=str(message_obj.id),
-                    chunk=chunk,
-                )
-                await send_callback(progress_payload)
+                if usage:
+                    last_usage = usage
+
+                if chunk:
+                    progress_accumulator += chunk
+                    progress_payload = WebSocketResponseService.format_progress_chunk(
+                        conversation_id=conversation.conversation_id,
+                        message_id=str(message_obj.id),
+                        chunk=chunk,
+                    )
+                    await send_callback(progress_payload)
+
+            # Paid for whether or not it left any text
+            if last_usage:
+                cost = await database_sync_to_async(
+                    billing_service.charge_progress_check
+                )(conversation, progress_llm, last_usage)
+                if user is None:
+                    await database_sync_to_async(SocraticBooksClient.update_bot_budget)(
+                        conversation.bot_id, cost
+                    )
+        finally:
+            await credit.release()
 
         if progress_accumulator.strip():
             # Build usage metadata for frontend

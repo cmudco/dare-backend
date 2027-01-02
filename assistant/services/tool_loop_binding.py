@@ -68,6 +68,9 @@ class AssistantStreamSink:
 
 
 class PlatformPaidGate:
+    async def expect(self, input_tokens: int) -> Tuple[bool, Optional[Dict[str, Any]]]:
+        return True, None
+
     async def check(
         self, usage_totals: Dict[str, Any]
     ) -> Tuple[bool, Optional[Dict[str, Any]]]:

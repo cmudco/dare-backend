@@ -78,7 +78,11 @@ class ToolLoopStreamSink(Protocol):
 
 
 class ToolLoopBillingGate(Protocol):
-    """Mid-stream credit check; returns (can_continue, error_response)."""
+    """Credit checks before and during a turn; return (can_continue, error_response)."""
+
+    async def expect(
+        self, input_tokens: int
+    ) -> Tuple[bool, Optional[Dict[str, Any]]]: ...
 
     async def check(
         self, usage_totals: Dict[str, Any]

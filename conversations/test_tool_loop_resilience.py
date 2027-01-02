@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from django.test import SimpleTestCase
 from django.utils import timezone
 
+from assistant.services.tool_loop_binding import PlatformPaidGate
 from conversations.services.tool_loop_binding import ChatToolLoopBinding
 from conversations.services.tool_loop_service import ToolLoopService
 from core.services.dtos import (
@@ -20,9 +21,8 @@ def _binding(message_obj, send_callback):
         message_obj=message_obj,
         conversation=SimpleNamespace(),
         user=None,
-        llm=SimpleNamespace(),
+        credit=PlatformPaidGate(),
         send_callback=send_callback,
-        billing_service=None,
         policy=RunFreely(),
     )
 
@@ -163,6 +163,39 @@ class ToolLoopResilienceTests(SimpleTestCase):
         self.assertEqual(result.text, "Partial answer the user saw")
         self.assertEqual(result.token_usage["input_tokens"], 11)
         self.assertEqual(result.token_usage["output_tokens"], 7)
+
+    async def test_a_broken_stream_is_charged_for_what_it_wrote(self):
+        class TextThenErrorLLMService(_StalledLLMService):
+            async def prepare_chat(self, request, messages=None):
+                return SimpleNamespace(
+                    messages=[{"role": "user", "content": "long question"}],
+                    llm=SimpleNamespace(identifier="test-model", provider="claude"),
+                    tools=None,
+                    memory_context=[],
+                    context_trace=None,
+                    ai_service=SimpleNamespace(billing_mode="wallet"),
+                    held_tools={},
+                )
+
+            async def stream_round(
+                self, prepared, messages, tools, allow_tool_calls=True
+            ):
+                yield LLMStreamEvent.text_delta("Half Dome is a granite peak")
+                raise ConnectionError("provider hung up")
+
+        async def send(_payload):
+            return None
+
+        result = await ToolLoopService(TextThenErrorLLMService()).run(
+            request=SimpleNamespace(),
+            binding=_binding(SimpleNamespace(id=9, created_at=timezone.now()), send),
+            retrieval_scope=None,
+        )
+
+        self.assertEqual(result.text, "Half Dome is a granite peak")
+        self.assertIsInstance(result.stream_error, ConnectionError)
+        self.assertGreater(result.token_usage["input_tokens"], 0)
+        self.assertGreater(result.token_usage["output_tokens"], 0)
 
 
 SEARCH_TOOL = {"type": "function", "function": {"name": "search"}}

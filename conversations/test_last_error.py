@@ -5,8 +5,9 @@ from asgiref.sync import sync_to_async
 from django.core.exceptions import ValidationError
 from django.test import TransactionTestCase, override_settings
 
+from billing.models import Wallet
 from conversations.constants import ErrorCode, ErrorMessage, SenderType
-from conversations.models import Conversation, Message
+from conversations.models import LLM, Conversation, Message
 from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.message_helpers.finalization_helpers import UNSAVED_REPLY
 from conversations.services.tool_loop_service import ToolLoopResult, ToolLoopService
@@ -56,7 +57,7 @@ class LastErrorTests(TransactionTestCase):
             await self.coordinator._run_generation(
                 message_data={"message": "test"},
                 message_obj=self.reply,
-                llm=SimpleNamespace(),
+                llm=LLM(provider="openai", is_image_generator=makes_an_image),
             )
         return await self.last_error()
 
@@ -111,6 +112,7 @@ class LastErrorTests(TransactionTestCase):
             return
             yield
 
+        await Wallet.objects.filter(user=self.coordinator.user).aupdate(balance=5)
         for query, message in ((broken, "STREAM_ERROR"), (silent, "EMPTY_RESPONSE")):
             with self.subTest(message=message):
                 self.coordinator._finalize_message.reset_mock()

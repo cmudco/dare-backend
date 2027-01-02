@@ -103,7 +103,9 @@ class ToolLoopResult:
     rounds_used: int = 0
     tool_calls_made: int = 0
     interrupted: bool = False
+    # The stream stalled or broke; ``stream_error`` says how.
     timed_out: bool = False
+    stream_error: Optional[Exception] = None
     cancelled: bool = False
     error_response: Optional[Dict[str, Any]] = None
     # What the provider said when it failed, or that the reply was cut short; ``text``
@@ -211,12 +213,18 @@ class ToolLoopService:
 
         try:
             prepared = await self.llm_service.prepare_chat(request, messages)
+            messages = list(prepared.messages)
+            if note := await binding.policy.opening_note(prepared.tools or []):
+                messages = with_system_note(messages, note)
+            prompt = await asyncio.to_thread(
+                estimate_usage, messages, prepared.tools, ""
+            )
+            allowed, refusal = await binding.gate.expect(prompt["input_tokens"])
         except asyncio.CancelledError:
             logger.info("[journey] mid=%s cancelled during prepare", turn_key)
             return ToolLoopResult(cancelled=True)
-        messages = list(prepared.messages)
-        if note := await binding.policy.opening_note(prepared.tools or []):
-            messages = with_system_note(messages, note)
+        if not allowed:
+            return ToolLoopResult(interrupted=True, error_response=refusal)
         logger.info(
             "[journey] mid=%s prepared: %d prompt turns, %d tools, regenerate=%s",
             turn_key,
@@ -412,21 +420,38 @@ class ToolLoopService:
                             result.error_response = error_response
                             break
 
-            except TimeoutError as exc:
+            except Exception as exc:
                 # Return the partial turn instead of raising: text the user
-                # already read, usage already billed, and tool work already
-                # persisted must survive a stalled provider stream.
+                # already read, usage still to be charged, and tool work already
+                # persisted must survive a stalled or broken provider stream.
+                is_stall = isinstance(exc, TimeoutError)
                 result.timed_out = True
+                result.stream_error = exc
+                if round_text or round_thinking:
+                    # It was written, so the provider bills it, reported or not.
+                    usage.observe(
+                        round_index,
+                        {
+                            **estimate_usage(
+                                messages,
+                                tools,
+                                round_text + round_thinking,
+                                observed=usage.round_usage(round_index),
+                            ),
+                            "stop_reason": "stream failed",
+                        },
+                    )
                 # Error-level logging creates a Sentry event even though the
-                # timeout is handled so partial output can be preserved.
+                # failure is handled so partial output can be preserved.
                 logger.error(
                     "[ToolLoopService] %s (round %s, turn %s) — "
                     "finishing with the partial turn",
                     exc,
                     round_index,
                     turn_key,
+                    exc_info=not is_stall,
                     extra={
-                        "stream_failure": "timeout",
+                        "stream_failure": "timeout" if is_stall else "exception",
                         "model": prepared.llm.identifier,
                         "provider": prepared.llm.provider,
                         "turn_id": turn_key,

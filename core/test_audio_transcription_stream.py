@@ -11,9 +11,9 @@ def file(pk, name):
 
 
 def parts(*texts):
-    async def stream(file_obj, model, language):
-        for index, text in enumerate(texts):
-            yield {"text": text, "chunk_index": index}
+    async def stream(file_obj, model, payer, language):
+        for text in texts:
+            yield text
 
     return stream
 
@@ -24,13 +24,13 @@ class AudioTranscriptionStreamTests(SimpleTestCase):
             media_helpers, "get_audio_or_video_files", AsyncMock(return_value=files)
         ), patch.object(
             media_helpers.AudioTranscriptionService,
-            "transcribe_audio_file_streaming",
+            "transcribe_file_parts",
             side_effect=stream,
         ):
             return [
                 item
                 async for item in media_helpers.execute_audio_transcription(
-                    [1], [1], "whisper-1"
+                    [1], [1], "whisper-1", payer=None
                 )
             ]
 
@@ -53,7 +53,7 @@ class AudioTranscriptionStreamTests(SimpleTestCase):
         streams = iter([parts("First."), parts("Second.")])
         chunks = await self.run_transcription(
             [file(1, "a.mp3"), file(2, "b.mp3")],
-            lambda **kwargs: next(streams)(**kwargs),
+            lambda *args: next(streams)(*args),
         )
 
         self.assertEqual(

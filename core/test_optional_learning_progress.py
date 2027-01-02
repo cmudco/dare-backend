@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase
@@ -21,7 +21,9 @@ class OptionalLearningProgressTests(SimpleTestCase):
         self.send = AsyncMock()
         self.get_llm = AsyncMock(return_value=SimpleNamespace(id=1))
         self.billing = SimpleNamespace(
-            check_streaming_credit_usage=AsyncMock(return_value=(True, None))
+            typical_cost=Mock(return_value=0),
+            paying_user=Mock(),
+            charge_progress_check=Mock(return_value=0),
         )
 
     def run_progress(self, meta, service=None):
@@ -52,7 +54,7 @@ class OptionalLearningProgressTests(SimpleTestCase):
         self.get_llm.assert_not_awaited()
         self.service._get_ai_service.assert_not_awaited()
         self.service._save_progress_assessment.assert_not_awaited()
-        self.billing.check_streaming_credit_usage.assert_not_awaited()
+        self.billing.typical_cost.assert_not_called()
         self.send.assert_not_awaited()
 
     def test_direct_service_skips_incomplete_config_without_logging_exception(self):
@@ -132,7 +134,7 @@ class OptionalLearningProgressTests(SimpleTestCase):
         )
         self.assertEqual(self.send.call_args.args[0]["type"], "progress_complete")
 
-    def test_provider_error_is_not_billed_or_saved_as_an_assessment(self):
+    def test_provider_error_is_not_saved_as_an_assessment(self):
         async def failed(**kwargs):
             yield "", {"error": True, "message": "Provider unavailable"}
 
@@ -143,5 +145,4 @@ class OptionalLearningProgressTests(SimpleTestCase):
             {"learning_goals": "Learn", "tracking_prompt": "Track"}, service
         )
         self.assertEqual(self.send.call_args.args[0]["type"], "progress_error")
-        self.billing.check_streaming_credit_usage.assert_not_awaited()
         service._save_progress_assessment.assert_not_awaited()

@@ -18,6 +18,7 @@ from artifacts.services.artifact_service import (
     create_artifact_sync,
     create_artifact_version_sync,
 )
+from assistant.services.tool_loop_binding import PlatformPaidGate
 from conversations.api.serializers import MessageSerializer
 from conversations.constants import (
     MAX_TOOL_ROUNDS,
@@ -156,11 +157,8 @@ class MakingInAChatTests(TransactionTestCase):
             message_obj=self.reply,
             conversation=self.chat,
             user=self.user,
-            llm=SimpleNamespace(),
+            credit=PlatformPaidGate(),
             send_callback=send,
-            billing_service=SimpleNamespace(
-                check_streaming_credit_usage=AsyncMock(return_value=(True, None))
-            ),
             policy=RunFreely(),
         )
         with (

@@ -4,15 +4,17 @@ Base execution handler with common billing, status updates, and streaming.
 Shared by handlers that execute LLM calls (step_handler, structured_output_handler).
 """
 import logging
-from typing import Dict, Optional
+from contextlib import asynccontextmanager
+from typing import AsyncIterator, Dict, Optional
 
 from channels.db import database_sync_to_async
 from django.utils import timezone
-from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy as _
 
 from billing.exceptions import PaymentRequiredError
 from conversations.models import LLM
 from core.services.billing_service import BillingService
+from core.services.turn_credit import TurnCredit
 from workflows.constants import WorkflowRunStepStatus
 from workflows.handlers.base import (
     BaseNodeHandler,
@@ -28,6 +30,8 @@ from workflows.services.run_status import RunStatusManager
 
 
 logger = logging.getLogger(__name__)
+
+NO_CREDIT_FOR_NODE = _("Insufficient wallet balance. Add credit and run it again.")
 
 
 class BaseExecutionHandler(BaseNodeHandler):
@@ -157,12 +161,17 @@ class BaseExecutionHandler(BaseNodeHandler):
 
     # ==================== Billing ====================
 
-    async def _require_credit(self, user, llm: LLM) -> None:
-        """Refuse to run a node its user can't pay for."""
-        if not await database_sync_to_async(BillingService().can_pay_for)(user, llm):
-            raise PaymentRequiredError(
-                _("Insufficient wallet balance. Add credit and run it again.")
-            )
+    @asynccontextmanager
+    async def _credit_for(self, user, llm: LLM) -> AsyncIterator[TurnCredit]:
+        """The credit a node runs on, kept aside until the block that charges it ends."""
+        billing = BillingService()
+        if not await billing.check_sufficient_credits(user, llm):
+            raise PaymentRequiredError(NO_CREDIT_FOR_NODE)
+        credit = TurnCredit(billing, llm, lambda: billing.paying_user(user, llm))
+        try:
+            yield credit
+        finally:
+            await credit.release()
 
     async def _process_billing(
         self, token_usage: Optional[Dict], llm: LLM, user, node: ExecutionNode

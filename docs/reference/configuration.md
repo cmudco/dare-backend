@@ -266,6 +266,9 @@ exactly as before.
 | `TRANSCRIPTION_BASE_URL` | *(OpenAI)* | Base URL of the transcription server or gateway, e.g. `https://gateway.example.org/v1`. |
 | `TRANSCRIPTION_API_KEY` | the OpenAI key | Key sent to that server. Unset, DARE uses the OpenAI key from Django admin or `OPENAI_API_KEY`. |
 | `TRANSCRIPTION_MODEL` | `whisper-1` | Model for voice input and video attachments. A transcription model picked in chat is sent by its own name. |
+| `TRANSCRIPTION_PRICE_PER_MINUTE` | `0.006` | US dollars charged to the user's DARE wallet per minute of audio. Set `0` for a server that costs you nothing. |
+
+Audio is read and measured with `ffmpeg` and `ffprobe`, which must be installed on the server.
 
 Behind a gateway, every transcription model in DARE's catalog (for example
 `gpt-4o-transcribe-diarize`) must exist on the gateway under the same name.

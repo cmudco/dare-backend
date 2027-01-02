@@ -315,6 +315,13 @@ class OAuthStartSerializer(serializers.Serializer):
     state = serializers.CharField()
 
 
+class OAuthCompleteSerializer(serializers.Serializer):
+    """What the provider's consent page answered."""
+
+    code = serializers.CharField()
+    state = serializers.CharField()
+
+
 class MCPToolExecutionSerializer(serializers.ModelSerializer):
     """Serializer for tool execution history."""
 

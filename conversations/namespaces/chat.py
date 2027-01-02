@@ -23,6 +23,7 @@ import socketio
 from django.utils.translation import gettext as _
 
 from artifacts.services.reports import deliver_report
+from billing.exceptions import PaymentRequiredError
 from conversations.socket_server import sio
 from conversations.models import Conversation
 from conversations.constants import (
@@ -41,12 +42,12 @@ from conversations.services.tool_approval_service import (
     ToolApprovalClosed,
     answer_tool_approvals,
 )
-from conversations.services.audio_transcription_service import AudioTranscriptionService
 from conversations.services.visitor_turn import visitor_turn
 from conversations.namespaces.utils import detect_platform_from_socketio_environ
 from users.models import User
 from users.sso import user_for_access_token
 from core.services.conversation_service import ConversationService
+from core.services.whisper_service import WhisperService
 
 logger = logging.getLogger(__name__)
 
@@ -412,7 +413,7 @@ class ChatNamespace(socketio.AsyncNamespace):
 
         This is a thin wrapper that:
         1. Decodes base64 audio
-        2. Transcribes using AudioTranscriptionService
+        2. Transcribes it with WhisperService, which charges the sender
         3. Delegates to normal message flow
 
         Args:
@@ -420,7 +421,6 @@ class ChatNamespace(socketio.AsyncNamespace):
             data: {
                 'conversationId': str,
                 'audio': str (base64),
-                'audioFormat': str ('webm', 'wav', etc.),
                 'language': str (optional, default 'auto')
             }
 
@@ -441,9 +441,11 @@ class ChatNamespace(socketio.AsyncNamespace):
             if not coordinator:
                 return {'error': 'Conversation not initialized'}
 
+            if coordinator.user is None:
+                return {'error': _('Sign in to use voice input.')}
+
             # Extract audio data
             audio_base64 = data.get('audio')
-            audio_format = data.get('audioFormat', 'webm')
             language = data.get('language', 'auto')
 
             if not audio_base64:
@@ -465,10 +467,9 @@ class ChatNamespace(socketio.AsyncNamespace):
 
             # Transcribe the audio bytes
             language_param = None if language == 'auto' else language
-            transcribed_text = await AudioTranscriptionService.transcribe_audio_bytes(
-                audio_bytes=audio_bytes,
-                audio_format=audio_format,
-                language=language_param,
+            whisper_service = await WhisperService.for_platform(coordinator.user)
+            transcribed_text = await whisper_service.transcribe_bytes(
+                audio_bytes, language_param
             )
 
             if not transcribed_text or not transcribed_text.strip():
@@ -488,6 +489,14 @@ class ChatNamespace(socketio.AsyncNamespace):
 
             logger.info(f"Voice transcribed: conv_id={conv_id}, chars={len(transcribed_text)}")
             return {'success': True, 'text': transcribed_text.strip()}
+
+        except PaymentRequiredError as error:
+            await sio.emit('message', {
+                'type': 'voice_transcription',
+                'status': 'error',
+                'error': str(error),
+            }, room=f'conversation_{conv_id}', namespace='/chat')
+            return {'error': str(error)}
 
         except Exception as e:
             logger.exception(f"Send voice message error: {str(e)}")

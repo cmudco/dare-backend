@@ -255,6 +255,7 @@ def resolve_active_wallet_for_bot(
     *,
     requested_provider: Optional[str] = None,
     litellm_model_ref: Optional[str] = None,
+    enforce_cap: bool = True,
 ) -> Optional[ResolvedBotWallet]:
     """Resolve the wallet that pays for an LLM call inside a bot conversation.
 
@@ -265,6 +266,8 @@ def resolve_active_wallet_for_bot(
         requested_provider: Provider of a DARE catalog model, for BYO routing.
         litellm_model_ref: Picker id (``litellm:<key>:<model>``) when the turn
             uses a LiteLLM model; the owner's key then sponsors the call.
+        enforce_cap: False when settling a call that already ran, which is charged
+            even if others used up the public budget in the meantime.
 
     Returns ``None`` only when the bot's billing config can't be fetched at
     all (SB unreachable, bot deleted). Bot callers should fail clearly instead
@@ -273,7 +276,8 @@ def resolve_active_wallet_for_bot(
     Raises:
         BotModelUnavailable: The LiteLLM model isn't the bot's own, or its key
             is no longer usable by the owner.
-        PaymentRequiredError: Anonymous traffic hit the public deployment cap.
+        PaymentRequiredError: Anonymous traffic hit the public deployment cap, or
+            the bot has no owner to pay for it.
     """
     config, owner = load_bot_billing(bot_id, chat_model_ref=litellm_model_ref)
     if config is None:
@@ -284,7 +288,8 @@ def resolve_active_wallet_for_bot(
 
     if litellm_model_ref is not None:
         key = sponsored_litellm_key(config, owner, litellm_model_ref)
-        _enforce_public_cap(bot_id, config, is_authed)
+        if enforce_cap:
+            _enforce_public_cap(bot_id, config, is_authed)
         return ResolvedBotWallet(
             type=BOT_WALLET_LITELLM,
             payer_user=owner,
@@ -294,6 +299,12 @@ def resolve_active_wallet_for_bot(
         )
 
     if owner is None:
+        if chatter is None:
+            raise PaymentRequiredError(
+                'This bot has no owner to pay for its visitors',
+                code='BOT_CONFIG_UNAVAILABLE',
+                details={'bot_id': bot_id},
+            )
         return ResolvedBotWallet(
             type=BOT_WALLET_DARE,
             payer_user=chatter,
@@ -302,7 +313,8 @@ def resolve_active_wallet_for_bot(
             fallback_reason=FALLBACK_OWNER_NOT_FOUND,
         )
 
-    _enforce_public_cap(bot_id, config, is_authed)
+    if enforce_cap:
+        _enforce_public_cap(bot_id, config, is_authed)
     payer = chatter or owner
     return _resolve_payer(payer, owner, requested_provider=requested_provider)
 

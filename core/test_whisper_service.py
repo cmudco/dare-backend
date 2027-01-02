@@ -15,18 +15,12 @@ class WhisperServiceTests(SimpleTestCase):
             "core.services.whisper_service.get_provider_api_key",
             AsyncMock(side_effect=AssertionError("no OpenAI key needed")),
         ):
-            service = await WhisperService.for_platform()
+            service = await WhisperService.for_platform(payer=None)
 
         self.assertEqual(
             str(service.client.base_url), "https://gateway.example.org/v1/"
         )
         self.assertEqual(service.client.api_key, "gateway-key")
-
-        service.client.audio.transcriptions.create = AsyncMock(return_value="hello")
-        self.assertEqual(await service.transcribe(b"audio", language="en"), "hello")
-        service.client.audio.transcriptions.create.assert_awaited_once_with(
-            model="city-whisper", file=b"audio", response_format="text", language="en"
-        )
 
     @patch.object(env, "TRANSCRIPTION_API_KEY", "")
     @patch.object(env, "TRANSCRIPTION_BASE_URL", None)
@@ -35,7 +29,7 @@ class WhisperServiceTests(SimpleTestCase):
             "core.services.whisper_service.get_provider_api_key",
             AsyncMock(return_value="sk-openai"),
         ):
-            service = await WhisperService.for_platform()
+            service = await WhisperService.for_platform(payer=None)
 
         self.assertEqual(str(service.client.base_url), "https://api.openai.com/v1/")
         self.assertEqual(service.client.api_key, "sk-openai")

@@ -33,6 +33,7 @@ from core.services.billing_service import BillingService
 from core.services.dtos.ensemble_dto import EnsembleBriefs, EnsembleRequest
 from core.services.llm_helpers.retrieval_targets import tags_given
 from core.services.rag.dtos import CitationLedger
+from core.services.turn_credit import TurnCredit
 from core.services.workflow_execution_service import WorkflowExecutionService
 from feature_flags.services import is_flag_enabled_for_user
 from workflows.services.ensemble_workflow_builder import (
@@ -207,6 +208,7 @@ class DeliberationTracker:
         message_obj: Message,
         send: Callable[[Dict[str, Any]], Awaitable[None]],
         regenerate: bool,
+        credit: TurnCredit,
         briefs: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.depth = depth
@@ -220,6 +222,7 @@ class DeliberationTracker:
         self._send = send
         self._sink = ChatStreamSink(message_obj, send, regenerate)
         self._billing = BillingService()
+        self._credit = credit
         self.evaluations: List[Dict[str, Any]] = []
         # Sources the responders searched, surfaced on the chat message.
         self.web_search_sources: List[Dict[str, Any]] = []
@@ -261,6 +264,8 @@ class DeliberationTracker:
             participant.input_tokens = int(tokens.get("input") or 0)
             participant.output_tokens = int(tokens.get("output") or 0)
             participant.billing_mode = tokens.get("billingMode")
+            # The seat gives its own credit back now, but is only charged with the turn.
+            await self._credit.check(self.usage_totals())
             if participant.role == ROLE_EVALUATOR:
                 ranking, notes = _parse_evaluation(participant.text)
                 self.evaluations.append(
@@ -440,6 +445,7 @@ class EnsembleTurnService:
         conversation: Any,
         user: Any,
         platform: Optional[str],
+        credit: TurnCredit,
         regenerate: bool = False,
     ) -> ToolLoopResult:
         if user is None:
@@ -478,6 +484,7 @@ class EnsembleTurnService:
             message_obj=message_obj,
             send=self._send,
             regenerate=regenerate,
+            credit=credit,
             briefs=await database_sync_to_async(self._briefs_snapshot)(
                 user, depth, briefs
             ),
