@@ -9,6 +9,7 @@ from conversations.models import LLM, Conversation, Message
 from conversations.services import generation_registry, message_coordinator
 from conversations.services.message_coordinator import MessageCoordinator
 from conversations.services.message_validation_service import MessageValidationService
+from conversations.services.tool_loop_binding import ChatStreamSink
 from users.models import User
 
 
@@ -77,6 +78,21 @@ class EditMessageTests(TransactionTestCase):
             json.loads(call.args[0])
             for call in self.coordinator.send_callback.await_args_list
         ]
+
+    def test_a_reply_answered_again_can_show_what_the_model_thinks(self):
+        send = AsyncMock()
+
+        async def think(message_obj, **_):
+            await ChatStreamSink(message_obj, send, True).thinking("", "Salt Lake…")
+
+        self.coordinator.stream_ai_response = think
+        for answer_again in (
+            self._regenerate,
+            lambda: self._edit(self.question, "Capital of Utah?"),
+        ):
+            send.reset_mock()
+            answer_again()
+            self.assertEqual(send.await_args.args[0]["thinkingSummary"], "Salt Lake…")
 
     def test_rewrites_the_question_and_answers_over_the_old_reply(self):
         self._edit(self.question, "Capital of Utah?")

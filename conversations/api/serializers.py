@@ -598,6 +598,7 @@ class MessageSerializer(serializers.ModelSerializer):
         many=True, read_only=True, source="mcp_tool_calls"
     )
     energy_stats = serializers.SerializerMethodField()
+    usage_details = serializers.SerializerMethodField()
     workflow_run_id = serializers.PrimaryKeyRelatedField(
         read_only=True, allow_null=True, source="workflow_run"
     )
@@ -648,6 +649,23 @@ class MessageSerializer(serializers.ModelSerializer):
             name for name in fields if name not in MESSAGE_REACTION_FIELDS
         ]
 
+    def _shows_thinking(self, obj: Message) -> bool:
+        """Whether the reader may see what the model thought.
+
+        It can repeat a bot's hidden instructions, or memories and tool results of
+        the chat's owner.
+        """
+        return obj.conversation.bot_id is None
+
+    def get_usage_details(self, obj: Message) -> list[dict] | None:
+        """What each step of the answer used."""
+        if obj.usage_details is None or self._shows_thinking(obj):
+            return obj.usage_details
+        return [
+            {key: value for key, value in step.items() if key != "thinking_summary"}
+            for step in obj.usage_details
+        ]
+
     def get_energy_stats(self, obj):
         """Compute relatable energy stats at read time from stored energy_wh."""
         if not obj.energy_wh or obj.energy_wh <= 0:
@@ -686,7 +704,6 @@ class SharedMessageSerializer(MessageSerializer):
     tool_calls = SharedToolCallSerializer(
         many=True, read_only=True, source="mcp_tool_calls"
     )
-    usage_details = serializers.SerializerMethodField()
 
     class Meta(MessageSerializer.Meta):
         fields = [
@@ -721,15 +738,8 @@ class SharedMessageSerializer(MessageSerializer):
         ]
         read_only_fields = fields
 
-    def get_usage_details(self, obj: Message) -> list[dict] | None:
-        """The counts of each step. What the model thought can repeat the owner's
-        memories and tool results."""
-        if obj.usage_details is None:
-            return None
-        return [
-            {key: value for key, value in step.items() if key != "thinking_summary"}
-            for step in obj.usage_details
-        ]
+    def _shows_thinking(self, obj: Message) -> bool:
+        return False
 
 
 class ChatAttachmentRequestSerializer(serializers.Serializer):

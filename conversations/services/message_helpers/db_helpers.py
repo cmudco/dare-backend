@@ -12,6 +12,7 @@ import logging
 from typing import Dict, List, Optional
 
 from channels.db import database_sync_to_async
+from django.db.models import QuerySet
 
 from assessments.services.lock import gateway_key_allowed
 from billing.exceptions import BotModelUnavailable
@@ -29,13 +30,19 @@ from files.models import File
 logger = logging.getLogger(__name__)
 
 
+def _replies(conversation_id: int) -> QuerySet[Message]:
+    """A chat's replies, with the relations that answering one again reads.
+
+    The stream runs on the event loop, where nothing more can be loaded.
+    """
+    return Message.active_objects.select_related(
+        "llm", "litellm_key", "conversation"
+    ).filter(conversation_id=conversation_id, sender_type=SenderType.AI_ASSISTANT)
+
+
 @database_sync_to_async
 def get_ai_message_by_id(message_id: int, conversation_id: int) -> Optional[Message]:
-    """Fetch an AI message by ID with dispatch relations loaded.
-
-    Eager-loads ``llm`` and ``litellm_key`` so the regeneration path can
-    rebuild an ``LLMDescriptor`` from the persisted message without a second
-    DB hit.
+    """Fetch an AI message by ID, ready to be answered again.
 
     Args:
         message_id: ID of the AI message to fetch
@@ -44,15 +51,7 @@ def get_ai_message_by_id(message_id: int, conversation_id: int) -> Optional[Mess
     Returns:
         Message instance or None if not found
     """
-    return (
-        Message.active_objects.select_related("llm", "litellm_key")
-        .filter(
-            id=message_id,
-            conversation_id=conversation_id,
-            sender_type=SenderType.AI_ASSISTANT,
-        )
-        .first()
-    )
+    return _replies(conversation_id).filter(id=message_id).first()
 
 
 @database_sync_to_async
@@ -203,12 +202,8 @@ def fetch_preceding_user_message(
 def fetch_reply_to(user_message: Message) -> Optional[Message]:
     """The reply to the conversation's latest user message, if it still has one."""
     return (
-        Message.active_objects.select_related("llm", "litellm_key")
-        .filter(
-            conversation_id=user_message.conversation_id,
-            sender_type=SenderType.AI_ASSISTANT,
-            created_at__gt=user_message.created_at,
-        )
+        _replies(user_message.conversation_id)
+        .filter(created_at__gt=user_message.created_at)
         .order_by("created_at")
         .first()
     )
