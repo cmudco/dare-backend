@@ -66,8 +66,19 @@ class CreditHoldTests(TestCase):
         begin(RunningCharge(self.user), "0.95")
         CreditHold.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
 
-        self.assertTrue(begin(RunningCharge(self.user), "0.95"))
-        self.assertEqual(CreditHold.objects.count(), 1)
+        call = RunningCharge(self.user)
+        self.assertTrue(begin(call, "0.95"))
+        call.end()
+        self.assertFalse(CreditHold.objects.exists())
+
+    def test_a_call_that_outlives_its_hold_sets_credit_aside_again(self):
+        waiting, other = RunningCharge(self.user), RunningCharge(self.user)
+        begin(waiting, "0.50")
+        CreditHold.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+        other.end()
+
+        self.assertTrue(waiting.covers(Decimal("0.50")))
+        self.assertEqual(free_credit(self.user), Decimal("0.50"))
 
 
 class SimultaneousCallsTests(TransactionTestCase):

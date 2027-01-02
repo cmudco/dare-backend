@@ -1,5 +1,6 @@
 """A recording is paid for by its length, and only real recordings are read."""
 
+import asyncio
 import os
 import struct
 import subprocess
@@ -72,6 +73,17 @@ class ReadingTests(RecordingTestCase):
 
         self.assertEqual(len(parts), 3)
         self.assertAlmostEqual(sum(part.seconds for part in parts), 25, delta=0.5)
+
+    def test_a_recording_just_over_the_limit_leaves_no_scrap(self):
+        """Pieces under 0.1 seconds are refused, and the whole transcript with them."""
+        record(self.path("lecture.m4a"), seconds=20)
+
+        parts = self.read("lecture.m4a", max_seconds=10)
+
+        self.assertEqual(len(parts), 3)
+        for part in parts:
+            [read_back] = self.read(part.path)
+            self.assertAlmostEqual(read_back.seconds, part.seconds, delta=0.1)
 
     def test_a_title_in_another_encoding_is_no_obstacle(self):
         record(self.path("talk.wav"))
@@ -149,6 +161,65 @@ class TranscriptionChargeTests(RecordingTestCase, TransactionTestCase):
         with self.assertRaises(PaymentRequiredError):
             self.transcribe()
         self.provider.assert_not_awaited()
+
+    def test_pieces_are_sent_together_and_read_in_order(self):
+        self.set_balance("1")
+        running, most = 0, 0
+
+        async def answer(file, **_):
+            nonlocal running, most
+            running += 1
+            most = max(most, running)
+            piece = most
+            # The first piece takes longest.
+            await asyncio.sleep(0.4 / piece)
+            running -= 1
+            return f"piece {piece}"
+
+        self.provider.side_effect = answer
+
+        async def read():
+            return [
+                text
+                async for text in self.service.transcribe_parts(
+                    self.path("talk.webm"), max_seconds=25
+                )
+            ]
+
+        self.assertEqual(async_to_sync(read)(), ["piece 1", "piece 2", "piece 3"])
+        self.assertEqual(most, 3)
+        charged = Transaction.objects.filter(user=self.user)
+        self.assertEqual(charged.count(), 3)
+        self.assertAlmostEqual(
+            sum(charge.amount for charge in charged), Decimal("0.006"), places=4
+        )
+
+    def test_only_text_that_arrived_is_charged(self):
+        """The first piece fails after the others are done."""
+        self.set_balance("1")
+        sent = 0
+
+        async def answer(file, **_):
+            nonlocal sent
+            sent += 1
+            if sent > 1:
+                return "Half Dome"
+            await asyncio.sleep(0.2)
+            raise RuntimeError("provider down")
+
+        self.provider.side_effect = answer
+
+        async def read():
+            async for _ in self.service.transcribe_parts(
+                self.path("talk.webm"), max_seconds=25
+            ):
+                pass
+
+        with self.assertRaises(RuntimeError):
+            async_to_sync(read)()
+        self.assertEqual(sent, 3)
+        self.assertEqual(Wallet.objects.get(user=self.user).balance, 1)
+        self.assertFalse(CreditHold.objects.exists())
 
     def test_a_failed_transcription_is_free(self):
         self.set_balance("1")

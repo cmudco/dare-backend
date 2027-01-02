@@ -57,7 +57,10 @@ class WhisperService:
         max_seconds: int = MAX_PART_SECONDS,
         **options,
     ) -> AsyncIterator[Any]:
-        """Transcribe a recording piece by piece, each charged once it is done.
+        """Transcribe a recording's pieces side by side, and give them in order.
+
+        Each is charged as it is handed over, so nobody pays for text that a failed
+        piece before it keeps back.
 
         Raises:
             PaymentRequiredError: The payer's credit doesn't cover its whole length.
@@ -73,6 +76,7 @@ class WhisperService:
         with tempfile.TemporaryDirectory() as folder:
             parts = await asyncio.to_thread(speech_parts, path, folder, max_seconds)
             price = self._price(sum(part.seconds for part in parts))
+            jobs: list[asyncio.Task] = []
             try:
                 if price and not await database_sync_to_async(charge.begin)(
                     price, minimum=price
@@ -80,20 +84,30 @@ class WhisperService:
                     raise PaymentRequiredError(
                         ErrorMessage.INSUFFICIENT_CREDITS, code="INSUFFICIENT_CREDITS"
                     )
-                for part in parts:
-                    yield await self._transcribe_part(part, params)
+                jobs = [
+                    asyncio.create_task(self._transcribe_part(part, params))
+                    for part in parts
+                ]
+                for part, job in zip(parts, jobs):
+                    transcript = await job
+                    await database_sync_to_async(BillingService.record_transcription)(
+                        self.payer,
+                        params["model"],
+                        part.seconds,
+                        self._price(part.seconds),
+                    )
+                    yield transcript
             finally:
+                for job in jobs:
+                    job.cancel()
+                await asyncio.gather(*jobs, return_exceptions=True)
                 await database_sync_to_async(charge.end)()
 
     async def _transcribe_part(self, part: SpeechPart, params: Dict[str, Any]) -> Any:
         with open(part.path, "rb") as speech:
-            transcript = await self.client.audio.transcriptions.create(
+            return await self.client.audio.transcriptions.create(
                 file=("speech.mp3", speech), **params
             )
-        await database_sync_to_async(BillingService.record_transcription)(
-            self.payer, params["model"], part.seconds, self._price(part.seconds)
-        )
-        return transcript
 
     @staticmethod
     def _price(seconds: float) -> Decimal:

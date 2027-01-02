@@ -54,15 +54,32 @@ def _seconds(speech: str) -> float:
     )
 
 
-def _write_mp3(source: str, target: str, *part: str) -> None:
+def _write_mp3(recording: str, target: str) -> None:
+    """Without a bit reservoir every frame stands alone, so the MP3 can be cut anywhere."""
     _run(
         [
             "ffmpeg",
-            *(*ONLY_RECORDINGS, "-i", source, *part, "-vn"),
-            *("-acodec", "libmp3lame", "-ar", "16000", "-ac", "1", "-b:a", "64k"),
-            *("-y", target),
+            *(*ONLY_RECORDINGS, "-i", recording, "-vn"),
+            *("-acodec", "libmp3lame", "-reservoir", "0", "-compression_level", "7"),
+            *("-ar", "16000", "-ac", "1", "-b:a", "64k", "-y", target),
         ]
     )
+
+
+def _cut(speech: str, folder: str, seconds: float, count: int) -> list[str]:
+    """Copies of ``count`` pieces of our own MP3, each ``seconds`` long."""
+    cuts = ",".join(f"{seconds * index:.3f}" for index in range(1, count))
+    _run(
+        [
+            "ffmpeg",
+            *(*ONLY_RECORDINGS, "-i", speech, "-c", "copy"),
+            *("-f", "segment", "-segment_times", cuts, "-reset_timestamps", "1"),
+            # An MP3 header would tell a player to skip the edges of each piece.
+            *("-segment_format_options", "write_xing=0"),
+            *("-y", os.path.join(folder, "speech_%d.mp3")),
+        ]
+    )
+    return [os.path.join(folder, f"speech_{index}.mp3") for index in range(count)]
 
 
 @dataclass(frozen=True)
@@ -74,18 +91,17 @@ class SpeechPart:
 
 
 def speech_parts(recording: str, folder: str, max_seconds: int) -> list[SpeechPart]:
-    """The sound of an uploaded recording in ``folder``, in pieces of ``max_seconds``.
+    """The sound of an uploaded recording in ``folder``, in equal pieces.
 
-    Lengths are measured on our own MP3: the one an upload states can be forged.
+    None is longer than ``max_seconds``, and none is a leftover too short to
+    transcribe. The length is measured on our own MP3: the one an upload states can
+    be forged.
     """
     speech = os.path.join(folder, "speech.mp3")
     _write_mp3(recording, speech)
     whole = _seconds(speech)
-    if whole <= max_seconds:
+    count = math.ceil(whole / max_seconds)
+    if count <= 1:
         return [SpeechPart(speech, whole)]
-    parts = []
-    for start in range(0, math.ceil(whole), max_seconds):
-        path = os.path.join(folder, f"speech_{start}.mp3")
-        _write_mp3(speech, path, "-ss", str(start), "-t", str(max_seconds))
-        parts.append(SpeechPart(path, _seconds(path)))
-    return parts
+    seconds = whole / count
+    return [SpeechPart(path, seconds) for path in _cut(speech, folder, seconds, count)]

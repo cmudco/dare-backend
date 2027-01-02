@@ -60,6 +60,7 @@ class TurnCredit:
         """
         if self._charge is not None:
             self._charge.end()
+            self._charge = None
 
     @database_sync_to_async
     def _ask(self, question: Callable[[RunningCharge], bool]) -> Verdict:

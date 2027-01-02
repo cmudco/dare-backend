@@ -48,9 +48,6 @@ class RunningCharge:
         Only the minimum has to fit, so a long chat can still use up a small balance.
         """
         balance = _balance(self._user, lock=True)
-        CreditHold.objects.filter(
-            user=self._user, expires_at__lte=timezone.now()
-        ).delete()
         if balance - _held(self._user, ~Q(pk=self._hold_id)) < minimum:
             return False
         self._set_aside(expected)
@@ -68,15 +65,18 @@ class RunningCharge:
         return cost + _held(self._user, Q(pk__lt=self._hold_id)) <= balance
 
     def end(self) -> None:
-        CreditHold.objects.filter(pk=self._hold_id).delete()
+        """Give the credit back, and clear what a crash left behind."""
+        CreditHold.objects.filter(
+            Q(pk=self._hold_id) | Q(user=self._user, expires_at__lte=timezone.now())
+        ).delete()
 
     def _set_aside(self, amount: Decimal) -> None:
-        hold, _ = CreditHold.objects.update_or_create(
+        # Runs under the wallet's lock, which all calls of this payer wait for.
+        hold = CreditHold(
             pk=self._hold_id,
-            defaults={
-                "user": self._user,
-                "amount": amount,
-                "expires_at": timezone.now() + HOLD_LIFETIME,
-            },
+            user=self._user,
+            amount=amount,
+            expires_at=timezone.now() + HOLD_LIFETIME,
         )
+        hold.save()
         self._hold_id = hold.pk
