@@ -119,15 +119,57 @@ class ApplyAgentSerializer(serializers.Serializer):
         )
 
 
-# A shared chat can be read by anyone. These say who its owner is, how to get into
-# its class or session, and what the owner lets the AI do.
-CHAT_FIELDS_FOR_ITS_OWNER = (
-    "user",
-    "access_code",
-    "anonymous_session_id",
-    "interaction_mode",
-    "approved_tools",
-    "manual_tools",
+# All that someone else sees of a shared chat. A new field stays with the owner until
+# it is added here.
+SHARED_CHAT_FIELDS = (
+    "conversation_id",
+    "title",
+    "source",
+    "bot_id",
+    "created_at",
+    "max_context_snippets",
+    "document_similarity_threshold",
+    "rag_mode",
+    "temperature",
+    "effort",
+    "max_tokens",
+    "history_limit",
+    "web_search_enabled",
+    "web_fetch_enabled",
+    "code_sandbox_enabled",
+    "image_generation_enabled",
+    "audio_transcription_enabled",
+    "artifacts_enabled",
+    "memory_enabled",
+    "selected_model",
+    "selected_model_ref",
+    "ensemble",
+    "selected_media_ids",
+    "prompt",
+    "sort_order",
+    "selected_embedding_ids",
+    "selected_file_ids",
+    "selected_folder_ids",
+    "selected_read_folder_ids",
+    "selected_library_ids",
+    "selected_graph_ids",
+    "feedback_auto_prompt_count",
+    "feedback_last_prompt_message_count",
+    "feedback_last_prompt_timestamp",
+    "selected_mcp_server_ids",
+    "selected_agent",
+    "selected_agent_name",
+    "is_favorite",
+    "project",
+    "assessment",
+    "is_published",
+    "published_at",
+    "is_owner",
+    "is_forked",
+    "can_share",
+    "owner_email",
+    "owner_user_id",
+    "file_owner_id",
 )
 
 
@@ -358,8 +400,7 @@ class ConversationSerializer(serializers.ModelSerializer):
         if fallback_llm_id:
             data["selected_model"] = fallback_llm_id
         if not data.get("is_owner"):
-            for field in CHAT_FIELDS_FOR_ITS_OWNER:
-                data.pop(field, None)
+            return {field: data[field] for field in SHARED_CHAT_FIELDS}
         return data
 
     def get_selected_model_ref(self, obj):
@@ -634,34 +675,61 @@ class SharedToolCallSerializer(MessageToolCallSerializer):
         read_only_fields = fields
 
 
-# The owner's address, what DARE remembers about them, what they corrected and
-# what they told us about an answer.
-MESSAGE_FIELDS_FOR_ITS_OWNER = (
-    "sender_name",
-    "memory_context_data",
-    "memory_write_data",
-    "original_message",
-    "feedback_type",
-    "feedback_text",
-    "feedback_source",
-)
-
-
 class SharedMessageSerializer(MessageSerializer):
-    """A message as people see it in somebody else's chat."""
+    """A message as people see it in somebody else's chat.
+
+    A new field stays with the owner until it is added here. The search trace does:
+    it repeats what went into a tool, and passages the answer does not cite.
+    """
 
     sender_name = None
     tool_calls = SharedToolCallSerializer(
         many=True, read_only=True, source="mcp_tool_calls"
     )
+    usage_details = serializers.SerializerMethodField()
 
     class Meta(MessageSerializer.Meta):
         fields = [
-            name
-            for name in MessageSerializer.Meta.fields
-            if name not in MESSAGE_FIELDS_FOR_ITS_OWNER
+            "id",
+            "conversation",
+            "sender_type",
+            "message",
+            "skill",
+            "files",
+            "tags",
+            "snippets",
+            "web_search_sources",
+            "created_at",
+            "is_edited",
+            "is_regenerated",
+            "llm",
+            "litellm_model_name",
+            "input_tokens",
+            "output_tokens",
+            "usage_details",
+            "cost",
+            "energy_wh",
+            "carbon_g",
+            "water_ml",
+            "energy_stats",
+            "tool_calls",
+            "content_type",
+            "content_metadata",
+            "context_trace",
+            "deliberation",
+            "workflow_run_id",
         ]
         read_only_fields = fields
+
+    def get_usage_details(self, obj: Message) -> list[dict] | None:
+        """The counts of each step. What the model thought can repeat the owner's
+        memories and tool results."""
+        if obj.usage_details is None:
+            return None
+        return [
+            {key: value for key, value in step.items() if key != "thinking_summary"}
+            for step in obj.usage_details
+        ]
 
 
 class ChatAttachmentRequestSerializer(serializers.Serializer):

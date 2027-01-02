@@ -77,6 +77,10 @@ class SharedChatTests(TestCase):
             message="Day one: the Mist Trail.",
             memory_context_data=[{"text": "Is recovering from surgery"}],
             feedback_text="Too steep for me",
+            retrieval_trace={"query": "divorce papers"},
+            usage_details=[
+                {"round": 1, "input_tokens": 900, "thinking_summary": "A bad hip, so…"}
+            ],
         )
         MessageToolCall.objects.create(
             message=answer,
@@ -86,7 +90,7 @@ class SharedChatTests(TestCase):
             arguments={"query": "salary talks"},
             result=json.dumps({"transcript": "My salary is confidential"}),
         )
-        return ("BIO-101", "knee", "surgery", "steep", "salary")
+        return ("BIO-101", "knee", "surgery", "steep", "hip", "salary", "divorce")
 
     def test_readers_see_only_what_the_owner_published(self):
         private = self._chat_with_private_details()
@@ -108,6 +112,7 @@ class SharedChatTests(TestCase):
             ["Plan two days in the valley", "Day one: the Mist Trail."],
         )
         self.assertEqual(read[1]["tool_calls"][0]["tool_name"], "search_sessions")
+        self.assertEqual(read[1]["usage_details"], [{"round": 1, "input_tokens": 900}])
 
         own = "".join(
             owner_client.get(path).content.decode() for path in (self.url, messages_url)
