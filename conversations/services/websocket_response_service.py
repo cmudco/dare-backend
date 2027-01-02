@@ -79,12 +79,16 @@ class WebSocketResponseService:
         # Use MessageSerializer for proper formatting
         @database_sync_to_async
         def serialize_message():
-            msg = Message.active_objects.prefetch_related(
-                *message_file_prefetches(),
-                "tags",
-                "snippets__library",
-                "web_search_sources",
-            ).get(id=message.id)
+            msg = (
+                Message.active_objects.select_related("conversation")
+                .prefetch_related(
+                    *message_file_prefetches(),
+                    "tags",
+                    "snippets__library",
+                    "web_search_sources",
+                )
+                .get(id=message.id)
+            )
             return MessageSerializer(msg).data
 
         serialized_data = await serialize_message()

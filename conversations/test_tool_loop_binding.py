@@ -23,7 +23,11 @@ class ChatToolLoopBindingTests(SimpleTestCase):
         async def send(payload):
             self.sent.append(payload)
 
-        self.message = SimpleNamespace(id=42, created_at=timezone.now())
+        self.message = SimpleNamespace(
+            id=42,
+            created_at=timezone.now(),
+            conversation=SimpleNamespace(bot_id=None),
+        )
         self.binding = ChatToolLoopBinding(
             message_obj=self.message,
             conversation=SimpleNamespace(),

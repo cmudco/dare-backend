@@ -127,6 +127,10 @@ class ChatStreamSink:
         )
 
     async def thinking(self, accumulated_text: str, thinking_summary: str) -> None:
+        """Show what the model thinks, except in a chat with a bot."""
+        if self._message.conversation.bot_id is not None:
+            await self.text(accumulated_text)
+            return
         await self._send(
             WebSocketResponseService.format_streaming_chunk(
                 message_id=self._message.id,

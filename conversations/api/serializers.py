@@ -5,6 +5,7 @@ from rest_framework import serializers
 
 from agents.models import Agent
 from agents.services.agent_service import agent_model_ref
+from common.emails import mask_email
 from conversations.constants import ProviderTool, ToolCallOrigin
 from conversations.models import (
     LLM,
@@ -116,6 +117,60 @@ class ApplyAgentSerializer(serializers.Serializer):
         ).prefetch_related(
             "content_files", "embedding_files", "libraries", "mcp_servers"
         )
+
+
+# All that someone else sees of a shared chat. A new field stays with the owner until
+# it is added here.
+SHARED_CHAT_FIELDS = (
+    "conversation_id",
+    "title",
+    "source",
+    "bot_id",
+    "created_at",
+    "max_context_snippets",
+    "document_similarity_threshold",
+    "rag_mode",
+    "temperature",
+    "effort",
+    "max_tokens",
+    "history_limit",
+    "web_search_enabled",
+    "web_fetch_enabled",
+    "code_sandbox_enabled",
+    "image_generation_enabled",
+    "audio_transcription_enabled",
+    "artifacts_enabled",
+    "memory_enabled",
+    "selected_model",
+    "selected_model_ref",
+    "ensemble",
+    "selected_media_ids",
+    "prompt",
+    "sort_order",
+    "selected_embedding_ids",
+    "selected_file_ids",
+    "selected_folder_ids",
+    "selected_read_folder_ids",
+    "selected_library_ids",
+    "selected_graph_ids",
+    "feedback_auto_prompt_count",
+    "feedback_last_prompt_message_count",
+    "feedback_last_prompt_timestamp",
+    "selected_mcp_server_ids",
+    "selected_agent",
+    "selected_agent_name",
+    "is_favorite",
+    "project",
+    "assessment",
+    "is_published",
+    "published_at",
+    "is_owner",
+    "is_forked",
+    "can_share",
+    "owner_email",
+    "owner_user_id",
+    "file_owner_id",
+)
 
 
 class ConversationSerializer(serializers.ModelSerializer):
@@ -239,13 +294,7 @@ class ConversationSerializer(serializers.ModelSerializer):
         """Return masked owner email for shared conversations."""
         if not obj.user or not obj.user.email:
             return None
-        email = obj.user.email
-        local, domain = email.split("@", 1) if "@" in email else (email, "")
-        if len(local) <= 2:
-            masked_local = local[0] + "***"
-        else:
-            masked_local = local[0] + "***" + local[-1]
-        return f"{masked_local}@{domain}" if domain else masked_local
+        return mask_email(obj.user.email)
 
     def get_owner_user_id(self, obj):
         """Return owner's user ID for shared conversations (to fetch their files)."""
@@ -350,10 +399,8 @@ class ConversationSerializer(serializers.ModelSerializer):
         fallback_llm_id = getattr(instance, "_fallback_llm_id", None)
         if fallback_llm_id:
             data["selected_model"] = fallback_llm_id
-        # What the owner lets the AI do is not for a shared chat's readers.
         if not data.get("is_owner"):
-            for field in ("interaction_mode", "approved_tools", "manual_tools"):
-                data.pop(field, None)
+            return {field: data[field] for field in SHARED_CHAT_FIELDS}
         return data
 
     def get_selected_model_ref(self, obj):
@@ -551,6 +598,7 @@ class MessageSerializer(serializers.ModelSerializer):
         many=True, read_only=True, source="mcp_tool_calls"
     )
     energy_stats = serializers.SerializerMethodField()
+    usage_details = serializers.SerializerMethodField()
     workflow_run_id = serializers.PrimaryKeyRelatedField(
         read_only=True, allow_null=True, source="workflow_run"
     )
@@ -601,6 +649,23 @@ class MessageSerializer(serializers.ModelSerializer):
             name for name in fields if name not in MESSAGE_REACTION_FIELDS
         ]
 
+    def _shows_thinking(self, obj: Message) -> bool:
+        """Whether the reader may see what the model thought.
+
+        It can repeat a bot's hidden instructions, or memories and tool results of
+        the chat's owner.
+        """
+        return obj.conversation.bot_id is None
+
+    def get_usage_details(self, obj: Message) -> list[dict] | None:
+        """What each step of the answer used."""
+        if obj.usage_details is None or self._shows_thinking(obj):
+            return obj.usage_details
+        return [
+            {key: value for key, value in step.items() if key != "thinking_summary"}
+            for step in obj.usage_details
+        ]
+
     def get_energy_stats(self, obj):
         """Compute relatable energy stats at read time from stored energy_wh."""
         if not obj.energy_wh or obj.energy_wh <= 0:
@@ -615,6 +680,66 @@ class MessageSerializer(serializers.ModelSerializer):
             "fridgeSeconds": round(stats.fridge_seconds, 2),
             "humanThinkingSeconds": round(stats.human_thinking_seconds, 2),
         }
+
+
+class SharedToolCallSerializer(MessageToolCallSerializer):
+    """Which tool ran and whether it worked. What went in and came out can be the
+    owner's mail, files or other chats."""
+
+    mcp_result = dare_result = provider_result = None
+
+    class Meta(MessageToolCallSerializer.Meta):
+        fields = ["id", "tool_name", "server_slug", "origin", "status", "round"]
+        read_only_fields = fields
+
+
+class SharedMessageSerializer(MessageSerializer):
+    """A message as people see it in somebody else's chat.
+
+    A new field stays with the owner until it is added here. The search trace does:
+    it repeats what went into a tool, and passages the answer does not cite.
+    """
+
+    sender_name = None
+    tool_calls = SharedToolCallSerializer(
+        many=True, read_only=True, source="mcp_tool_calls"
+    )
+
+    class Meta(MessageSerializer.Meta):
+        fields = [
+            "id",
+            "conversation",
+            "sender_type",
+            "message",
+            "skill",
+            "files",
+            "tags",
+            "snippets",
+            "web_search_sources",
+            "created_at",
+            "is_edited",
+            "is_regenerated",
+            "llm",
+            "litellm_model_name",
+            "input_tokens",
+            "output_tokens",
+            "usage_details",
+            "cost",
+            "energy_wh",
+            "carbon_g",
+            "water_ml",
+            "energy_stats",
+            "tool_calls",
+            "content_type",
+            "content_metadata",
+            "context_trace",
+            "deliberation",
+            "workflow_run_id",
+        ]
+        read_only_fields = fields
+
+    def _shows_thinking(self, obj: Message) -> bool:
+        return False
 
 
 class ChatAttachmentRequestSerializer(serializers.Serializer):

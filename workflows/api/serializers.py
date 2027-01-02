@@ -4,6 +4,7 @@ from django.contrib.contenttypes.models import ContentType
 from djangorestframework_camel_case.util import underscoreize
 from rest_framework import serializers
 
+from common.emails import mask_email
 from conversations.models import LLM
 from files.models import File
 from mcp.api.serializers import MCPServerSelectionField
@@ -48,7 +49,7 @@ def _get_workflow_description(obj):
 class WorkflowSerializer(serializers.ModelSerializer):
     """Clean graph-driven workflow serializer - no legacy support."""
 
-    user = serializers.ReadOnlyField(source="user.email")
+    user = serializers.SerializerMethodField()
     nodes = serializers.SerializerMethodField()
     edges = serializers.SerializerMethodField()
     latest_run = serializers.SerializerMethodField()
@@ -107,11 +108,16 @@ class WorkflowSerializer(serializers.ModelSerializer):
             "owner_username",
         ]
 
+    def _read_by_owner(self, obj: Workflow) -> bool:
+        return obj.user_id == self.context["request"].user.id
+
+    def get_user(self, obj: Workflow) -> str | None:
+        """The owner's address, for the owner only."""
+        return obj.user.email if self._read_by_owner(obj) else None
+
     def get_owner_username(self, obj: Workflow) -> str:
         """Get the display name of the workflow owner for library views."""
-        if hasattr(obj, "user") and obj.user:
-            return obj.user.get_full_name() or obj.user.email
-        return ""
+        return obj.user.get_full_name() or mask_email(obj.user.email)
 
     def get_is_forked(self, obj: Workflow) -> bool:
         """Return True if this workflow is a copy of another user's workflow."""
@@ -124,9 +130,13 @@ class WorkflowSerializer(serializers.ModelSerializer):
     def get_latest_run(self, obj):
         """Get the latest workflow run with nodeStates for O(1) node access.
 
+        A published workflow shares its steps, never what its owner ran through it.
+
         Uses prefetched '_prefetched_runs' from viewset queryset to avoid N+1.
         Falls back to a direct query if prefetch is missing (e.g. after create).
         """
+        if not self._read_by_owner(obj):
+            return None
         prefetched_runs = getattr(obj, "_prefetched_runs", None)
         if prefetched_runs is not None:
             latest_run = prefetched_runs[0] if prefetched_runs else None
