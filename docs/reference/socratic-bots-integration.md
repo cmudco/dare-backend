@@ -22,6 +22,7 @@ Read this before you change a DARE endpoint: it lists the rules Socratic Bots re
 - `botId` and `accessCode` on `/api/conversations/` are accepted only with `X-Internal-Key`. Socratic Bots checks that the user may use the bot, then creates the chat.
 - The files a bot's chats may read come from `dareFileIds` in Socratic Bots' `billing-config` response, not from the browser.
 - A signed-out visitor's browser sends only the message and its images. The bot's model, prompts, files and limits come from `chatSettings` in the same response, so a turn is refused while Socratic Bots can't be reached.
+- A signed-out visitor's pictures are saved with no owner. They show in that chat only, never in the bot owner's files, and are deleted with the chat.
 - Socratic Bots decodes DARE JWTs using the shared signing secret configured for the environment.
 
 ## Wire format

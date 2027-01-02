@@ -438,88 +438,76 @@ class FileUploadService:
             is_public: Whether this is for a public bot conversation
 
         Returns:
-            File object if successful, None otherwise
+            The saved File, or None when the data is not an image
         """
-        try:
-            # Extract base64 data if it includes a data URL prefix
-            # Format: data:image/jpeg;base64,/9j/4AAQ...
-            if "," in base64_data:
-                # Extract MIME type from data URL if present
-                header, base64_data = base64_data.split(",", 1)
-                if "data:" in header and ";base64" in header:
-                    extracted_mime = header.replace("data:", "").replace(";base64", "")
-                    if extracted_mime:
-                        mime_type = extracted_mime
+        # Extract base64 data if it includes a data URL prefix
+        # Format: data:image/jpeg;base64,/9j/4AAQ...
+        if "," in base64_data:
+            # Extract MIME type from data URL if present
+            header, base64_data = base64_data.split(",", 1)
+            if "data:" in header and ";base64" in header:
+                extracted_mime = header.replace("data:", "").replace(";base64", "")
+                if extracted_mime:
+                    mime_type = extracted_mime
 
-            # Decode base64 to bytes; keep only formats browsers and models read.
-            image_bytes, converted_type = to_provider_image(
+        try:
+            # Keep only formats browsers and models read.
+            image_bytes, mime_type = to_provider_image(
                 base64.b64decode(base64_data), mime_type
             )
-            mime_type = converted_type
-
-            # Generate a unique filename if needed
-            if not filename:
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                filename = f"chat_upload_{timestamp}_{uuid.uuid4().hex[:8]}"
-            filename = f"{Path(filename).stem}{web_image_extension(image_bytes)}"
-
-            # Detect media type
-            is_media, media_type = FileUploadService.detect_media_type(mime_type)
-
-            storage_backend = StorageBackendChoice.LOCAL
-            if user:
-                storage_backend = getattr(
-                    user, "storage_backend", StorageBackendChoice.LOCAL
-                )
-
-            # Create File object
-            file_obj = File(
-                user=user,  # Can be None for public bots
-                name=filename,
-                file_type=mime_type,
-                size=len(image_bytes),
-                status=FileStatus.PROCESSED,  # Media files don't need processing
-                is_media=is_media,
-                media_type=media_type or "image",
-                is_generated=False,  # User-uploaded, not AI-generated
-                storage_backend=storage_backend,
-            )
-
-            # Save the image file
-            file_obj.file.save(filename, ContentFile(image_bytes), save=False)
-            file_obj.save()
-
-            log_msg = (
-                f"Saved uploaded image as File ID: {file_obj.id}, name: {filename}"
-            )
-            if is_public:
-                log_msg += " (public bot)"
-            logger.info(log_msg)
-
-            return file_obj
-
-        except Exception as e:
-            error_msg = f"Error saving uploaded image '{filename}': {str(e)}"
-            logger.exception(error_msg)
+            extension = web_image_extension(image_bytes)
+        except (ValueError, UnreadableImage) as error:
+            logger.warning("Attached image '%s' is not an image: %s", filename, error)
             return None
 
+        # Generate a unique filename if needed
+        if not filename:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            filename = f"chat_upload_{timestamp}_{uuid.uuid4().hex[:8]}"
+        filename = f"{Path(filename).stem}{extension}"
+
+        # Detect media type
+        is_media, media_type = FileUploadService.detect_media_type(mime_type)
+
+        file_obj = File(
+            user=user,
+            name=filename,
+            file_type=mime_type,
+            size=len(image_bytes),
+            status=FileStatus.PROCESSED,  # Media files don't need processing
+            is_media=is_media,
+            media_type=media_type or "image",
+            is_generated=False,  # User-uploaded, not AI-generated
+            storage_backend=(
+                user.storage_backend if user else StorageBackendChoice.LOCAL
+            ),
+        )
+        file_obj.save_with_content(filename, image_bytes)
+
+        logger.info(
+            "Saved uploaded image as File ID: %s, name: %s%s",
+            file_obj.id,
+            filename,
+            " (public bot)" if is_public else "",
+        )
+        return file_obj
+
     @staticmethod
-    def save_base64_images(
-        images: List[Dict[str, Any]], user=None, is_public: bool = False
-    ) -> List[File]:
+    def attach_base64_images(
+        message, images: List[Dict[str, Any]], user=None, is_public: bool = False
+    ) -> None:
         """
-        Save multiple base64-encoded images as File objects.
+        Save base64-encoded images and attach them to the message they came with.
+
+        Each is attached as soon as it is saved: a visitor's picture has no owner, so
+        its message is the only way to find it again.
 
         Args:
+            message: The message the images were sent with
             images: List of dicts with 'preview' (base64), 'name', and 'type' keys
             user: User who uploaded the images (None for public bots)
             is_public: Whether this is for a public bot conversation
-
-        Returns:
-            List of successfully saved File objects
         """
-        saved_files = []
-
         for image_data in images:
             preview = image_data.get("preview", "")
             name = image_data.get("name", "")
@@ -538,6 +526,4 @@ class FileUploadService:
             )
 
             if file_obj:
-                saved_files.append(file_obj)
-
-        return saved_files
+                message.files.add(file_obj)

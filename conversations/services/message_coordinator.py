@@ -200,26 +200,12 @@ class MessageCoordinator:
             self.conversation.pk, error_code, error_message
         )
 
-    async def _save_attached_images(self, images: List[Dict]) -> List[int]:
-        """
-        Save base64 images as File objects and return their IDs.
-
-        Args:
-            images: List of base64 image dicts from frontend
-
-        Returns:
-            List of saved File IDs
-        """
-        if not images:
-            return []
-
-        saved_files = await database_sync_to_async(
-            FileUploadService.save_base64_images
-        )(images=images, user=self.user, is_public=(self.user is None))
-        file_ids = [f.id for f in saved_files]
-        if file_ids:
-            logger.info(f"Saved {len(file_ids)} attached images for message")
-        return file_ids
+    async def _attach_images(self, message: Message, images: List[Dict]) -> None:
+        """Save the base64 images the frontend sent with a message as its files."""
+        if images:
+            await database_sync_to_async(FileUploadService.attach_base64_images)(
+                message, images, user=self.user, is_public=(self.user is None)
+            )
 
     async def _handle_generated_image(
         self, usage: Dict, message_data: Dict, message_obj: "Message"
@@ -429,26 +415,19 @@ class MessageCoordinator:
             if await self._refused_by_billing(descriptor):
                 return None
 
-            # Save attached images and combine with existing file_ids
-            attached_image_ids = await self._save_attached_images(
-                message_data.get("images", [])
-            )
-            all_file_ids = list(
-                set((message_data.get("file_ids") or []) + attached_image_ids)
-            )
-
             # Create user message
             user_message = await self.conversation_service.create_message(
                 conversation=self.conversation,
                 sender_type=SenderType.PLAYER,
                 message_content=message_data["message"],
                 sender=sender_name,
-                file_ids=all_file_ids,
+                file_ids=message_data.get("file_ids"),
                 tag_ids=message_data.get("tag_ids"),
                 embedding_ids=message_data.get("embedding_ids"),
                 descriptor=descriptor,
                 skill=message_data.get("skill"),
             )
+            await self._attach_images(user_message, message_data.get("images", []))
 
             # Send user message to client
             user_message_payload = await WebSocketResponseService.format_message(
